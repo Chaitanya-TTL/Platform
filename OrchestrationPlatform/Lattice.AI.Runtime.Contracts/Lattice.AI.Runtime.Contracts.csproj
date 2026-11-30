@@ -4,4 +4,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\frontend\features\lattice-next\contracts\factual-field-registry.v1.json">
+      <LogicalName>Lattice.AI.Runtime.Contracts.FactEvidence.factual-field-registry.v1.json</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>
