@@ -3,6 +3,8 @@ using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Scope;
+using Lattice.AI.Runtime.Contracts.FactEvidence;
+using Lattice.AI.Runtime.Contracts.Conversation;
 
 namespace Lattice.AI.Runtime.Tests.QuestionUnderstanding;
 
@@ -64,6 +66,111 @@ public sealed class QuestionPlanningTests
 
         Assert.Equal(ScopePlanningDisposition.Ready, scope.Disposition);
         Assert.Equal(3, scope.Scope?.MaxHops);
+    }
+
+    [Theory]
+    [InlineData("What is the unrestricted SAP stock for this material?", "sap.stock.unrestricted", "sap")]
+    [InlineData("What is the requirement title in Codebeamer?", "requirement.title", "codebeamer")]
+    [InlineData("What is the enabled Configit rule?", "configit.rule.enabled", "configit")]
+    [InlineData("What is the weight in Windchill?", "windchill.part.weight", "windchill")]
+    public void Interpret_ResolvesExactFieldsAndApplicationsFromTheSharedRegistry(
+        string question,
+        string fieldId,
+        string sourceApplication)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Equal([fieldId], result.WorkloadPlan.FieldIds);
+        Assert.Contains(sourceApplication, result.WorkloadPlan.SourceApplications);
+        Assert.Contains(QuestionWorkloadCategory.ExactStructuredFact, result.WorkloadPlan.Categories);
+        Assert.Empty(result.ClarificationReasons);
+    }
+
+    [Fact]
+    public void Interpret_PlansSourcePassagesWithTheRequestedConcept()
+    {
+        const string question = "What does the source evidence say about dimensional requirements?";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Contains(QuestionWorkloadCategory.SourcePassage, result.WorkloadPlan.Categories);
+        Assert.Equal(["dimensional requirements"], result.WorkloadPlan.Concepts);
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_PlansSubjectImpactForImpactedQuestions()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is impacted if this requirement changes?"),
+            RequestContext());
+
+        Assert.Contains(QuestionWorkloadCategory.SubjectImpact, result.WorkloadPlan.Categories);
+    }
+
+    [Fact]
+    public void Interpret_PlansExhaustiveInvestigationSummaries()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything in this investigation."),
+            RequestContext());
+
+        Assert.Contains(
+            QuestionWorkloadCategory.ExhaustiveInvestigation,
+            result.WorkloadPlan.Categories);
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_PlansApplicationInventoryAndFollowUpCategories()
+    {
+        var inventory = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which applications participated in this investigation?"),
+            RequestContext());
+        var followUp = QuestionWorkloadPlanner.Plan(
+            "Why does that happen?",
+            new ConversationTurnInterpretation(
+                ConversationTurnType.FollowUpExplanation,
+                [],
+                ["REQ-123"],
+                new ConversationFilterDelta(null, null, null, null, null),
+                ConversationOutputDimension.Explanation,
+                false,
+                [],
+                false),
+            FactualFieldRegistry.Load());
+
+        Assert.Contains(
+            QuestionWorkloadCategory.ApplicationInventory,
+            inventory.WorkloadPlan.Categories);
+        Assert.Contains(
+            QuestionWorkloadCategory.FollowUpOrClarification,
+            followUp.Categories);
+    }
+
+    [Theory]
+    [InlineData("What is an unregistered source attribute?")]
+    [InlineData("What is the status?")]
+    public void Interpret_BroadensUnresolvedFieldNeedsWithoutClarifying(string question)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.ExactStructuredFact,
+            result.WorkloadPlan.Categories);
+        Assert.Empty(result.ClarificationReasons);
     }
 
     private static RuntimeRequestContext RequestContext() =>

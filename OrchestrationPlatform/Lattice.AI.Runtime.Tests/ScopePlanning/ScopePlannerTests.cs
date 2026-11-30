@@ -2,6 +2,7 @@ using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Conversation;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
+using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 
 namespace Lattice.AI.Runtime.Tests.ScopePlanning;
@@ -291,6 +292,46 @@ public sealed class ScopePlannerTests
 
         Assert.Null(result.FactEvidencePlan);
         Assert.Null(result.ApplicationContextPlan);
+    }
+
+    [Fact]
+    public void Plan_MapsRegisteredSapFieldIdsToTheirSourceApplication()
+    {
+        var interpretation = new QuestionInterpreter().Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the unrestricted SAP stock for this material?"),
+            RequestContext());
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.Equal(ScopePlanningDisposition.Ready, result.Disposition);
+        Assert.Equal(["sap.stock.unrestricted"], result.FactEvidencePlan?.FieldIds);
+        Assert.Equal(["sap"], result.FactEvidencePlan?.SourceApplications);
+    }
+
+    [Fact]
+    public void Plan_BroadensUnresolvedFieldNeedsInsteadOfClarifying()
+    {
+        var interpretation = new QuestionInterpreter().Interpret(
+            new ImpactAnswerRequest("investigation-1", "What is the status?"),
+            RequestContext());
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.Empty(interpretation.ClarificationReasons);
+        Assert.Equal(ScopePlanningDisposition.Ready, result.Disposition);
+        Assert.True(result.FactEvidencePlan?.Requested);
+        Assert.Empty(result.FactEvidencePlan?.FieldIds ?? []);
+        Assert.Empty(result.FactEvidencePlan?.SourceApplications ?? []);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Conversation;
+using Lattice.AI.Runtime.Contracts.FactEvidence;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 
@@ -7,6 +8,7 @@ namespace Lattice.AI.Runtime.ScopePlanning;
 
 public sealed class ScopePlanner : IScopePlanner
 {
+    private static readonly FactualFieldRegistry FieldRegistry = FactualFieldRegistry.Load();
     private const int MaximumImpactHops = 3;
     private static readonly IReadOnlySet<ConversationTurnType> ReusableImpactTurns =
         new HashSet<ConversationTurnType>
@@ -104,11 +106,14 @@ public sealed class ScopePlanner : IScopePlanner
         return CreateReadyPlan(
             subject,
             ReadyDiagnostics,
-            sourceApplications,
+            turn.WorkloadPlan?.SourceApplications ?? sourceApplications,
             turn.ExplicitIdentifiers,
             hasSourceApplicationFilter ? "source-application-context" : "impact-source-evidence",
-            turn.RequestedFactFieldIds,
-            turn.ApplicationContextRequested || hasSourceApplicationFilter,
+            turn.WorkloadPlan?.FieldIds ?? turn.RequestedFactFieldIds,
+            turn.ApplicationContextRequested ||
+                turn.WorkloadPlan?.Categories.Contains(
+                    QuestionWorkloadCategory.ApplicationInventory) == true ||
+                hasSourceApplicationFilter,
             requestFactEvidence: false);
     }
 
@@ -131,17 +136,23 @@ public sealed class ScopePlanner : IScopePlanner
                 interpretation.ClarificationReasons);
         }
 
+        var workload = interpretation.WorkloadPlan;
+        var workloadCategories = workload?.Categories ?? [];
         return CreateReadyPlan(
             subject,
             subject is null ? InvestigationDiagnostics : ReadyDiagnostics,
-            interpretation.RequestedSourceApplications,
+            workload?.SourceApplications ?? interpretation.RequestedSourceApplications,
             interpretation.CandidateEntityId is { Length: > 0 } candidateEntityId
                 ? [candidateEntityId]
                 : [],
             "impact-source-evidence",
-            interpretation.RequestedFactFieldIds,
-            interpretation.ApplicationContextRequested,
-            requestFactEvidence: interpretation.Type == ImpactQuestionType.InvestigationQuestion);
+            workload?.FieldIds ?? interpretation.RequestedFactFieldIds,
+            interpretation.ApplicationContextRequested ||
+                workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory),
+            requestFactEvidence: interpretation.Type == ImpactQuestionType.InvestigationQuestion ||
+                workloadCategories.Contains(QuestionWorkloadCategory.SourcePassage) ||
+                workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
+                workloadCategories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation));
     }
 
     private static ScopePlanningResult CreateReadyPlan(
@@ -185,6 +196,7 @@ public sealed class ScopePlanner : IScopePlanner
             : requestedFactFieldIds
                 .Where(fieldId => !string.IsNullOrWhiteSpace(fieldId))
                 .Distinct(StringComparer.Ordinal)
+                .Where(fieldId => FieldRegistry.FindById(fieldId).Count == 1)
                 .ToArray();
         var factEvidencePlan = fieldIds.Length == 0 && !requestFactEvidence && subject is not null
             ? null
@@ -226,14 +238,8 @@ public sealed class ScopePlanner : IScopePlanner
     {
         if (fieldIds is null) return [];
         return fieldIds
-            .Select(fieldId => fieldId.StartsWith("windchill.", StringComparison.Ordinal)
-                ? "windchill"
-                : fieldId.StartsWith("configit.", StringComparison.Ordinal)
-                    ? "configit"
-                    : fieldId.StartsWith("requirement.", StringComparison.Ordinal)
-                        ? "codebeamer"
-                        : null)
-            .OfType<string>()
+            .SelectMany(fieldId => FieldRegistry.FindById(fieldId))
+            .Select(field => field.SourceApplication)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }

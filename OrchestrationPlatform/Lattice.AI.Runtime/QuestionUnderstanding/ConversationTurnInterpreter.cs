@@ -171,7 +171,13 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
                 FactFieldNeedResolver.RequestsApplicationContext(question)
         };
 
-        return Task.FromResult(interpretation);
+        return Task.FromResult(interpretation with
+        {
+            WorkloadPlan = QuestionWorkloadPlanner.Plan(
+                question,
+                interpretation,
+                FactFieldNeedResolver.Registry)
+        });
     }
 
     private static ConversationTurnType Classify(string question, IReadOnlyList<string> identifiers)

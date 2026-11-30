@@ -18,4 +18,5 @@ public sealed record QuestionInterpretation(
     public IReadOnlyList<string> RequestedFactFieldIds { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> RequestedSourceApplications { get; init; } = Array.Empty<string>();
     public bool ApplicationContextRequested { get; init; }
+    public QuestionWorkloadPlan? WorkloadPlan { get; init; }
 }

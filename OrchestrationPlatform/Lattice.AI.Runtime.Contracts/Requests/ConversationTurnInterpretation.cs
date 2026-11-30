@@ -14,4 +14,5 @@ public sealed record ConversationTurnInterpretation(
 {
     public IReadOnlyList<string> RequestedFactFieldIds { get; init; } = Array.Empty<string>();
     public bool ApplicationContextRequested { get; init; }
+    public QuestionWorkloadPlan? WorkloadPlan { get; init; }
 }

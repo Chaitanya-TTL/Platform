@@ -1,83 +1,137 @@
 using System.Text.RegularExpressions;
+using Lattice.AI.Runtime.Contracts.FactEvidence;
 
 namespace Lattice.AI.Runtime.QuestionUnderstanding;
 
 internal static class FactFieldNeedResolver
 {
-    private static readonly (string Application, string FieldId, string Phrase)[] Fields =
-    [
-        ("codebeamer", "requirement.title", "title"),
-        ("codebeamer", "requirement.status", "status"),
-        ("codebeamer", "requirement.description", "description"),
-        ("windchill", "windchill.part.number", "part number"),
-        ("windchill", "windchill.part.revision", "revision"),
-        ("windchill", "windchill.part.version", "version"),
-        ("windchill", "windchill.part.latest", "latest"),
-        ("windchill", "windchill.part.lifecycle-state", "lifecycle state"),
-        ("windchill", "windchill.part.product-view", "product view"),
-        ("windchill", "windchill.part.dimension", "dimension"),
-        ("windchill", "windchill.part.weight", "weight"),
-        ("windchill", "windchill.part.chemical-composition", "chemical composition"),
-        ("windchill", "windchill.part.material-composition", "material composition"),
-        ("configit", "configit.work-item.name", "work-item name"),
-        ("configit", "configit.work-item.status", "work-item status"),
-        ("configit", "configit.product-model.code", "product-model code"),
-        ("configit", "configit.product-model.description", "product-model description"),
-        ("configit", "configit.rule.expression", "rule expression"),
-        ("configit", "configit.rule.enabled", "rule enabled"),
-        ("configit", "configit.rule.locked", "rule locked")
-    ];
-
-    private static readonly Regex AttributeRequest = new(
-        @"\b(?:what(?:'s|\s+is)|show(?:\s+me)?|give(?:\s+me)?|tell(?:\s+me)?)\b|\b(?:status|title|description|weight|revision|version|dimension)\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private sealed record AliasMatch(int Start, int Length, IReadOnlySet<string> FieldIds);
 
     private static readonly Regex CrossApplicationIntent = new(
         @"\b(?:cross[- ]application|across\s+(?:applications|systems)|product\s*360|other\s+systems|source\s+systems|(?:which|what)\s+(?:source\s+)?(?:applications?|systems?)|(?:summari[sz]e|overview)\b.*\b(?:investigation|captured|everything))\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    private static readonly string[] KnownApplications =
-    [
-        "codebeamer",
-        "windchill",
-        "sap",
-        "configit",
-        "teamcenter"
-    ];
+    private static readonly string[] AdditionalApplications = ["teamcenter"];
+
+    public static FactualFieldRegistry Registry { get; } = FactualFieldRegistry.Load();
 
     public static IReadOnlyList<string> ResolveFieldIds(
         string question,
+        IReadOnlyList<string>? requestedApplications = null) =>
+        ResolveFieldIds(question, Registry, requestedApplications);
+
+    public static IReadOnlyList<string> ResolveFieldIds(
+        string question,
+        FactualFieldRegistry registry,
         IReadOnlyList<string>? requestedApplications = null)
     {
-        if (!AttributeRequest.IsMatch(question)) return Array.Empty<string>();
+        ArgumentNullException.ThrowIfNull(question);
+        ArgumentNullException.ThrowIfNull(registry);
 
         var applicationFilter = requestedApplications is { Count: > 0 }
             ? new HashSet<string>(requestedApplications, StringComparer.OrdinalIgnoreCase)
             : null;
-        var matches = Fields
-            .Where(field =>
-                (applicationFilter is null || applicationFilter.Contains(field.Application)) &&
-                Regex.IsMatch(
-                    question,
-                    $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(field.Phrase)}(?![\p{{L}}\p{{N}}])",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-            .Select(field => field.FieldId)
+        var aliases = registry.Fields
+            .SelectMany(FieldAliases)
+            .Where(alias => !string.IsNullOrWhiteSpace(alias))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var matchesByRange = new Dictionary<(int Start, int Length), HashSet<string>>();
+
+        foreach (var alias in aliases)
+        {
+            foreach (Match match in Regex.Matches(
+                question,
+                $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(alias)}(?![\p{{L}}\p{{N}}])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                var matchingFields = registry.FindByAlias(alias)
+                    .Where(field =>
+                        applicationFilter is null ||
+                        applicationFilter.Contains(field.SourceApplication))
+                    .Select(field => field.FieldId)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (matchingFields.Length == 0) continue;
+
+                var range = (match.Index, match.Length);
+                if (!matchesByRange.TryGetValue(range, out var fieldIds))
+                {
+                    fieldIds = new HashSet<string>(StringComparer.Ordinal);
+                    matchesByRange.Add(range, fieldIds);
+                }
+                fieldIds.UnionWith(matchingFields);
+            }
+        }
+
+        var matches = matchesByRange
+            .Select(entry => new AliasMatch(
+                entry.Key.Start,
+                entry.Key.Length,
+                entry.Value))
+            .ToArray();
+        var mostSpecificMatches = matches
+            .Where(match => !matches.Any(other =>
+                other.Length > match.Length &&
+                other.Start <= match.Start &&
+                other.Start + other.Length >= match.Start + match.Length &&
+                other.FieldIds.Count == 1))
+            .ToArray();
+
+        if (mostSpecificMatches.Any(match => match.FieldIds.Count > 1))
+        {
+            return Array.Empty<string>();
+        }
+
+        var resolvedFieldIds = mostSpecificMatches
+            .SelectMany(match => match.FieldIds)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        return Array.AsReadOnly(matches);
+        if (resolvedFieldIds.Length > 1 &&
+            !Regex.IsMatch(question, @"(?:,|\band\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            return Array.Empty<string>();
+        }
+
+        return Array.AsReadOnly(resolvedFieldIds);
     }
 
-    public static IReadOnlyList<string> ResolveApplications(string question)
+    public static IReadOnlyList<string> ResolveApplications(string question) =>
+        ResolveApplications(question, Registry);
+
+    public static IReadOnlyList<string> ResolveApplications(
+        string question,
+        FactualFieldRegistry registry)
     {
-        var applications = KnownApplications
-            .Where(application => Regex.IsMatch(
-                question,
-                $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(application)}(?![\p{{L}}\p{{N}}])",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        ArgumentNullException.ThrowIfNull(question);
+        ArgumentNullException.ThrowIfNull(registry);
+
+        var applications = registry.Fields
+            .Select(field => field.SourceApplication)
+            .Concat(AdditionalApplications)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(application => ContainsPhrase(question, application))
             .ToArray();
         return Array.AsReadOnly(applications);
     }
 
     public static bool RequestsApplicationContext(string question) =>
-        ResolveApplications(question).Count > 0 || CrossApplicationIntent.IsMatch(question);
+        RequestsApplicationContext(question, Registry);
+
+    public static bool RequestsApplicationContext(
+        string question,
+        FactualFieldRegistry registry) =>
+        ResolveApplications(question, registry).Count > 0 ||
+        CrossApplicationIntent.IsMatch(question);
+
+    private static IEnumerable<string> FieldAliases(FactualFieldDefinition field) =>
+        field.Aliases
+            .Concat(field.SourceFieldNames)
+            .Concat(field.SourceDisplayLabels)
+            .Append(field.DisplayLabel);
+
+    private static bool ContainsPhrase(string text, string phrase) =>
+        Regex.IsMatch(
+            text,
+            $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(phrase)}(?![\p{{L}}\p{{N}}])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 }

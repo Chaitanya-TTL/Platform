@@ -43,7 +43,7 @@ public sealed class QuestionInterpreter : IQuestionInterpreter
         }
 
         var requestedSourceApplications = FactFieldNeedResolver.ResolveApplications(question);
-        return new QuestionInterpretation(
+        var interpretation = new QuestionInterpretation(
             hasImpactIntent ? ImpactQuestionType.EngineeringImpact : ImpactQuestionType.InvestigationQuestion,
             question,
             null,
@@ -56,6 +56,13 @@ public sealed class QuestionInterpreter : IQuestionInterpreter
                 requestedSourceApplications),
             RequestedSourceApplications = requestedSourceApplications,
             ApplicationContextRequested = FactFieldNeedResolver.RequestsApplicationContext(question)
+        };
+        return interpretation with
+        {
+            WorkloadPlan = QuestionWorkloadPlanner.Plan(
+                question,
+                interpretation,
+                FactFieldNeedResolver.Registry)
         };
     }
 }
