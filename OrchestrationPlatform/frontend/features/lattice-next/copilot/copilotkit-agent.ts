@@ -47,6 +47,10 @@ export class LatticeCopilotAgent extends AbstractAgent {
     return copy;
   }
 
+  override abortRun(): void {
+    void this.detachActiveRun();
+  }
+
   run(input: RunAgentInput): Observable<BaseEvent> {
     return new Observable<BaseEvent>((subscriber) => {
       const controller = new AbortController();

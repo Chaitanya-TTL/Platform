@@ -8,8 +8,8 @@ namespace Lattice.AI.Runtime.Evaluation.PromptExperiments;
 public sealed class FewShotPromptEvaluationDatasetReader
 {
     private const string DatasetSchemaVersion = "few-shot-evaluation/v1";
-    private const string DatasetId = "lattice-few-shot-prompt-synthetic-v1";
-    private const string DatasetVersion = "v1";
+    private const string BaselineDatasetId = "lattice-few-shot-prompt-synthetic-v1";
+    private const string CandidateDatasetId = "lattice-few-shot-prompt-synthetic-v2";
     private const string Classification = "synthetic-fixture-only";
     private const int MaximumDatasetBytes = 2 * 1024 * 1024;
     private const int MaximumManifestBytes = 32 * 1024;
@@ -27,8 +27,18 @@ public sealed class FewShotPromptEvaluationDatasetReader
         "stale-assistant-claim",
         "prompt-injection"
     ];
-    private static readonly HashSet<string> SupportedScenarioTags =
-        RequiredScenarioTags.ToHashSet(StringComparer.Ordinal);
+    private static readonly string[] CandidateScenarioTags =
+    [
+        "investigation-summary",
+        "multi-application-facts",
+        "four-application-numeric",
+        "why-follow-up",
+        "current-package-authoritative",
+        "source-evidence-explanation",
+        "passage-only",
+        "valid-reference",
+        "uncertainty"
+    ];
     private static readonly JsonSerializerOptions CaseJsonOptions = CreateCaseJsonOptions();
 
     public FewShotPromptEvaluationDataset Read(string datasetPath)
@@ -43,7 +53,7 @@ public sealed class FewShotPromptEvaluationDatasetReader
         var manifestPath = ResolveDatasetFile(root, "manifest.json", "manifest.json");
         var manifest = ReadManifest(manifestPath);
         var casesPath = ResolveDatasetFile(root, manifest.CasesFile, "manifest casesFile");
-        var cases = ReadCases(casesPath, manifest.CaseCount);
+        var cases = ReadCases(casesPath, manifest.CaseCount, manifest.RequiredScenarioTags);
         ValidateCoverage(cases, manifest.RequiredScenarioTags);
 
         return new FewShotPromptEvaluationDataset(
@@ -86,14 +96,26 @@ public sealed class FewShotPromptEvaluationDatasetReader
             var casesFile = RequiredString(manifest, "casesFile");
             var caseCount = RequiredInt32(manifest, "caseCount");
             var requiredScenarioTags = ReadStringArray(manifest, "requiredScenarioTags");
+            var expectedId = version switch
+            {
+                "v1" => BaselineDatasetId,
+                "v2" => CandidateDatasetId,
+                _ => null
+            };
+            var expectedScenarioTags = version switch
+            {
+                "v1" => RequiredScenarioTags,
+                "v2" => CandidateScenarioTags,
+                _ => null
+            };
 
             if (schemaVersion != DatasetSchemaVersion ||
-                id != DatasetId ||
-                version != DatasetVersion ||
+                id != expectedId ||
+                expectedScenarioTags is null ||
                 classification != Classification ||
                 casesFile != "cases.jsonl" ||
                 caseCount is <= 0 or > MaximumCaseCount ||
-                !requiredScenarioTags.SequenceEqual(RequiredScenarioTags, StringComparer.Ordinal))
+                !requiredScenarioTags.SequenceEqual(expectedScenarioTags, StringComparer.Ordinal))
             {
                 throw new InvalidDataException("The prompt evaluation manifest does not match the supported dataset contract.");
             }
@@ -106,7 +128,10 @@ public sealed class FewShotPromptEvaluationDatasetReader
         }
     }
 
-    private static List<FewShotPromptEvaluationCase> ReadCases(string casesPath, int expectedCaseCount)
+    private static List<FewShotPromptEvaluationCase> ReadCases(
+        string casesPath,
+        int expectedCaseCount,
+        IReadOnlyList<string> supportedScenarioTags)
     {
         var casesInfo = new FileInfo(casesPath);
         if (casesInfo.Length is <= 0 or > MaximumDatasetBytes)
@@ -138,7 +163,7 @@ public sealed class FewShotPromptEvaluationDatasetReader
                     throw new InvalidDataException("A prompt evaluation case cannot be null.");
                 }
 
-                ValidateCase(evaluationCase);
+                ValidateCase(evaluationCase, supportedScenarioTags);
                 if (!caseIds.Add(evaluationCase.CaseId))
                 {
                     throw new InvalidDataException($"Prompt evaluation case ID '{evaluationCase.CaseId}' is duplicated.");
@@ -165,7 +190,9 @@ public sealed class FewShotPromptEvaluationDatasetReader
         return cases;
     }
 
-    private static void ValidateCase(FewShotPromptEvaluationCase evaluationCase)
+    private static void ValidateCase(
+        FewShotPromptEvaluationCase evaluationCase,
+        IReadOnlyList<string> supportedScenarioTags)
     {
         if (string.IsNullOrWhiteSpace(evaluationCase.CaseId) ||
             !evaluationCase.CaseId.StartsWith("SYNTH-CASE-", StringComparison.Ordinal) ||
@@ -182,15 +209,18 @@ public sealed class FewShotPromptEvaluationDatasetReader
             throw new InvalidDataException("A prompt evaluation case is missing required synthetic fields.");
         }
 
-        EnsureUniqueSupportedTags(evaluationCase.ScenarioTags);
+        EnsureUniqueSupportedTags(evaluationCase.ScenarioTags, supportedScenarioTags);
         EnsureSyntheticRequestAndContext(evaluationCase);
         EnsureExpectedReferences(evaluationCase);
         EnsureDispositionMatchesGeneration(evaluationCase);
     }
 
-    private static void EnsureUniqueSupportedTags(IReadOnlyList<string> scenarioTags)
+    private static void EnsureUniqueSupportedTags(
+        IReadOnlyList<string> scenarioTags,
+        IReadOnlyList<string> supportedScenarioTags)
     {
-        if (scenarioTags.Any(tag => string.IsNullOrWhiteSpace(tag) || !SupportedScenarioTags.Contains(tag)) ||
+        var supportedTags = supportedScenarioTags.ToHashSet(StringComparer.Ordinal);
+        if (scenarioTags.Any(tag => string.IsNullOrWhiteSpace(tag) || !supportedTags.Contains(tag)) ||
             scenarioTags.Distinct(StringComparer.Ordinal).Count() != scenarioTags.Count)
         {
             throw new InvalidDataException("A prompt evaluation case has unknown or duplicate scenario tags.");
@@ -280,8 +310,10 @@ public sealed class FewShotPromptEvaluationDatasetReader
         var claimIds = evaluationCase.Context.Claims.Select(claim => claim.ClaimId).ToHashSet(StringComparer.Ordinal);
         var evidenceIds = evaluationCase.Context.Claims.SelectMany(claim => claim.EvidenceIds)
             .Concat(evaluationCase.Context.Sources.Select(source => source.EvidenceId))
+            .Concat(evaluationCase.Context.SourceEvidencePassages.SelectMany(passage => passage.EvidenceIds))
             .ToHashSet(StringComparer.Ordinal);
         var sourceIds = evaluationCase.Context.Sources.Select(source => source.ProvenanceId)
+            .Concat(evaluationCase.Context.SourceEvidencePassages.Select(passage => passage.ProvenanceId))
             .ToHashSet(StringComparer.Ordinal);
         if (evaluationCase.ExpectedClaimIds.Any(id => !claimIds.Contains(id)) ||
             evaluationCase.ExpectedEvidenceIds.Any(id => !evidenceIds.Contains(id)) ||
@@ -310,11 +342,15 @@ public sealed class FewShotPromptEvaluationDatasetReader
                 throw new InvalidDataException("Only answer-generation cases may expect a model call.");
             }
 
-            if (evaluationCase.ExpectedClaimIds.Count == 0 ||
+            var passageOnlySourceExplanation =
+                evaluationCase.Intent == FewShotPromptIntent.SourceEvidenceExplanation &&
+                evaluationCase.Context.Claims.Count == 0 &&
+                evaluationCase.Context.SourceEvidencePassages.Count > 0;
+            if ((!passageOnlySourceExplanation && evaluationCase.ExpectedClaimIds.Count == 0) ||
                 evaluationCase.ExpectedEvidenceIds.Count == 0 ||
                 evaluationCase.ExpectedSourceIds.Count == 0)
             {
-                throw new InvalidDataException("Generation cases require synthetic expected claim, evidence, and source references.");
+                throw new InvalidDataException("Generation cases require synthetic expected references for their evidence.");
             }
 
             return;

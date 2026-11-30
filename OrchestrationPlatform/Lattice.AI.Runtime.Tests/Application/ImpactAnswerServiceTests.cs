@@ -22,8 +22,6 @@ using Lattice.AI.Runtime.Telemetry;
 using Lattice.AI.Runtime.Tests.SourceEvidence;
 using Lattice.AI.Runtime.Tests.ApplicationContext;
 using Lattice.AI.Runtime.Tests.FactEvidence;
-using Lattice.AI.Runtime.Validation;
-using Microsoft.Extensions.Logging.Abstractions;
 using Orchestration.API.AI.Adapters;
 
 namespace Lattice.AI.Runtime.Tests.Application;
@@ -31,7 +29,7 @@ namespace Lattice.AI.Runtime.Tests.Application;
 public sealed class ImpactAnswerServiceTests
 {
     [Fact]
-    public async Task AnswerAsync_TracesActualContextPromptModelValidationAndCitationStages()
+    public async Task AnswerAsync_TracesActualContextPromptModelAndCitationStages()
     {
         var trace = new RecordingExecutionTrace();
         var fixture = new Fixture(executionTrace: trace);
@@ -47,7 +45,7 @@ public sealed class ImpactAnswerServiceTests
         Assert.Contains(trace.Events, item => item.Event == "context.approved");
         Assert.Contains(trace.Events, item => item.Event == "prompt.assembled");
         Assert.Contains(trace.Events, item => item.Event == "model.response");
-        Assert.Contains(trace.Events, item => item.Event == "answer.validation.completed");
+        Assert.DoesNotContain(trace.Events, item => item.Event == "answer.validation.completed");
         Assert.Contains(trace.Events, item => item.Event == "citation.resolution.completed");
         Assert.Contains(trace.Events, item => item.Event == "request.completed");
         Assert.All(trace.Events, item =>
@@ -81,10 +79,6 @@ public sealed class ImpactAnswerServiceTests
         Assert.All(
             trace.Events.Where(item => item.Event == "retrieval.completed"),
             retrievalEvent => Assert.Empty(retrievalEvent.ItemsAdded));
-        var validationEvent = Assert.Single(trace.Events, item => item.Event == "answer.validation.completed");
-        var validatedAssertion = Assert.Single(validationEvent.Output!.Value.GetProperty("assertions").EnumerateArray());
-        Assert.True(validatedAssertion.GetProperty("supported").GetBoolean());
-        Assert.Equal("relationship:relationship-1", validatedAssertion.GetProperty("assertionId").GetString());
     }
 
     [Fact]
@@ -755,6 +749,10 @@ public sealed class ImpactAnswerServiceTests
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
         Assert.Equal("2.50", Assert.Single(result.Facts).ExactValueJson);
+        var enrichedFact = Assert.Single(result.Facts);
+        Assert.NotNull(enrichedFact.DisplayMetadata);
+        Assert.Equal("Weight", enrichedFact.DisplayMetadata.DisplayLabel);
+        Assert.Equal("windchill", enrichedFact.DisplayMetadata.SourceApplication);
         Assert.Contains(result.Sources, source =>
             source.SourceType == "engineering-fact" &&
             source.EvidenceId == "fact-evidence-1" &&
@@ -793,19 +791,13 @@ public sealed class ImpactAnswerServiceTests
         {
             "source" => new Fixture(
                 contextCompiler: compiler,
-                sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(failure: exception),
-                answerValidator: new DevelopmentAnswerPassThroughValidator(
-                    NullLogger<DevelopmentAnswerPassThroughValidator>.Instance)),
+                sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(failure: exception)),
             "fact" => new Fixture(
                 contextCompiler: compiler,
-                factEvidenceRetriever: new FakeFactEvidenceRetriever(exception),
-                answerValidator: new DevelopmentAnswerPassThroughValidator(
-                    NullLogger<DevelopmentAnswerPassThroughValidator>.Instance)),
+                factEvidenceRetriever: new FakeFactEvidenceRetriever(exception)),
             "application" => new Fixture(
                 contextCompiler: compiler,
-                applicationContextRetriever: new FakeApplicationContextRetriever(exception),
-                answerValidator: new DevelopmentAnswerPassThroughValidator(
-                    NullLogger<DevelopmentAnswerPassThroughValidator>.Instance)),
+                applicationContextRetriever: new FakeApplicationContextRetriever(exception)),
             _ => throw new ArgumentOutOfRangeException(nameof(retrievalKind))
         };
         var question = retrievalKind switch
@@ -868,9 +860,7 @@ public sealed class ImpactAnswerServiceTests
             evidence: EmptyEvidence(),
             modelContent: modelContent,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(
-                [SourcePassage("SYNTH-PASSAGE-001", "Verification requires thermal-cycle testing.")]),
-            answerValidator: new DevelopmentAnswerPassThroughValidator(
-                NullLogger<DevelopmentAnswerPassThroughValidator>.Instance));
+                [SourcePassage("SYNTH-PASSAGE-001", "Verification requires thermal-cycle testing.")]));
 
         var result = await fixture.Service.AnswerAsync(
             Request(),
@@ -926,8 +916,6 @@ public sealed class ImpactAnswerServiceTests
         var fixture = retrievalKind switch
         {
             "fact" => new Fixture(
-                answerValidator: new DevelopmentAnswerPassThroughValidator(
-                    NullLogger<DevelopmentAnswerPassThroughValidator>.Instance),
                 factEvidenceRetriever: new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
                     "investigation-1",
                     1,
@@ -938,8 +926,6 @@ public sealed class ImpactAnswerServiceTests
                     "trace-1",
                     []))),
             "application" => new Fixture(
-                answerValidator: new DevelopmentAnswerPassThroughValidator(
-                    NullLogger<DevelopmentAnswerPassThroughValidator>.Instance),
                 applicationContextRetriever: new FakeApplicationContextRetriever(
                     result: new ApplicationContextRetrievalResult(
                         "investigation-1",
@@ -1257,83 +1243,18 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
-    public async Task AnswerAsync_RecordsGroundedQualityCoverageAndReferencedClaimConfidence()
+    public async Task AnswerAsync_DoesNotDropAggregatedCandidateThroughAnswerValidation()
     {
         const string modelContent =
-            """{"schemaVersion":"answer-v1","summary":"REQ-123 impacts P-1.","impacts":[{"claimId":"chain-1","explanation":"REQ-123 impacts P-1.","evidenceIds":["evidence-1"],"sourceIds":["citation-1"]}],"warnings":[]}""";
-        var evidence = Evidence() with
-        {
-            Chains =
-            [
-                new ImpactChainEvidence(
-                    "chain-1",
-                    "REQ-123",
-                    "P-1",
-                    ["relationship-1"],
-                    [],
-                    ["evidence-1"],
-                    ["citation-1"],
-                    "REQ-123 impacts P-1.",
-                    0.875,
-                    "validated impact",
-                    "active",
-                    "strong"),
-                new ImpactChainEvidence(
-                    "chain-2",
-                    "REQ-123",
-                    "P-2",
-                    ["relationship-1"],
-                    [],
-                    ["evidence-1"],
-                    ["citation-1"],
-                    "REQ-123 impacts P-2.",
-                    0.125,
-                    "unreferenced impact",
-                    "active",
-                    "strong")
-            ]
-        };
-        var telemetry = new RecordingTelemetry();
-        var fixture = new Fixture(
-            evidence: evidence,
-            modelContent: modelContent,
-            telemetry: telemetry);
+            """{"schemaVersion":"answer-v1","summary":"REQ-999 is affected.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["missing-evidence"],"sourceIds":["missing-source"]}],"warnings":["unsupported"]}""";
+        var fixture = new Fixture(modelContent: modelContent);
 
         var result = await fixture.Service.AnswerAsync(
             Request(), Authorization(), RequestContext(), CancellationToken.None);
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        var summary = Assert.Single(telemetry.AnswerQualitySummaries);
-        Assert.True(summary.Grounded);
-        Assert.Equal(0, summary.UnsupportedAssertionRejectionCount);
-        Assert.Equal(1.0, summary.EvidenceCitationCoverageRatio);
-        Assert.Equal([0.875], summary.SourceClaimConfidenceValues);
-    }
-
-    [Fact]
-    public async Task AnswerAsync_RecordsUnsupportedAssertionsForRejectedAnswer()
-    {
-        const string modelContent =
-            """{"schemaVersion":"answer-v1","summary":"REQ-999 is affected.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["missing-evidence"],"sourceIds":["missing-source"]}],"warnings":["unsupported"]}""";
-        var telemetry = new RecordingTelemetry();
-        var fixture = new Fixture(modelContent: modelContent, telemetry: telemetry);
-
-        var result = await fixture.Service.AnswerAsync(
-            Request(), Authorization(), RequestContext(), CancellationToken.None);
-
-        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
-        Assert.Equal(
-            4,
-            result.Issues.Count(issue => issue.Code is
-                "unsupported-identifier" or
-                "unsupported-warning" or
-                "unknown-evidence" or
-                "unknown-source"));
-        var summary = Assert.Single(telemetry.AnswerQualitySummaries);
-        Assert.False(summary.Grounded);
-        Assert.Equal(3, summary.UnsupportedAssertionRejectionCount);
-        Assert.Equal(0.0, summary.EvidenceCitationCoverageRatio);
-        Assert.Empty(summary.SourceClaimConfidenceValues);
+        Assert.Equal("REQ-999 is affected.", result.Summary);
+        Assert.Empty(result.Issues);
     }
 
     [Fact]
@@ -1909,7 +1830,6 @@ public sealed class ImpactAnswerServiceTests
             Func<int, Exception?>? modelFailureFactory = null,
             RecordingExecutionTrace? executionTrace = null,
             IConversationTurnInterpreter? conversationTurnInterpreter = null,
-            IAnswerValidator? answerValidator = null,
             Exception? evidenceFailure = null,
             Exception? requestBriefFailure = null)
         {
@@ -1941,7 +1861,6 @@ public sealed class ImpactAnswerServiceTests
                 promptAssembler ?? new PromptAssembler(),
                 Gateway,
                 new AnswerCandidateParser(),
-                answerValidator ?? new AnswerValidator(),
                 modelConfiguration ?? new ModelConfiguration(
                     "model-1", "test", "test-model", "test-deployment", 256, 8192),
                 telemetry: Telemetry,
@@ -1998,7 +1917,6 @@ public sealed class ImpactAnswerServiceTests
     {
         public List<(int OmissionCount, bool BudgetExhausted)> ContextQuality { get; } = [];
         public List<int> SourceEvidenceOmissionCounts { get; } = [];
-        public List<AnswerQualitySummary> AnswerQualitySummaries { get; } = [];
         public List<(string Stage, string Failure)> StageFailures { get; } = [];
 
         public IRuntimeTelemetryStage StartStage(
@@ -2008,10 +1926,6 @@ public sealed class ImpactAnswerServiceTests
             new RecordingRuntimeTelemetryStage(this, stage);
 
         public void RecordRequestOutcome(string disposition)
-        {
-        }
-
-        public void RecordValidationDisposition(string disposition)
         {
         }
 
@@ -2038,9 +1952,6 @@ public sealed class ImpactAnswerServiceTests
         public void RecordSourceEvidenceIndexRevision()
         {
         }
-
-        public void RecordAnswerQuality(AnswerQualitySummary summary) =>
-            AnswerQualitySummaries.Add(summary);
 
         private sealed class RecordingRuntimeTelemetryStage(
             RecordingTelemetry owner,
@@ -2126,14 +2037,16 @@ public sealed class ImpactAnswerServiceTests
         public int EstimateFixedPromptTokens(
             ImpactAnswerRequest request,
             PromptBundle prompt,
-            string? tokenizerModelName = null) => 0;
+            string? tokenizerModelName = null,
+            IReadOnlyList<FewShotPromptExample>? examples = null) => 0;
 
         public ModelRequest Assemble(
             ImpactAnswerRequest request,
             ContextPackage context,
             PromptBundle prompt,
             ModelConfiguration configuration,
-            string? requestBrief = null) =>
+            string? requestBrief = null,
+            IReadOnlyList<FewShotPromptExample>? examples = null) =>
             throw new ArgumentException("private assembler detail");
     }
 
@@ -2144,16 +2057,18 @@ public sealed class ImpactAnswerServiceTests
         public int EstimateFixedPromptTokens(
             ImpactAnswerRequest request,
             PromptBundle prompt,
-            string? tokenizerModelName = null) =>
-            _inner.EstimateFixedPromptTokens(request, prompt, tokenizerModelName);
+            string? tokenizerModelName = null,
+            IReadOnlyList<FewShotPromptExample>? examples = null) =>
+            _inner.EstimateFixedPromptTokens(request, prompt, tokenizerModelName, examples);
 
         public ModelRequest Assemble(
             ImpactAnswerRequest request,
             ContextPackage context,
             PromptBundle prompt,
             ModelConfiguration configuration,
-            string? requestBrief = null) =>
-            _inner.Assemble(request, context, prompt, configuration, requestBrief) with
+            string? requestBrief = null,
+            IReadOnlyList<FewShotPromptExample>? examples = null) =>
+            _inner.Assemble(request, context, prompt, configuration, requestBrief, examples) with
             {
                 EstimatedInputTokens = int.MaxValue
             };

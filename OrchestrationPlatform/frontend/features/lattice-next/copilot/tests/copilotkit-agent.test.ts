@@ -177,4 +177,26 @@ describe("Lattice CopilotKit agent", () => {
     ]);
     expect(events.some((event) => assistantEvents.has((event as { type: string }).type))).toBe(false);
   });
+
+  it("aborts the active turn when the CopilotKit runner stops the agent", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const executeTurn = vi.fn((...args: [unknown, AbortSignal]) => new Promise<typeof answer>(() => {
+      receivedSignal = args[1];
+    }));
+    const agent = new LatticeCopilotAgent(executeTurn);
+    agent.threadId = input.threadId;
+    agent.setMessages(input.messages);
+
+    const run = agent.runAgent({
+      runId: input.runId,
+      forwardedProps: input.forwardedProps,
+    });
+    await vi.waitFor(() => expect(receivedSignal).toBeDefined());
+
+    agent.abortRun();
+    await run;
+
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(agent.isRunning).toBe(false);
+  });
 });

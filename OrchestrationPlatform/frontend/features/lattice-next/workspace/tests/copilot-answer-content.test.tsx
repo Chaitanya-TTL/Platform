@@ -30,6 +30,21 @@ describe("Copilot answer content", () => {
     ).toBe("The record matches [Bracket \\[assembly\\]](https://lattice.invalid/citation/cite%3Aentity%3Aentity%253A1).");
   });
 
+  it("renders a negative numeric fact with its readable source citation instead of machine IDs", () => {
+    const formatted = formatAnswerCitations(
+      "Accounting line amount: -125.75 USD (cite:source:sap-fact-citation-1)",
+      [{
+        citationId: "cite:source:sap-fact-citation-1",
+        kind: "source",
+        label: "SAP SYNTH-SAP-101",
+      }],
+    );
+
+    expect(formatted).toContain("Accounting line amount: -125.75 USD [SAP SYNTH-SAP-101](");
+    expect(formatted).not.toContain("fact-sap-amount-1");
+    expect(formatted).not.toContain("(cite:source:sap-fact-citation-1)");
+  });
+
   it("preserves malformed and unmatched citation markers as plain text", () => {
     expect(
       formatAnswerCitations(

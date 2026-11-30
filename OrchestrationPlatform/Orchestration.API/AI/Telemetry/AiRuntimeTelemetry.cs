@@ -70,8 +70,6 @@ public sealed class AiRuntimeTelemetry : IAiRuntimeTelemetry
         Meter.CreateCounter<long>("lattice.ai.runtime.request.outcomes");
     private static readonly Histogram<double> StageDuration =
         Meter.CreateHistogram<double>("lattice.ai.runtime.stage.duration", "ms");
-    private static readonly Counter<long> ValidationDispositions =
-        Meter.CreateCounter<long>("lattice.ai.runtime.validation.dispositions");
     private static readonly Counter<long> ContextOmissions =
         Meter.CreateCounter<long>("lattice.ai.runtime.context.omissions", "omissions");
     private static readonly Counter<long> ContextBudgetExhaustions =
@@ -82,14 +80,6 @@ public sealed class AiRuntimeTelemetry : IAiRuntimeTelemetry
         Meter.CreateCounter<long>("lattice.ai.runtime.source_evidence.index.statuses");
     private static readonly Counter<long> SourceEvidenceIndexRevisions =
         Meter.CreateCounter<long>("lattice.ai.runtime.source_evidence.index.revisions");
-    private static readonly Counter<long> GroundedAnswers =
-        Meter.CreateCounter<long>("lattice.ai.runtime.answer.grounded");
-    private static readonly Counter<long> UnsupportedAssertionRejections =
-        Meter.CreateCounter<long>("lattice.ai.runtime.answer.unsupported_assertion_rejections");
-    private static readonly Histogram<double> EvidenceCitationCoverage =
-        Meter.CreateHistogram<double>("lattice.ai.runtime.answer.evidence_citation_coverage", "ratio");
-    private static readonly Histogram<double> SourceClaimConfidence =
-        Meter.CreateHistogram<double>("lattice.ai.runtime.answer.source_claim_confidence", "score");
     private static readonly Counter<long> ModelTokens =
         Meter.CreateCounter<long>("lattice.ai.runtime.model.tokens", "tokens");
     private static readonly Counter<long> Failures =
@@ -140,11 +130,6 @@ public sealed class AiRuntimeTelemetry : IAiRuntimeTelemetry
 
     public void RecordRequestOutcome(string disposition) =>
         RequestOutcomes.Add(
-            1,
-            new KeyValuePair<string, object?>("disposition", NormalizeDisposition(disposition)));
-
-    public void RecordValidationDisposition(string disposition) =>
-        ValidationDispositions.Add(
             1,
             new KeyValuePair<string, object?>("disposition", NormalizeDisposition(disposition)));
 
@@ -215,50 +200,6 @@ public sealed class AiRuntimeTelemetry : IAiRuntimeTelemetry
 
     public void RecordSourceEvidenceIndexRevision() =>
         SourceEvidenceIndexRevisions.Add(1);
-
-    public void RecordAnswerQuality(AnswerQualitySummary summary)
-    {
-        ArgumentNullException.ThrowIfNull(summary);
-        ArgumentOutOfRangeException.ThrowIfNegative(summary.UnsupportedAssertionRejectionCount);
-        ArgumentNullException.ThrowIfNull(summary.SourceClaimConfidenceValues);
-
-        if (summary.Grounded)
-        {
-            GroundedAnswers.Add(1);
-        }
-
-        if (summary.UnsupportedAssertionRejectionCount > 0)
-        {
-            UnsupportedAssertionRejections.Add(summary.UnsupportedAssertionRejectionCount);
-        }
-
-        if (summary.EvidenceCitationCoverageRatio is { } coverage && double.IsFinite(coverage))
-        {
-            if (coverage is < 0 or > 1)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(summary),
-                    "Evidence citation coverage must be between zero and one.");
-            }
-
-            EvidenceCitationCoverage.Record(coverage);
-        }
-
-        foreach (var confidence in summary.SourceClaimConfidenceValues)
-        {
-            if (double.IsFinite(confidence))
-            {
-                if (confidence is < 0 or > 1)
-                {
-                    throw new ArgumentOutOfRangeException(
-                        nameof(summary),
-                        "Source claim confidence values must be between zero and one.");
-                }
-
-                SourceClaimConfidence.Record(confidence);
-            }
-        }
-    }
 
     public void RecordConversationTurn(ConversationTurnTelemetry summary)
     {

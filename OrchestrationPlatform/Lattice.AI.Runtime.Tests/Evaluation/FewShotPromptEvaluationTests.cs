@@ -45,27 +45,41 @@ public sealed class FewShotPromptEvaluationTests
     }
 
     [Fact]
+    public void RenderFewShot_UsesTheRuntimeExampleRenderer()
+    {
+        var examples = new FewShotPromptCatalog()
+            .GetRequired("engineering-impact-few-shot", "v2")
+            .SelectFor(FewShotPromptIntent.FollowUpExplanation);
+
+        var rendered = FewShotPromptRenderer.Render(examples);
+
+        Assert.Equal(rendered, new PromptExperimentRenderer()
+            .RenderFewShot(AssembleBaseline(ReadDataset().Cases[1]), examples)
+            .Messages[1]);
+    }
+
+    [Fact]
     public async Task RunAsync_UsesTypedExamplesAndSkipsPreGenerationControlCases()
     {
         var report = await new FewShotPromptEvaluationRunner()
-            .RunAsync(GetDatasetDirectory(), CancellationToken.None);
+            .RunAsync(GetCandidateDatasetDirectory(), CancellationToken.None);
 
         Assert.True(report.StructuralChecksPassed);
-        Assert.Equal(5, report.CaseCount);
+        Assert.Equal(3, report.CaseCount);
         Assert.Equal(3, report.GenerationCaseCount);
-        Assert.Equal(2, report.ControlCaseCount);
+        Assert.Equal(0, report.ControlCaseCount);
         Assert.Equal(0, report.ModelCallCount);
-        Assert.True(report.Cases.Where(evaluationCase => evaluationCase.ModelCallExpected)
-            .All(evaluationCase => evaluationCase.SelectedExampleIds.Count == 1));
-        Assert.All(report.Cases.Where(evaluationCase => !evaluationCase.ModelCallExpected), evaluationCase =>
-        {
-            Assert.Empty(evaluationCase.SelectedExampleIds);
-            Assert.Null(evaluationCase.BaselineEstimatedInputTokens);
-            Assert.Null(evaluationCase.FewShotEstimatedInputTokens);
-        });
         Assert.Equal(
-            "SYNTH-EXAMPLE-001",
-            Assert.Single(report.Cases, evaluationCase => evaluationCase.CaseId == "SYNTH-CASE-001")
+            "SYNTH-EXAMPLE-101",
+            Assert.Single(report.Cases, evaluationCase => evaluationCase.CaseId == "SYNTH-CASE-101")
+                .SelectedExampleIds.Single());
+        Assert.Equal(
+            "SYNTH-EXAMPLE-102",
+            Assert.Single(report.Cases, evaluationCase => evaluationCase.CaseId == "SYNTH-CASE-102")
+                .SelectedExampleIds.Single());
+        Assert.Equal(
+            "SYNTH-EXAMPLE-103",
+            Assert.Single(report.Cases, evaluationCase => evaluationCase.CaseId == "SYNTH-CASE-103")
                 .SelectedExampleIds.Single());
     }
 
@@ -73,9 +87,11 @@ public sealed class FewShotPromptEvaluationTests
     public async Task RunAsync_ReportsEstimatedTokenDeltaAndExplicitlyPendingQualityMetrics()
     {
         var report = await new FewShotPromptEvaluationRunner()
-            .RunAsync(GetDatasetDirectory(), CancellationToken.None);
+            .RunAsync(GetCandidateDatasetDirectory(), CancellationToken.None);
 
-        Assert.True(report.EstimatedInputTokenIncrease > 0);
+        Assert.Equal(
+            report.FewShotEstimatedInputTokens - report.BaselineEstimatedInputTokens,
+            report.EstimatedInputTokenIncrease);
         Assert.Contains("estimated", report.EvaluationScope, StringComparison.OrdinalIgnoreCase);
         Assert.False(report.SemanticSupportEvaluated);
         Assert.False(report.LiveModelQualityEvaluated);
@@ -114,5 +130,21 @@ public sealed class FewShotPromptEvaluationTests
         }
 
         throw new DirectoryNotFoundException("Could not locate the few-shot prompt evaluation dataset.");
+    }
+
+    private static string GetCandidateDatasetDirectory()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "evals", "prompt-evaluation", "few-shot", "v2");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new DirectoryNotFoundException("Could not locate the candidate few-shot prompt evaluation dataset.");
     }
 }

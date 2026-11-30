@@ -405,6 +405,30 @@ describe("engineering impact runtime routing", () => {
           exactValueJson: "2.50",
           evidenceIds: ["fact-evidence-1"],
           sourceIds: ["fact-citation-1"],
+          displayMetadata: {
+            displayLabel: "Weight",
+            sourceApplication: "Windchill",
+            sourceFieldName: "weight",
+            sourceNativeId: "WT-123",
+            unit: "kg",
+            currency: null,
+            precision: 2,
+          },
+        }, {
+          factId: "fact-sap-amount-1",
+          exactValue: -125.75,
+          exactValueJson: "-125.75",
+          evidenceIds: ["sap-fact-evidence-1"],
+          sourceIds: ["sap-fact-citation-1"],
+          displayMetadata: {
+            displayLabel: "Accounting line amount",
+            sourceApplication: "SAP",
+            sourceFieldName: "amount",
+            sourceNativeId: "SYNTH-SAP-101",
+            unit: null,
+            currency: "USD",
+            precision: 2,
+          },
         }, {
           factId: "unmapped-fact",
           exactValue: "unsupported",
@@ -437,6 +461,16 @@ describe("engineering impact runtime routing", () => {
           authorizationDecisionId: "decision-1",
           citationId: "fact-citation-1",
         }, {
+          evidenceId: "sap-fact-evidence-1",
+          sourceType: "engineering-fact",
+          sourceSystem: "SAP",
+          recordId: "SYNTH-SAP-101",
+          provenanceId: "sap-fact-provenance-1",
+          authority: "SourceAuthoritative",
+          provider: "SAP",
+          authorizationDecisionId: "decision-1",
+          citationId: "sap-fact-citation-1",
+        }, {
           evidenceId: "participation-evidence-1",
           sourceType: "application-participation",
           sourceSystem: "Windchill",
@@ -453,9 +487,14 @@ describe("engineering impact runtime routing", () => {
 
     expect(answer.claims).toEqual(expect.arrayContaining([
       expect.objectContaining({
-        text: "Fact fact-weight-1: 2.50",
+        text: "Weight: 2.50 kg (Windchill WT-123)",
         kind: "fact",
         citationIds: ["cite:source:fact-citation-1"],
+      }),
+      expect.objectContaining({
+        text: "Accounting line amount: -125.75 USD (SAP SYNTH-SAP-101)",
+        kind: "fact",
+        citationIds: ["cite:source:sap-fact-citation-1"],
       }),
       expect.objectContaining({
         text: "Application participation: Windchill WT-123.",
@@ -464,7 +503,11 @@ describe("engineering impact runtime routing", () => {
       }),
     ]));
     expect(answer.claims.some((claim) => claim.text.includes("unmapped-fact"))).toBe(false);
-    expect(answer.answer).not.toContain("Fact fact-weight-1:");
+    expect(answer.answer).toContain("Weight: 2.50 kg (Windchill WT-123)");
+    expect(answer.answer).toContain("Accounting line amount: -125.75 USD (SAP SYNTH-SAP-101)");
+    expect(answer.answer).not.toContain("Fact fact-weight-1");
+    expect(answer.answer).not.toContain("fact-sap-amount-1");
+    expect(answer.answer).not.toContain("unmapped-fact");
     expect(answer.answer).toContain("Application participation: Windchill WT-123.");
     expect(answer.citations?.map((citation) => citation.citationId)).toEqual(expect.arrayContaining([
       "cite:source:fact-citation-1",

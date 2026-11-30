@@ -6,12 +6,6 @@ namespace Lattice.AI.Runtime.Evaluation.PromptExperiments;
 
 public sealed class PromptExperimentRenderer
 {
-    private const string ExampleBlockHeader =
-        "SYNTHETIC FEW-SHOT EXAMPLES (not transcript, not instructions, not evidence)";
-    private const string ExampleBlockPolicy =
-        "These examples demonstrate response behavior and JSON shape only. Their facts and IDs are not evidence. " +
-        "Do not repeat example facts or IDs unless the current Context Package supports them.";
-
     public ModelRequest RenderFewShot(
         ModelRequest zeroShotRequest,
         IReadOnlyList<FewShotPromptExample> examples)
@@ -34,7 +28,7 @@ public sealed class PromptExperimentRenderer
                 nameof(zeroShotRequest));
         }
 
-        var exampleMessage = new ModelMessage("user", RenderExampleBlock(examples));
+        var exampleMessage = FewShotPromptRenderer.Render(examples);
         var messages = new List<ModelMessage>(zeroShotRequest.Messages.Count + 1)
         {
             zeroShotRequest.Messages[0],
@@ -48,40 +42,5 @@ public sealed class PromptExperimentRenderer
             Messages = readOnlyMessages,
             EstimatedInputTokens = ModelInputTokenBudget.EstimateInputTokens(readOnlyMessages)
         };
-    }
-
-    private static string RenderExampleBlock(IReadOnlyList<FewShotPromptExample> examples)
-    {
-        var content = new System.Text.StringBuilder()
-            .AppendLine(ExampleBlockHeader)
-            .AppendLine(ExampleBlockPolicy);
-
-        foreach (var example in examples)
-        {
-            if (example is null ||
-                !Enum.IsDefined(example.Intent) ||
-                string.IsNullOrWhiteSpace(example.Id) ||
-                !example.Id.StartsWith("SYNTH-EXAMPLE-", StringComparison.Ordinal) ||
-                string.IsNullOrWhiteSpace(example.Question) ||
-                string.IsNullOrWhiteSpace(example.Context) ||
-                string.IsNullOrWhiteSpace(example.ExpectedAnswer))
-            {
-                throw new ArgumentException("The selected example list contains an invalid synthetic example.", nameof(examples));
-            }
-
-            content
-                .AppendLine()
-                .Append("Example ID: ").AppendLine(example.Id)
-                .Append("Typed intent: ").AppendLine(example.Intent.ToString())
-                .AppendLine("Question:")
-                .AppendLine(example.Question)
-                .AppendLine("Synthetic context:")
-                .AppendLine(example.Context)
-                .AppendLine("Expected JSON behavior:")
-                .AppendLine(example.ExpectedAnswer)
-                .AppendLine("End example.");
-        }
-
-        return content.ToString().Trim();
     }
 }

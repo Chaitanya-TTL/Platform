@@ -17,7 +17,6 @@ using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
-using Lattice.AI.Runtime.Validation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -138,15 +137,11 @@ public static class AiRuntimeServiceCollectionExtensions
         services.TryAddSingleton<IPromptCatalog, SourceControlledPromptCatalog>();
         services.TryAddSingleton<IPromptAssembler, PromptAssembler>();
         services.TryAddSingleton<IAnswerCandidateParser, AnswerCandidateParser>();
-        services.TryAddSingleton<IAnswerValidator, AnswerValidator>();
         if (environment.IsDevelopment())
         {
             services.Replace(ServiceDescriptor.Singleton<
                 IAnswerCandidateParser,
                 DevelopmentAnswerCandidateParser>());
-            services.Replace(ServiceDescriptor.Singleton<
-                IAnswerValidator,
-                DevelopmentAnswerPassThroughValidator>());
         }
         services.AddScoped<IImpactAnswerService, ImpactAnswerService>();
         services.AddSingleton<PlmBrainWorkloadTokenProvider>();

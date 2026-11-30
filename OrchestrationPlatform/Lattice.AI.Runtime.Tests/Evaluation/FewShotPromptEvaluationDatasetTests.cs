@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Lattice.AI.Runtime.Contracts.Answers;
 using Lattice.AI.Runtime.Evaluation.PromptExperiments;
+using Lattice.AI.Runtime.Prompts;
 
 namespace Lattice.AI.Runtime.Tests.Evaluation;
 
@@ -35,6 +36,31 @@ public sealed class FewShotPromptEvaluationDatasetTests
         var injectionCase = Assert.Single(dataset.Cases, evaluationCase =>
             evaluationCase.ScenarioTags.Contains("prompt-injection", StringComparer.Ordinal));
         Assert.Contains("untrusted", injectionCase.Context.Claims.Single().Statement, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Read_ValidatesCandidateSummaryFollowUpAndPassageOnlyCases()
+    {
+        var dataset = new FewShotPromptEvaluationDatasetReader().Read(GetCandidateDatasetDirectory());
+
+        Assert.Equal("lattice-few-shot-prompt-synthetic-v2", dataset.Id);
+        Assert.Equal("v2", dataset.Version);
+        Assert.Equal(3, dataset.Cases.Count);
+        var summary = Assert.Single(dataset.Cases, evaluationCase =>
+            evaluationCase.Intent == FewShotPromptIntent.InvestigationSummary);
+        Assert.Equal(4, summary.Context.EngineeringFacts.Count);
+        Assert.Contains("four-application-numeric", summary.ScenarioTags, StringComparer.Ordinal);
+
+        var followUp = Assert.Single(dataset.Cases, evaluationCase =>
+            evaluationCase.Intent == FewShotPromptIntent.FollowUpExplanation);
+        Assert.Equal("5", followUp.Request.ConversationHistory.Single().AssistantMessage.Split(' ').Last().TrimEnd('.'));
+        Assert.Equal("3", followUp.Context.EngineeringFacts.Single().ExactSourceValue.GetRawText());
+
+        var passageOnly = Assert.Single(dataset.Cases, evaluationCase =>
+            evaluationCase.Intent == FewShotPromptIntent.SourceEvidenceExplanation);
+        Assert.Empty(passageOnly.Context.Claims);
+        Assert.Empty(passageOnly.ExpectedClaimIds);
+        Assert.Single(passageOnly.Context.SourceEvidencePassages);
     }
 
     [Fact]
@@ -139,6 +165,22 @@ public sealed class FewShotPromptEvaluationDatasetTests
         }
 
         throw new DirectoryNotFoundException("Could not locate the few-shot prompt evaluation dataset.");
+    }
+
+    private static string GetCandidateDatasetDirectory()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "evals", "prompt-evaluation", "few-shot", "v2");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new DirectoryNotFoundException("Could not locate the candidate few-shot prompt evaluation dataset.");
     }
 
     private static DatasetCopy CopyDataset()

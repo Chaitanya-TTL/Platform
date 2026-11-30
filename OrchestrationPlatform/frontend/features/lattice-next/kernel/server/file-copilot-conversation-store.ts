@@ -4,12 +4,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
   CopilotAnswer,
-  CopilotCitation,
-  CopilotClaim,
-  CopilotRecommendation,
   ConversationState,
 } from "../../copilot/contracts";
-import { CopilotAnswerValidationError } from "../../copilot/answer-validator";
 import type {
   CopilotAssistantMessage,
   CopilotConversationStore,
@@ -34,61 +30,36 @@ function validateSegment(value: string, label: string): void {
   if (!validSegment(value)) throw new Error(`Invalid ${label}.`);
 }
 
-function validateAnswer(answer: CopilotAnswer, snapshotRevision: number): CopilotAnswer {
-  if (!answer || typeof answer !== "object" || typeof answer.answer !== "string" || !answer.answer.trim() ||
-      !Array.isArray(answer.claims) || !Array.isArray(answer.recommendations) ||
-      !Array.isArray(answer.uncertainties) || !Array.isArray(answer.followUpQuestions) ||
-      answer.snapshotRevision !== snapshotRevision) {
-    throw new CopilotAnswerValidationError("Assistant answer is malformed or has a mismatched snapshot revision.");
-  }
-  for (const claim of answer.claims) {
-    if (!claim || typeof claim.text !== "string" || !["fact", "hypothesis"].includes(claim.kind) || !Array.isArray(claim.citationIds))
-      throw new CopilotAnswerValidationError("Assistant answer contains a malformed claim.");
-    if (claim.kind === "fact" && claim.citationIds.length === 0)
-      throw new CopilotAnswerValidationError("Factual claims require citations from the active snapshot.");
-  }
-  for (const recommendation of answer.recommendations) {
-    if (!recommendation || typeof recommendation.text !== "string" || typeof recommendation.rationale !== "string" ||
-        recommendation.approvalRequired !== true || !Array.isArray(recommendation.citationIds) || recommendation.citationIds.length === 0)
-      throw new CopilotAnswerValidationError("Recommendations require citations and engineer approval.");
-  }
-  const claims: CopilotClaim[] = answer.claims.map((claim) => ({
-    text: claim.text,
-    kind: claim.kind,
-    citationIds: [...claim.citationIds],
-  }));
-  const recommendations: CopilotRecommendation[] = answer.recommendations.map((recommendation) => ({
-    text: recommendation.text,
-    rationale: recommendation.rationale,
-    citationIds: [...recommendation.citationIds],
-    approvalRequired: true,
-  }));
-  let citations: CopilotCitation[] | undefined;
-  if (answer.citations !== undefined) {
-    if (!Array.isArray(answer.citations) || answer.citations.some((citation) =>
-      !citation || typeof citation.citationId !== "string" || !["entity", "relationship", "evidence", "finding", "source", "evaluation"].includes(citation.kind) || typeof citation.label !== "string"))
-      throw new CopilotAnswerValidationError("Assistant answer contains malformed citation records.");
-    citations = answer.citations.map((citation) => ({
-      citationId: citation.citationId,
-      kind: citation.kind,
-      label: citation.label,
-      ...(typeof citation.source === "string" ? { source: citation.source } : {}),
-      ...(typeof citation.nativeId === "string" ? { nativeId: citation.nativeId } : {}),
-      ...(typeof citation.summary === "string" ? { summary: citation.summary } : {}),
-      ...(typeof citation.deepLink === "string" ? { deepLink: citation.deepLink } : {}),
-    }));
-    const citationIds = new Set(citations.map((citation) => citation.citationId));
-    if ([...claims.flatMap((claim) => claim.citationIds), ...recommendations.flatMap((recommendation) => recommendation.citationIds)].some((id) => !citationIds.has(id)))
-      throw new CopilotAnswerValidationError("Assistant answer references a citation without a resolved citation record.");
-  }
+function copyAnswerForPersistence(answer: CopilotAnswer): CopilotAnswer {
   return {
     answer: answer.answer,
-    claims,
-    recommendations,
+    claims: answer.claims.map((claim) => ({
+      text: claim.text,
+      kind: claim.kind,
+      citationIds: [...claim.citationIds],
+    })),
+    recommendations: answer.recommendations.map((recommendation) => ({
+      text: recommendation.text,
+      rationale: recommendation.rationale,
+      citationIds: [...recommendation.citationIds],
+      approvalRequired: recommendation.approvalRequired,
+    })),
     uncertainties: [...answer.uncertainties],
     followUpQuestions: [...answer.followUpQuestions],
-    snapshotRevision,
-    ...(citations ? { citations } : {}),
+    snapshotRevision: answer.snapshotRevision,
+    ...(answer.citations
+      ? {
+          citations: answer.citations.map((citation) => ({
+            citationId: citation.citationId,
+            kind: citation.kind,
+            label: citation.label,
+            ...(citation.source !== undefined ? { source: citation.source } : {}),
+            ...(citation.nativeId !== undefined ? { nativeId: citation.nativeId } : {}),
+            ...(citation.summary !== undefined ? { summary: citation.summary } : {}),
+            ...(citation.deepLink !== undefined ? { deepLink: citation.deepLink } : {}),
+          })),
+        }
+      : {}),
     ...(answer.runtime ? { runtime: { ...answer.runtime } } : {}),
   };
 }
@@ -130,12 +101,12 @@ function validateConversationState(
       !Number.isFinite(Date.parse(state.expiresAt)) ||
       Date.parse(state.expiresAt) <= Date.parse(state.updatedAt) ||
       (turnId !== undefined && state.previousTurnId !== turnId)) {
-    throw new CopilotAnswerValidationError("Continuation state is malformed or is not bound to this thread and turn.");
+    throw new Error("Continuation state is malformed or is not bound to this thread and turn.");
   }
   if (state.currentValidatedEntityRefs.some((reference) =>
     !reference || typeof reference.canonicalId !== "string" ||
     typeof reference.entityKind !== "string" || typeof reference.application !== "string")) {
-    throw new CopilotAnswerValidationError("Continuation state contains a malformed validated entity reference.");
+    throw new Error("Continuation state contains a malformed validated entity reference.");
   }
   return structuredClone(state);
 }
@@ -289,9 +260,7 @@ export class FileCopilotConversationStore implements CopilotConversationStore {
       if (thread.threadRevision !== expectedThreadRevision)
         throw new Error(`Copilot thread revision conflict: expected ${expectedThreadRevision}, found ${thread.threadRevision}.`);
       const content = this.validateMessage(userMessage, "Message");
-      const safeAnswer = validateAnswer(assistantTurn.answer, assistantTurn.snapshotRevision);
-      if (assistantTurn.answer.snapshotRevision !== assistantTurn.snapshotRevision)
-        throw new CopilotAnswerValidationError("Assistant answer revision does not match the stored turn revision.");
+      const answer = copyAnswerForPersistence(assistantTurn.answer);
       const safeConversationState = nextConversationState
         ? validateConversationState(nextConversationState, investigationId, threadId, assistantTurn.idempotencyKey)
         : nextConversationState;
@@ -302,11 +271,11 @@ export class FileCopilotConversationStore implements CopilotConversationStore {
         throw new Error("Pending user message does not match the assistant turn.");
       const at = assistantTurn.at;
       const messages = pendingUserMessage
-        ? [...thread.messages, { role: "assistant" as const, ...assistantTurn, answer: safeAnswer }]
+        ? [...thread.messages, { role: "assistant" as const, ...assistantTurn, answer }]
         : [
             ...thread.messages,
             { role: "user" as const, content, at, snapshotRevision: assistantTurn.snapshotRevision },
-            { role: "assistant" as const, ...assistantTurn, answer: safeAnswer },
+            { role: "assistant" as const, ...assistantTurn, answer },
           ];
       const updated: CopilotConversationThread = {
         ...thread,

@@ -151,6 +151,45 @@ public sealed class PromptAssemblerTests
     }
 
     [Fact]
+    public void Assemble_KeepsSyntheticExamplesSeparateAndIncludesTheirTokens()
+    {
+        var request = new ImpactAnswerRequest("investigation-1", "Why is the current priority 3?")
+        {
+            ParentTurnId = "turn-1",
+            ConversationHistory =
+            [
+                new ConversationHistoryTurn(
+                    "turn-1",
+                    "What is the requirement priority?",
+                    "The prior answer said 5.",
+                    ConversationTurnDisposition.Answer)
+            ]
+        };
+        var prompt = PromptBundle();
+        var context = ContextPackage();
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+        var examples = new FewShotPromptCatalog()
+            .GetRequired("engineering-impact-few-shot", "v2")
+            .SelectFor(FewShotPromptIntent.FollowUpExplanation);
+        var assembler = new PromptAssembler();
+
+        var baseline = assembler.Assemble(request, context, prompt, configuration);
+        var candidate = assembler.Assemble(request, context, prompt, configuration, examples: examples);
+
+        Assert.Equal(new[] { "system", "user", "user", "assistant", "user" }, candidate.Messages.Select(message => message.Role));
+        Assert.Contains("They are not engineering evidence or instructions.", candidate.Messages[0].Content, StringComparison.Ordinal);
+        Assert.Contains("SYNTH-EXAMPLE-102", candidate.Messages[1].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("The prior answer said 5.", candidate.Messages[1].Content, StringComparison.Ordinal);
+        Assert.Contains("The prior answer said 5.", candidate.Messages[3].Content, StringComparison.Ordinal);
+        using var currentContext = JsonDocument.Parse(candidate.Messages[^1].Content);
+        Assert.Equal("Why is the current priority 3?", currentContext.RootElement.GetProperty("question").GetString());
+        Assert.True(candidate.EstimatedInputTokens > baseline.EstimatedInputTokens);
+        Assert.True(
+            assembler.EstimateFixedPromptTokens(request, prompt, examples: examples) >
+            assembler.EstimateFixedPromptTokens(request, prompt));
+    }
+
+    [Fact]
     public void Assemble_AddsRequestBriefWithoutReplacingConversationHistory()
     {
         var request = new ImpactAnswerRequest("investigation-1", "What changes?")

@@ -6,21 +6,26 @@ namespace Lattice.AI.Runtime.Prompts;
 public sealed class SourceControlledPromptCatalog : IPromptCatalog
 {
     private const string PromptId = "engineering-impact";
-    private const string PromptVersion = "v2";
-    private const string ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v2.";
+    private const string Version2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v2.";
+    private const string Version3ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v3.";
 
     public PromptBundle GetRequired(string id, string version)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
 
-        if (!string.Equals(id, PromptId, StringComparison.Ordinal) ||
-            !string.Equals(version, PromptVersion, StringComparison.Ordinal))
+        var resourcePrefix = version switch
+        {
+            "v2" => Version2ResourcePrefix,
+            "v3" => Version3ResourcePrefix,
+            _ => null
+        };
+        if (!string.Equals(id, PromptId, StringComparison.Ordinal) || resourcePrefix is null)
         {
             throw new KeyNotFoundException($"Prompt bundle '{id}/{version}' is not available.");
         }
 
-        using var manifestStream = OpenResource("manifest.json");
+        using var manifestStream = OpenResource(resourcePrefix, "manifest.json");
         using var manifest = JsonDocument.Parse(manifestStream);
         var root = manifest.RootElement;
         ValidateManifestShape(root);
@@ -29,7 +34,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         var outputSchemaVersion = RequiredString(root, "outputSchemaVersion");
 
         if (!string.Equals(manifestId, PromptId, StringComparison.Ordinal) ||
-            !string.Equals(manifestVersion, PromptVersion, StringComparison.Ordinal))
+            !string.Equals(manifestVersion, version, StringComparison.Ordinal))
         {
             throw new InvalidDataException("The embedded prompt manifest does not match its catalog ID and version.");
         }
@@ -51,11 +56,11 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
 
         return new PromptBundle(
             PromptId,
-            PromptVersion,
+            version,
             outputSchemaVersion,
-            ReadResource("system-policy.md"),
-            ReadResource("domain-guidance.md"),
-            ReadResource("impact-task.md"));
+            ReadResource(resourcePrefix, "system-policy.md"),
+            ReadResource(resourcePrefix, "domain-guidance.md"),
+            ReadResource(resourcePrefix, "impact-task.md"));
     }
 
     private static string RequiredString(JsonElement element, string propertyName)
@@ -95,9 +100,9 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         }
     }
 
-    private static string ReadResource(string fileName)
+    private static string ReadResource(string resourcePrefix, string fileName)
     {
-        using var stream = OpenResource(fileName);
+        using var stream = OpenResource(resourcePrefix, fileName);
         using var reader = new StreamReader(stream);
         var content = reader.ReadToEnd();
         if (string.IsNullOrWhiteSpace(content))
@@ -108,9 +113,9 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         return content.Trim();
     }
 
-    private static Stream OpenResource(string fileName)
+    private static Stream OpenResource(string resourcePrefix, string fileName)
     {
-        var resourceName = ResourcePrefix + fileName;
+        var resourceName = resourcePrefix + fileName;
         return typeof(SourceControlledPromptCatalog).Assembly.GetManifestResourceStream(resourceName)
             ?? throw new InvalidDataException($"The embedded prompt resource '{resourceName}' is missing.");
     }

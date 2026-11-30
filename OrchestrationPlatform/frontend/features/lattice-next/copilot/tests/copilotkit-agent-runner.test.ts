@@ -8,7 +8,8 @@ vi.mock("server-only", () => ({}));
 import { FileCopilotConversationStore } from "../../kernel/server/file-copilot-conversation-store";
 import { asInvestigationId } from "../../kernel/contracts/investigation-identity";
 import { CopilotKitConversationRunner, toCopilotKitThreadId } from "../copilotkit-agent-runner";
-import type { BaseEvent } from "@ag-ui/client";
+import { EventType, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
+import { LatticeCopilotAgent } from "../copilotkit-agent";
 
 const roots: string[] = [];
 async function temporaryRoot(): Promise<string> {
@@ -151,5 +152,63 @@ describe("CopilotKit conversation runner", () => {
 
     expect(events).toEqual([]);
     expect(store.loadThread).toHaveBeenCalledWith("investigation-one", "new-thread-1");
+  });
+
+  it("stops the server run when the client disconnects and allows a later turn", async () => {
+    const investigationId = asInvestigationId("investigation-one");
+    const threadId = toCopilotKitThreadId(investigationId, "thread-stop");
+    const firstInput: RunAgentInput = {
+      threadId,
+      runId: "run-stop",
+      messages: [{ id: "question-stop", role: "user", content: "First question" }],
+      tools: [],
+      context: [],
+      forwardedProps: { snapshotRevision: 3 },
+    };
+    let firstSignal: AbortSignal | undefined;
+    const executeTurn = vi.fn()
+      .mockImplementationOnce((...args: [unknown, AbortSignal]) => new Promise<typeof answer>(() => {
+        firstSignal = args[1];
+      }))
+      .mockResolvedValueOnce(answer);
+    const agent = new LatticeCopilotAgent(executeTurn);
+    agent.threadId = threadId;
+    agent.setMessages(firstInput.messages);
+
+    const runner = new CopilotKitConversationRunner({
+      listThreads: vi.fn(),
+      loadThread: vi.fn(),
+      createThread: vi.fn(),
+      appendUserMessage: vi.fn(),
+      appendTurn: vi.fn(),
+    });
+    const firstRun = runner.run({ threadId, agent, input: firstInput }).subscribe();
+    await vi.waitFor(() => expect(firstSignal).toBeDefined());
+
+    const overlappingInput: RunAgentInput = { ...firstInput, runId: "run-overlap" };
+    const overlappingAgent = new LatticeCopilotAgent(executeTurn);
+    overlappingAgent.threadId = threadId;
+    expect(() => runner.run({ threadId, agent: overlappingAgent, input: overlappingInput }))
+      .toThrow("Thread already running");
+
+    const connectedRun = collect(runner.connect({ threadId }));
+    firstRun.unsubscribe();
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(await runner.isRunning({ threadId })).toBe(false);
+
+    const nextInput: RunAgentInput = {
+      ...firstInput,
+      runId: "run-next",
+      messages: [{ id: "question-next", role: "user", content: "Next question" }],
+    };
+    const nextAgent = new LatticeCopilotAgent(executeTurn);
+    nextAgent.threadId = threadId;
+    nextAgent.setMessages(nextInput.messages);
+    const nextEvents = await collect(runner.run({ threadId, agent: nextAgent, input: nextInput }));
+    await connectedRun;
+
+    expect(nextEvents.map((event) => event.type)).toContain(EventType.RUN_FINISHED);
+    expect(executeTurn).toHaveBeenCalledTimes(2);
   });
 });

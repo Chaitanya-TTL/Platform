@@ -5,6 +5,7 @@ import type {
 import type { InvestigationSnapshot, SourceExecutionSnapshot } from "../kernel/contracts/investigation-snapshot";
 import type {
   CopilotCitation,
+  CopilotAnswer,
   CopilotConflictContext,
   CopilotContextPacket,
   CopilotEntityCandidate,
@@ -1197,24 +1198,18 @@ export function buildEngineeringBrief(
 }
 
 export function ensureEngineeringAnswerCoverage(
-  value: unknown,
+  value: CopilotAnswer,
   brief: EngineeringBrief,
   citations: readonly CopilotCitation[],
   includePrimaryEntities: boolean,
-): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const answer = value as Record<string, unknown>;
-  if (typeof answer.answer !== "string" || !Array.isArray(answer.claims)) return value;
-
+): CopilotAnswer {
+  const answer = value;
   const knownCitationIds = new Set(citations.map((citation) => citation.citationId));
   const claims = [...answer.claims];
   const sections: string[] = [];
   const originalText = answer.answer;
-  const hasCitedClaim = (citationIds: readonly string[]) => claims.some((claim) =>
-    Boolean(claim && typeof claim === "object" && "citationIds" in claim &&
-      Array.isArray(claim.citationIds) &&
-      claim.citationIds.some((id: unknown) => typeof id === "string" && citationIds.includes(id))),
-  );
+  const hasCitedClaim = (citationIds: readonly string[]) =>
+    claims.some((claim) => claim.citationIds.some((id) => citationIds.includes(id)));
 
   if (includePrimaryEntities) {
     const missingEntities = brief.primaryEntities.filter((entity) => !originalText.includes(entity.displayName));
@@ -1323,7 +1318,7 @@ export function ensureEngineeringAnswerCoverage(
 
   return sections.length || claims.length > answer.claims.length
     ? { ...answer, answer: sections.length ? `${originalText}\n\n${sections.join("\n\n")}` : originalText, claims }
-    : value;
+    : answer;
 }
 
 export function engineeringPromptPayload(question: string, contextPacket: CopilotContextPacket) {

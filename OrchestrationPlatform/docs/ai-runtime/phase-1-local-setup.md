@@ -62,17 +62,9 @@ The model endpoint and deployment use the same environment-variable names as the
 | `AiRuntime__MaxOutputTokens` | Maximum output tokens; default `1024`, valid range `1`–`8192`. |
 | `AiRuntime__MaxInputTokens` | Optional in Development; defaults to `128000` for the configured GPT-4o-mini deployment and is used to split the complete approved evidence set into model-sized stages. An explicit value is respected. Production requires a deployment-specific allowance. |
 
-The .NET API does not automatically load `frontend/.env`. From the `OrchestrationPlatform` directory, import only the existing Azure endpoint, deployment, and key into the API process, then start the API. The values are not printed:
+In Development, the .NET API loads only `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` from `frontend/.env`. Values already supplied to the API process take precedence, and no setting values are logged. The file is not loaded outside Development. From the `OrchestrationPlatform` directory, start the API:
 
 ```powershell
-$envFile = Join-Path (Get-Location) "frontend\.env"
-foreach ($line in Get-Content $envFile) {
-    if ($line -match '^\s*(AZURE_OPENAI_ENDPOINT|AZURE_OPENAI_DEPLOYMENT|AZURE_OPENAI_API_KEY)\s*=\s*(.*)\s*$') {
-        $name = $matches[1]
-        $value = $matches[2].Trim().Trim('"').Trim("'")
-        [Environment]::SetEnvironmentVariable($name, $value, "Process")
-    }
-}
 $env:AiRuntime__TimeoutSeconds = "45"
 $env:AiRuntime__MaxOutputTokens = "1024"
 $env:AiRuntime__Authentication__Authority = "<platform-provided-entra-authority>"
@@ -88,7 +80,7 @@ Outside Development, the input allowance is the configured maximum model input/c
 
 Telemetry keeps request/trace correlation, stage/outcome data, bounded quality counts, model configuration/version, and token counts. Investigation, canonical entity, tenant, and Context Package identifiers are excluded by default. The `AiRuntime__Telemetry__IncludeInvestigationIdentifier`, `IncludeEntityIdentifier`, `IncludeTenantIdentifier`, and `IncludeContextPackageIdentifier` settings are opt-in and should only be enabled with explicit security approval. Subject IDs, authorization decision IDs, credential headers, URL query values, and raw question/prompt/answer/evidence content remain excluded.
 
-Quality metrics are aggregate only: request outcomes include disposition counts; `lattice.ai.runtime.answer.grounded` counts schema/reference-validated answers; unsupported assertion rejections count distinct rejected claim/code keys; context metrics count omissions and input-budget exhaustion; citation coverage is the ratio of cited evidence IDs with a matching cited source; and source-claim confidence is emitted as a distribution. These metrics have no case, entity, source, claim, or request identifiers. Source-confidence distributions are not by themselves a calibration score, and the deterministic offline evaluation does not evaluate model calibration or semantic answer correctness.
+Quality metrics are aggregate only: request outcomes include disposition counts, and context metrics count omissions and input-budget exhaustion. These metrics have no case, entity, source, claim, or request identifiers. The runtime does not compute answer-grounding or unsupported-assertion scores.
 
 PLM Brain settings are nested under `AiRuntime:PlmBrain` (use double underscores in environment-variable names):
 
@@ -134,7 +126,7 @@ In `Development`, the runtime endpoint defaults to `http://localhost:5212`, the 
 
 This bridge exists only to validate the local Question → Runtime → ContextCompiler → stages → model path. It grants the two runtime operations to local development requests without investigation ownership or per-user authorization. Do not use it with production or client data, expose the local API to a network, or enable this mode outside a local development environment. Production retains JWT bearer authentication, the unavailable authorization-provider default, and signed PLM decision tickets.
 
-In Development, the answer pipeline also uses a permissive parser and bypasses `AnswerValidator`: it extracts a JSON `summary` when available, otherwise returns non-empty model text as the summary. This is intentionally unvalidated PoC output and may contain unsupported claims or missing citations. Production retains the strict answer parser and `AnswerValidator`. Retrieval failures are recorded in execution traces; the runtime continues with other successfully retrieved context and does not add infrastructure error details to the investigation context. Model-provider failures remain explicit failures.
+In Development, the answer pipeline uses a permissive parser: it extracts a JSON `summary` when available, otherwise returns model text as the summary. Production uses the strict answer parser. Neither path runs a post-generation answer validator or rejects an answer based on citation or claim support. Retrieval failures are recorded in execution traces; the runtime continues with other successfully retrieved context and does not add infrastructure error details to the investigation context. Model-provider failures remain explicit failures.
 
 Development API configuration keeps summary execution traces enabled and disables full-payload traces by default. Summary traces retain stage timing, counts, and application coverage; per-candidate IDs, detailed omission/rejection reasons, and complete retrieval plans are included only in full traces. This keeps investigation details and large candidate arrays out of routine logs without changing retrieval, approved context, or model input. To temporarily include the question, retrieved evidence, compiled context, exact model prompt, model response, and final answer in local traces, set `LATTICE_COPILOT_DIAGNOSTICS_FULL_PAYLOAD_TRACE=true` in the frontend server environment and `AiRuntime__Diagnostics__FullPayloadTraceEnabled=true` in the API environment while `NODE_ENV=development`. Full traces serialize investigation content and can create very large logs; a regression trace produced about 110 MB across three requests. Enable them only briefly with non-client data. Credential fields and bearer tokens are redacted, but investigation content is not.
 

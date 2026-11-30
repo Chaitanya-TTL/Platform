@@ -6,5 +6,6 @@ public enum FewShotPromptIntent
     FollowUpExplanation,
     SourceEvidenceExplanation,
     Clarification,
-    InsufficientEvidence
+    InsufficientEvidence,
+    InvestigationSummary
 }

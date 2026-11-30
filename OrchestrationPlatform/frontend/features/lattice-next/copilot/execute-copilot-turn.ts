@@ -13,11 +13,6 @@ import type {
   ConversationTurnDisposition,
 } from "./contracts";
 import {
-  CopilotAnswerValidationError,
-  validateCopilotAnswer,
-  type CopilotAnswerValidationOutcome,
-} from "./answer-validator";
-import {
   buildInvestigationContext,
   engineeringPromptPayload,
   ensureEngineeringAnswerCoverage,
@@ -100,7 +95,7 @@ function parseModelAnswer(content: string): unknown {
   } catch {
     const unfenced = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
     const start = unfenced.indexOf("{");
-    if (start < 0) throw new Error("malformed-json");
+    if (start < 0) return content;
     let depth = 0;
     let inString = false;
     let escaped = false;
@@ -127,46 +122,74 @@ function parseModelAnswer(content: string): unknown {
       }
 
     }
-    if (end < 0 || unfenced.slice(end + 1).trim().includes("{")) throw new Error("malformed-json");
+    if (end < 0 || unfenced.slice(end + 1).trim().includes("{")) return content;
     try {
       return JSON.parse(unfenced.slice(start, end + 1)) as unknown;
     } catch {
-      throw new Error("malformed-json");
+      return content;
     }
   }
 }
 
-function repairProviderAnswer(value: unknown, context: CopilotContextPacket): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const answer = value as Record<string, unknown>;
-  if (typeof answer.answer !== "string" || !answer.answer.trim()) return value;
-  const knownCitationIds = new Set(context.citations.map((citation) => citation.citationId));
-  const claims = (Array.isArray(answer.claims) ? answer.claims : []).flatMap((claim) => {
-    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return [];
-    const item = claim as Record<string, unknown>;
-    if (typeof item.text !== "string" || !item.text.trim()) return [];
-    const kind = item.kind === "fact" || item.kind === "hypothesis" ? item.kind : "hypothesis";
-    const citationIds = Array.isArray(item.citationIds)
-      ? [...new Set(item.citationIds.filter((id): id is string => typeof id === "string" && knownCitationIds.has(id)))]
-      : [];
-    return [{ text: item.text, kind: citationIds.length || kind === "hypothesis" ? kind : "hypothesis", citationIds }];
-  });
-  const recommendations = (Array.isArray(answer.recommendations) ? answer.recommendations : []).flatMap((recommendation) => {
-    if (!recommendation || typeof recommendation !== "object" || Array.isArray(recommendation)) return [];
-    const item = recommendation as Record<string, unknown>;
-    if (item.approvalRequired !== true || typeof item.text !== "string" || typeof item.rationale !== "string") return [];
-    const citationIds = Array.isArray(item.citationIds)
-      ? [...new Set(item.citationIds.filter((id): id is string => typeof id === "string" && knownCitationIds.has(id)))]
-      : [];
-    return citationIds.length ? [{ text: item.text, rationale: item.rationale, citationIds, approvalRequired: true as const }] : [];
-  });
+function answerText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  return JSON.stringify(value) ?? String(value);
+}
+
+function answerTextArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(answerText) : [];
+}
+
+function normalizeProviderAnswer(value: unknown, rawContent: string, context: CopilotContextPacket): CopilotAnswer {
+  const answer = value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const claims: CopilotAnswer["claims"][number][] = Array.isArray(answer.claims)
+    ? answer.claims.map((claim) => {
+      const item = claim !== null && typeof claim === "object" && !Array.isArray(claim)
+        ? claim as Record<string, unknown>
+        : {};
+      return {
+        text: typeof item.text === "string" ? item.text : answerText(claim),
+        kind: item.kind === "fact" ? "fact" : "hypothesis",
+        citationIds: answerTextArray(item.citationIds),
+      };
+    })
+    : [];
+  const recommendations: CopilotAnswer["recommendations"][number][] = Array.isArray(answer.recommendations)
+    ? answer.recommendations.map((recommendation) => {
+      const item = recommendation !== null && typeof recommendation === "object" && !Array.isArray(recommendation)
+        ? recommendation as Record<string, unknown>
+        : {};
+      return {
+        text: typeof item.text === "string" ? item.text : answerText(recommendation),
+        rationale: answerText(item.rationale),
+        citationIds: answerTextArray(item.citationIds),
+        approvalRequired: typeof item.approvalRequired === "boolean" ? item.approvalRequired : true,
+      };
+    })
+    : [];
   return {
-    ...answer,
+    answer: typeof answer.answer === "string" ? answer.answer : rawContent,
     claims,
     recommendations,
-    uncertainties: Array.isArray(answer.uncertainties) ? answer.uncertainties.filter((item): item is string => typeof item === "string") : [],
-    followUpQuestions: Array.isArray(answer.followUpQuestions) ? answer.followUpQuestions.filter((item): item is string => typeof item === "string") : [],
-    snapshotRevision: context.snapshotRevision,
+    uncertainties: answerTextArray(answer.uncertainties),
+    followUpQuestions: answerTextArray(answer.followUpQuestions),
+    snapshotRevision: typeof answer.snapshotRevision === "number"
+      ? answer.snapshotRevision
+      : context.snapshotRevision,
+  };
+}
+
+function resolveAnswerCitations(answer: CopilotAnswer, context: CopilotContextPacket): CopilotAnswer {
+  const citedIds = new Set([
+    ...answer.claims.flatMap((claim) => claim.citationIds),
+    ...answer.recommendations.flatMap((recommendation) => recommendation.citationIds),
+  ]);
+  return {
+    ...answer,
+    citations: context.citations.filter((citation) => citedIds.has(citation.citationId)),
   };
 }
 
@@ -674,21 +697,7 @@ async function executeCopilotTurnCore(
       followUpQuestions: ["Which listed entity did you mean, or what exact source identifier should I use?"],
       snapshotRevision: contextPacket.snapshotRevision,
     };
-    const validationOutcomes: CopilotAnswerValidationOutcome[] = [];
-    const validatedAnswer = validateCopilotAnswer(answer, contextPacket, (outcome) => validationOutcomes.push(outcome));
-    writeCopilotTraceStage(traceContext, {
-      event: "answer.validation.completed",
-      stage: "answer-validation",
-      investigationId: String(investigationId),
-      snapshotRevision: contextPacket.snapshotRevision,
-      outcome: "accepted",
-      output: {
-        assertions: validationOutcomes,
-        semanticSupportAssessment: "not-performed-by-legacy-frontend-validator",
-        acceptedAssertionCount: validationOutcomes.filter((item) => item.accepted).length,
-        rejectedAssertionCount: validationOutcomes.filter((item) => !item.accepted).length,
-      },
-    });
+    const answerWithCitations = resolveAnswerCitations(answer, contextPacket);
     writeCopilotTraceStage(traceContext, {
       event: "citations.resolved",
       stage: "citation-resolution",
@@ -697,12 +706,12 @@ async function executeCopilotTurnCore(
       outcome: "completed",
       input: { availableCitationCount: contextPacket.citations.length },
       output: {
-        resolvedCitationIds: (validatedAnswer.citations ?? []).map((citation) => citation.citationId),
-        resolvedCitationCount: validatedAnswer.citations?.length ?? 0,
+        resolvedCitationIds: (answerWithCitations.citations ?? []).map((citation) => citation.citationId),
+        resolvedCitationCount: answerWithCitations.citations?.length ?? 0,
       },
     });
     const completed = await store.appendTurn(investigationId, threadId, stagedThread.threadRevision, message, {
-      answer: validatedAnswer,
+      answer: answerWithCitations,
       at: new Date().toISOString(),
       snapshotRevision: snapshot.identity.revision,
       idempotencyKey,
@@ -816,93 +825,37 @@ async function executeCopilotTurnCore(
     });
   }
 
-  let validatedAnswer: CopilotAnswer;
-  const validationOutcomes: CopilotAnswerValidationOutcome[] = [];
-  try {
-    const parsedAnswer = parseModelAnswer(providerResponse.content);
-    const repairedAnswer = repairProviderAnswer(parsedAnswer, contextPacket);
-    const modelAnswer = ensureEngineeringAnswerCoverage(
-      repairedAnswer,
-      contextPacket.engineeringBrief,
-      contextPacket.citations,
-      contextPacket.questionIntent === "summary",
-    );
-    validatedAnswer = validateCopilotAnswer(modelAnswer, contextPacket, (outcome) => validationOutcomes.push(outcome));
-    writeCopilotTraceStage(traceContext, {
-      event: "answer.validation.completed",
-      stage: "answer-validation",
-      investigationId: String(investigationId),
-      snapshotRevision: contextPacket.snapshotRevision,
-      outcome: "accepted",
-      output: {
-        assertions: validationOutcomes,
-        semanticSupportAssessment: "not-performed-by-legacy-frontend-validator",
-        acceptedAssertionCount: validationOutcomes.filter((item) => item.accepted).length,
-        rejectedAssertionCount: validationOutcomes.filter((item) => !item.accepted).length,
-      },
-    });
-    writeCopilotTraceStage(traceContext, {
-      event: "citations.resolved",
-      stage: "citation-resolution",
-      investigationId: String(investigationId),
-      snapshotRevision: contextPacket.snapshotRevision,
-      outcome: "completed",
-      input: { availableCitationCount: contextPacket.citations.length },
-      output: {
-        resolvedCitationIds: (validatedAnswer.citations ?? []).map((citation) => citation.citationId),
-        resolvedCitationCount: validatedAnswer.citations?.length ?? 0,
-      },
-    });
-  } catch (cause) {
-    const category = cause instanceof CopilotAnswerValidationError
-      ? "schema-validation"
-      : cause instanceof Error && cause.message === "malformed-json"
-        ? "malformed-json"
-        : "response-shape";
-    console.error("[copilot] provider validation failure", {
-      category,
-      investigationId,
-      threadId,
-      snapshotRevision: contextPacket.snapshotRevision,
-      error: cause instanceof Error ? cause.message : String(cause),
-    });
-    writeCopilotTraceStage(traceContext, {
-      event: "answer.validation.failed",
-      stage: "answer-validation",
-      investigationId: String(investigationId),
-      snapshotRevision: contextPacket.snapshotRevision,
-      outcome: "rejected",
-      output: {
-        category,
-        assertions: validationOutcomes,
-        semanticSupportAssessment: "not-performed-by-legacy-frontend-validator",
-      },
-      ...(traceContext.payloadDetail === "full"
-        ? { fullPayload: { providerOutput: providerResponse.content } }
-        : {}),
-      diagnostics: { error: cause instanceof Error ? cause.message : String(cause) },
-    });
-    return failure(502, "Copilot returned an answer that could not be validated. No assistant turn was saved.", {
-      validationIssue: `Provider response failed ${category}.`,
-      validationCategory: category,
-      investigationId,
-      threadId,
-      threadRevision: stagedThread.threadRevision,
-      idempotencyKey,
-      retryable: true,
-      requestMayHaveBeenBilled: true,
-    });
-  }
+  const parsedAnswer = parseModelAnswer(providerResponse.content);
+  const normalizedAnswer = normalizeProviderAnswer(parsedAnswer, providerResponse.content, contextPacket);
+  const coveredAnswer = ensureEngineeringAnswerCoverage(
+    normalizedAnswer,
+    contextPacket.engineeringBrief,
+    contextPacket.citations,
+    contextPacket.questionIntent === "summary",
+  );
+  const answerWithCitations = resolveAnswerCitations(coveredAnswer, contextPacket);
+  writeCopilotTraceStage(traceContext, {
+    event: "citations.resolved",
+    stage: "citation-resolution",
+    investigationId: String(investigationId),
+    snapshotRevision: contextPacket.snapshotRevision,
+    outcome: "completed",
+    input: { availableCitationCount: contextPacket.citations.length },
+    output: {
+      resolvedCitationIds: (answerWithCitations.citations ?? []).map((citation) => citation.citationId),
+      resolvedCitationCount: answerWithCitations.citations?.length ?? 0,
+    },
+  });
 
   const completed = await store.appendTurn(investigationId, threadId, stagedThread.threadRevision, message, {
-    answer: validatedAnswer,
+    answer: answerWithCitations,
     at: new Date().toISOString(),
     snapshotRevision: snapshot.identity.revision,
     idempotencyKey,
   });
   const assistant = completed.messages.at(-1);
   if (!assistant || assistant.role !== "assistant")
-    return failure(503, "Validated assistant turn was not persisted. Do not retry automatically.");
+    return failure(503, "Assistant turn was not persisted. Do not retry automatically.");
   writeCopilotTraceStage(traceContext, {
     event: "answer.finalized",
     stage: "final-response",

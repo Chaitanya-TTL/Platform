@@ -32,7 +32,17 @@ public sealed record AnswerFactAssertion(
     IReadOnlyList<string> SourceIds)
 {
     public string ExactValueJson => ExactValue.GetRawText();
+    public AnswerFactDisplayMetadata? DisplayMetadata { get; init; }
 }
+
+public sealed record AnswerFactDisplayMetadata(
+    string DisplayLabel,
+    string SourceApplication,
+    string SourceFieldName,
+    string? SourceNativeId,
+    string? Unit,
+    string? Currency,
+    int? Precision);
 
 public sealed record AnswerApplicationContextAssertion(
     string CandidateId,
@@ -54,14 +64,6 @@ public enum AnswerDisposition
     Abstain,
     Deny,
     Failed
-}
-
-public enum ValidationDisposition
-{
-    Accept,
-    Clarify,
-    Abstain,
-    Reject
 }
 
 public sealed record ImpactAnswerResult(

@@ -696,7 +696,7 @@ describe("investigation copilot panel", () => {
             kind: "fact",
             citationIds: [claimCitation.citationId],
           }, {
-            text: "Fact fact-weight-1: 2.50",
+            text: "Weight: 2.50 kg (Windchill WT-123)",
             kind: "fact",
             citationIds: [claimCitation.citationId],
           }],
@@ -729,7 +729,8 @@ describe("investigation copilot panel", () => {
         element.type === "section" && element.props["aria-label"] === "Cited sources",
       )[0];
       expect(textContent(claimSection)).toContain("The inspection passed.");
-      expect(textContent(claimSection)).not.toContain("Fact fact-weight-1: 2.50");
+      expect(textContent(claimSection)).toContain("Weight: 2.50 kg (Windchill WT-123)");
+      expect(textContent(claimSection)).not.toContain("fact-weight-1");
       expect(textContent(recommendationSection)).toContain("Approval remains.");
       expect(textContent(recommendationSection)).not.toContain("Review the release package.");
       expect(textContent(recommendationSection)).toContain("Approval required");

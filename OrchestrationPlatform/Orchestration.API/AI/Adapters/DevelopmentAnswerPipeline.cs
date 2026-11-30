@@ -1,11 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Lattice.AI.Runtime.Contracts.Answers;
-using Lattice.AI.Runtime.Contracts.Authorization;
-using Lattice.AI.Runtime.Contracts.Context;
-using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Generation;
-using Lattice.AI.Runtime.Validation;
 
 namespace Orchestration.API.AI.Adapters;
 
@@ -111,22 +107,4 @@ public sealed class DevelopmentAnswerCandidateParser : IAnswerCandidateParser
 
     private static AnswerCandidate CreateCandidate(string summary) =>
         new(summary, Array.Empty<AnswerImpact>(), Array.Empty<string>());
-}
-
-public sealed class DevelopmentAnswerPassThroughValidator(
-    ILogger<DevelopmentAnswerPassThroughValidator> logger) : IAnswerValidator
-{
-    public ValidationResult Validate(
-        AnswerCandidate answer,
-        ContextPackage context,
-        AuthorizationScope authorization,
-        RuntimeRequestContext requestContext,
-        string investigationId)
-    {
-        logger.LogWarning(
-            "Answer validation is bypassed for the local Development runtime.");
-        return new ValidationResult(
-            ValidationDisposition.Accept,
-            Array.Empty<ValidationIssue>());
-    }
 }

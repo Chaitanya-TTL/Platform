@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "few-shot-prompt-set/v1",
+  "id": "engineering-impact-few-shot",
+  "version": "v2",
+  "basePromptId": "engineering-impact",
+  "basePromptVersion": "v3",
+  "classification": "synthetic-fixture-only",
+  "examplesFile": "examples.json",
+  "exampleCount": 3
+}

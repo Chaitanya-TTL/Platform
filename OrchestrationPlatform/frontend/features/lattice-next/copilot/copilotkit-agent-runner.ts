@@ -45,13 +45,49 @@ function messagesFromThread(thread: CopilotConversationThread): Message[] {
 
 export class CopilotKitConversationRunner extends AgentRunner {
   private readonly activeRunner = new InMemoryAgentRunner({ onConcurrentRun: "throw" });
+  // Superseding is limited to a thread whose prior run was explicitly stopped.
+  private readonly supersedingRunner = new InMemoryAgentRunner({ onConcurrentRun: "supersede" });
+  private readonly stoppedThreadIds = new Set<string>();
+  private readonly activeRunIds = new Map<string, string>();
 
   constructor(private readonly store: CopilotConversationStore = new FileCopilotConversationStore()) {
     super();
   }
 
   run(request: AgentRunnerRunRequest): Observable<BaseEvent> {
-    return this.activeRunner.run(request);
+    const runner = this.stoppedThreadIds.delete(request.threadId)
+      ? this.supersedingRunner
+      : this.activeRunner;
+    const run = runner.run(request);
+    this.activeRunIds.set(request.threadId, request.input.runId);
+
+    return new Observable<BaseEvent>((subscriber) => {
+      let completed = false;
+      run.subscribe({
+        next: (event) => subscriber.next(event),
+        error: (error: unknown) => {
+          completed = true;
+          this.clearActiveRun(request);
+          subscriber.error(error);
+        },
+        complete: () => {
+          completed = true;
+          this.clearActiveRun(request);
+          subscriber.complete();
+        },
+      });
+
+      return () => {
+        if (completed) return;
+        // Keep the upstream subscription through stop finalization so it can clear thread state.
+        void this.stop({
+          threadId: request.threadId,
+          runId: request.input.runId,
+        }).catch((error: unknown) => {
+          console.error("Failed to stop disconnected CopilotKit run.", error);
+        });
+      };
+    });
   }
 
   connect(request: AgentRunnerConnectRequest): Observable<BaseEvent> {
@@ -81,7 +117,22 @@ export class CopilotKitConversationRunner extends AgentRunner {
   }
 
   stop(request: AgentRunnerStopRequest): Promise<boolean | undefined> {
-    return this.activeRunner.stop(request);
+    const activeRunId = this.activeRunIds.get(request.threadId);
+    if (!activeRunId || (request.runId !== undefined && request.runId !== activeRunId))
+      return this.activeRunner.stop(request);
+
+    this.stoppedThreadIds.add(request.threadId);
+    return this.activeRunner.stop(request).catch((error: unknown) => {
+      this.stoppedThreadIds.delete(request.threadId);
+      throw error;
+    });
+  }
+
+  private clearActiveRun(request: AgentRunnerRunRequest): void {
+    if (this.activeRunIds.get(request.threadId) === request.input.runId) {
+      this.activeRunIds.delete(request.threadId);
+      this.stoppedThreadIds.delete(request.threadId);
+    }
   }
 
   private async restoreConnection(request: AgentRunnerConnectRequest): Promise<BaseEvent[] | undefined> {

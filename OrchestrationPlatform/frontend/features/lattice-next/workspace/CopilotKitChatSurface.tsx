@@ -155,7 +155,7 @@ function isCopilotAnswer(value: unknown): value is CopilotAnswer {
     typeof recommendation.text === "string" &&
     typeof recommendation.rationale === "string" &&
     isStringArray(recommendation.citationIds) &&
-    recommendation.approvalRequired === true);
+    typeof recommendation.approvalRequired === "boolean");
 
   return validClaims && validRecommendations;
 }

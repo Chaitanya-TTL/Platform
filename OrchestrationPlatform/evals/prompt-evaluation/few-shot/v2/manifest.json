@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "few-shot-evaluation/v1",
+  "datasetId": "lattice-few-shot-prompt-synthetic-v2",
+  "version": "v2",
+  "classification": "synthetic-fixture-only",
+  "caseCount": 3,
+  "casesFile": "cases.jsonl",
+  "requiredScenarioTags": [
+    "investigation-summary",
+    "multi-application-facts",
+    "four-application-numeric",
+    "why-follow-up",
+    "current-package-authoritative",
+    "source-evidence-explanation",
+    "passage-only",
+    "valid-reference",
+    "uncertainty"
+  ]
+}

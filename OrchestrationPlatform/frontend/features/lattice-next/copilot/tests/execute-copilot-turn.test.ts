@@ -832,7 +832,7 @@ describe("executeCopilotTurn relationship guidance", () => {
     expect(systemMessage).toMatch(/why it matters/i);
   });
 
-  it("repairs_provider_claim_shape_before_validation", async () => {
+  it("preserves provider claims and recommendations without citation or revision filtering", async () => {
     const investigationId = "provider-repair-investigation" as InvestigationId;
     useIsolatedRateLimitInvestigation(investigationId);
     mocks.completeCopilotTurn.mockResolvedValueOnce({
@@ -840,7 +840,7 @@ describe("executeCopilotTurn relationship guidance", () => {
         answer: "The part is represented by an operational SAP material.",
         claims: [{ text: "The provider supplied an unknown citation.", kind: "fact", citationIds: ["provider-made-up-id"] }],
         recommendations: [{ text: "Ignore this malformed recommendation.", rationale: "It has no usable citation.", approvalRequired: false }],
-        snapshotRevision: -1,
+        snapshotRevision: 99,
       }),
     });
 
@@ -855,12 +855,40 @@ describe("executeCopilotTurn relationship guidance", () => {
 
     expect(outcome).toMatchObject({ ok: true });
     if (outcome.ok) {
-      expect(outcome.answer.snapshotRevision).toBe(supportedCase.snapshot.identity.revision);
-      expect(outcome.answer.recommendations).toHaveLength(0);
+      expect(outcome.answer.snapshotRevision).toBe(99);
+      expect(outcome.answer.claims[0]).toMatchObject({
+        kind: "fact",
+        citationIds: ["provider-made-up-id"],
+      });
+      expect(outcome.answer.recommendations).toEqual([{
+        text: "Ignore this malformed recommendation.",
+        rationale: "It has no usable citation.",
+        citationIds: [],
+        approvalRequired: false,
+      }]);
     }
   });
 
-  it("traces the actual legacy context, prompt, validation, citation resolution, and persisted answer", async () => {
+  it("persists plain-text provider output instead of rejecting it for missing JSON structure", async () => {
+    const investigationId = "provider-plain-text-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
+    const rawAnswer = "The investigation includes a cross-system engineering relationship.";
+    mocks.completeCopilotTurn.mockResolvedValueOnce({ content: rawAnswer });
+
+    const outcome = await executeCopilotTurn({
+      investigationId,
+      expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
+      idempotencyKey: "provider-plain-text-test",
+      threadId: "provider-plain-text-thread",
+      createIfMissing: true,
+      message: providerQuestion,
+    });
+
+    expect(outcome).toMatchObject({ ok: true });
+    if (outcome.ok) expect(outcome.answer.answer).toContain(rawAnswer);
+  });
+
+  it("traces the actual legacy context, prompt, citation resolution, and persisted answer without validation", async () => {
     const investigationId = "legacy-trace-complete-investigation" as InvestigationId;
     useIsolatedRateLimitInvestigation(investigationId);
     vi.stubEnv("NODE_ENV", "test");
@@ -913,7 +941,6 @@ describe("executeCopilotTurn relationship guidance", () => {
         "question.interpreted",
         "legacy.context-built",
         "prompt.assembled",
-        "answer.validation.completed",
         "citations.resolved",
         "answer.finalized",
       ].includes(String(event)));
@@ -923,7 +950,6 @@ describe("executeCopilotTurn relationship guidance", () => {
       "question.interpreted",
       "legacy.context-built",
       "prompt.assembled",
-      "answer.validation.completed",
       "citations.resolved",
       "answer.finalized",
     ]);
@@ -944,18 +970,7 @@ describe("executeCopilotTurn relationship guidance", () => {
         evidenceCount: expect.any(Number),
       },
     });
-    const validationEvent = events.find((event) => event.event === "answer.validation.completed")!;
-    expect(validationEvent).toMatchObject({
-      output: { semanticSupportAssessment: "not-performed-by-legacy-frontend-validator" },
-    });
-    const validationOutput = validationEvent.output as {
-      assertions: { assertionType: string; assertionIndex: number; accepted: boolean; citationIds: string[] }[];
-    };
-    const firstClaimOutcome = validationOutput.assertions.find((item) =>
-      item.assertionType === "claim" && item.assertionIndex === 0,
-    );
-    expect(firstClaimOutcome?.accepted).toBe(true);
-    expect(firstClaimOutcome?.citationIds.length).toBeGreaterThan(0);
+    expect(events.some((event) => event.event === "answer.validation.completed")).toBe(false);
     const citationEvent = events.find((event) => event.event === "citations.resolved")!;
     expect(citationEvent).toMatchObject({
       output: {

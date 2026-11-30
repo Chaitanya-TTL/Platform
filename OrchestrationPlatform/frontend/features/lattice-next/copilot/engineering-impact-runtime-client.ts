@@ -57,6 +57,15 @@ export interface EngineeringImpactRuntimeResponse {
     exactValueJson?: string;
     evidenceIds: readonly string[];
     sourceIds: readonly string[];
+    displayMetadata?: {
+      displayLabel: string;
+      sourceApplication: string;
+      sourceFieldName: string;
+      sourceNativeId?: string | null;
+      unit?: string | null;
+      currency?: string | null;
+      precision?: number | null;
+    };
   }[];
   applicationContexts?: readonly {
     candidateId: string;
@@ -309,6 +318,29 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
     const sourceIds = asStringArray(fact?.sourceIds);
     if (!fact || typeof fact.factId !== "string" || !("exactValue" in fact) ||
         !evidenceIds || !sourceIds) return [];
+    const displayMetadataValue = object(fact.displayMetadata);
+    const displayMetadata = displayMetadataValue &&
+      typeof displayMetadataValue.displayLabel === "string" &&
+      typeof displayMetadataValue.sourceApplication === "string" &&
+      typeof displayMetadataValue.sourceFieldName === "string"
+      ? {
+          displayLabel: displayMetadataValue.displayLabel,
+          sourceApplication: displayMetadataValue.sourceApplication,
+          sourceFieldName: displayMetadataValue.sourceFieldName,
+          ...(asString(displayMetadataValue.sourceNativeId) !== undefined
+            ? { sourceNativeId: asString(displayMetadataValue.sourceNativeId) }
+            : {}),
+          ...(asString(displayMetadataValue.unit) !== undefined
+            ? { unit: asString(displayMetadataValue.unit) }
+            : {}),
+          ...(asString(displayMetadataValue.currency) !== undefined
+            ? { currency: asString(displayMetadataValue.currency) }
+            : {}),
+          ...(typeof displayMetadataValue.precision === "number"
+            ? { precision: displayMetadataValue.precision }
+            : {}),
+        }
+      : undefined;
     return [{
       factId: fact.factId,
       exactValue: fact.exactValue,
@@ -317,6 +349,7 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
         : {}),
       evidenceIds,
       sourceIds,
+      ...(displayMetadata ? { displayMetadata } : {}),
     }];
   });
   if (parsedFacts.length !== (facts ?? []).length) return undefined;

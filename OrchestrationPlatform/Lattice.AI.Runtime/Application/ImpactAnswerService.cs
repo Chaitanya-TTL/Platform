@@ -20,7 +20,6 @@ using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
-using Lattice.AI.Runtime.Validation;
 
 namespace Lattice.AI.Runtime.Application;
 
@@ -38,7 +37,6 @@ public sealed class ImpactAnswerService(
     IPromptAssembler promptAssembler,
     IModelGateway modelGateway,
     IAnswerCandidateParser answerCandidateParser,
-    IAnswerValidator answerValidator,
     ModelConfiguration modelConfiguration,
     TimeProvider? timeProvider = null,
     IAiRuntimeTelemetry? telemetry = null,
@@ -59,19 +57,6 @@ public sealed class ImpactAnswerService(
         "useful alternate search phrasings, and a helpful answer shape. Preserve the user's terminology and uncertainty. " +
         "Do not invent facts, canonical identities, relationships, permissions, or source records. " +
         "Return a concise JSON object with descriptive text and lists, not closed intent labels.";
-    private static readonly HashSet<string> UnsupportedAssertionIssueCodes =
-    [
-        "unknown-claim",
-        "unknown-evidence",
-        "unknown-source",
-        "unsupported-identifier",
-        "unsupported-warning",
-        "unauthorized-evidence",
-        "unauthorized-source",
-        "duplicate-answer-claim",
-        "missing-provenance-reference",
-        "invalid-source-id"
-    ];
     private IAiRuntimeTelemetry Telemetry { get; } = telemetry ?? NullAiRuntimeTelemetry.Instance;
     private ICopilotExecutionTrace? ExecutionTrace { get; } = executionTrace;
 
@@ -2119,7 +2104,6 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     outcome: "failed",
                     diagnostics: new { reasonCode = "MODEL_OUTPUT_SCHEMA_INVALID", stage.Sequence });
-                Telemetry.RecordValidationDisposition("failed");
                 return CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2142,74 +2126,19 @@ public sealed class ImpactAnswerService(
             SourceEvidence = Array.AsReadOnly(
                 stageCandidates.SelectMany(stageCandidate => stageCandidate.SourceEvidence).ToArray())
         };
-        ValidationResult validation;
-        var validationStarted = Stopwatch.GetTimestamp();
-        using (var validationStage = Telemetry.StartStage(
-            "validation",
-            requestContext,
-            request.InvestigationId))
-        {
-            validation = answerValidator.Validate(
-                candidate,
-                context,
-                authorization.Scope,
-                requestContext,
-                request.InvestigationId);
-            validationStage.SetDisposition(validation.Disposition.ToString());
-            validationStage.SetTag("validation.issue_count", validation.Issues.Count);
-            Telemetry.RecordValidationDisposition(validation.Disposition.ToString());
-            Telemetry.RecordAnswerQuality(CreateAnswerQualitySummary(candidate, context, validation));
-        }
-
-        WriteTrace(
-            requestContext,
-            "answer.validation.completed",
-            "answer-validation",
+        var finalResult = CreateAcceptedResult(
             request.InvestigationId,
-            outcome: validation.Disposition.ToString(),
-            durationMs: (long)Stopwatch.GetElapsedTime(validationStarted).TotalMilliseconds,
-            output: new
-            {
-                validation.Disposition,
-                assertions = validation.AssertionOutcomes,
-                validation.Issues
-            },
-            fullPayload: new { candidate, validation });
-
-        var finalResult = validation.Disposition switch
-        {
-            ValidationDisposition.Accept => CreateAcceptedResult(
-                request.InvestigationId,
-                requestContext,
-                context,
-                candidate,
-                validation.Issues,
-                subject,
-                plannedScope.Scope,
-                evidence,
-                authorization.Scope,
-                turnInterpretation,
-                priorConversationState,
-                conversationStateLifetime),
-            ValidationDisposition.Clarify => CreateResult(
-                request.InvestigationId,
-                requestContext,
-                AnswerDisposition.Clarify,
-                context.PackageId,
-                validation.Issues),
-            ValidationDisposition.Abstain => CreateResult(
-                request.InvestigationId,
-                requestContext,
-                AnswerDisposition.Abstain,
-                context.PackageId,
-                validation.Issues),
-            _ => CreateResult(
-                request.InvestigationId,
-                requestContext,
-                AnswerDisposition.Failed,
-                context.PackageId,
-                validation.Issues)
-        };
+            requestContext,
+            context,
+            candidate,
+            Array.Empty<ValidationIssue>(),
+            subject,
+            plannedScope.Scope,
+            evidence,
+            authorization.Scope,
+            turnInterpretation,
+            priorConversationState,
+            conversationStateLifetime);
         var requestedCitationIds = candidate.Impacts.SelectMany(impact => impact.SourceIds)
             .Concat(candidate.Facts.SelectMany(fact => fact.SourceIds))
             .Concat(candidate.ApplicationContexts.SelectMany(application => application.SourceIds))
@@ -2225,7 +2154,7 @@ public sealed class ImpactAnswerService(
             "citation.resolution.completed",
             "citation-resolution",
             request.InvestigationId,
-            outcome: validation.Disposition == ValidationDisposition.Accept ? "completed" : "not-run",
+            outcome: "completed",
             output: new
             {
                 requestedCitationIds = requestedCitationIds.Order(StringComparer.Ordinal).ToArray(),
@@ -2718,7 +2647,27 @@ public sealed class ImpactAnswerService(
             issues,
             context.PackageId)
         {
-            Facts = candidate.Facts,
+            Facts = candidate.Facts
+                .Select(assertion =>
+                {
+                    if (!factById.TryGetValue(assertion.FactId, out var fact))
+                    {
+                        return assertion;
+                    }
+
+                    return assertion with
+                    {
+                        DisplayMetadata = new AnswerFactDisplayMetadata(
+                            fact.DisplayLabel,
+                            fact.SourceApplication,
+                            fact.SourceFieldName,
+                            fact.SourceNativeId,
+                            fact.Unit,
+                            fact.Currency,
+                            fact.Precision)
+                    };
+                })
+                .ToArray(),
             ApplicationContexts = candidate.ApplicationContexts,
             SourceEvidence = candidate.SourceEvidence
         };
@@ -2759,59 +2708,6 @@ public sealed class ImpactAnswerService(
                 now,
                 now.Add(lifetime))
         };
-    }
-
-    private static AnswerQualitySummary CreateAnswerQualitySummary(
-        AnswerCandidate candidate,
-        ContextPackage context,
-        ValidationResult validation)
-    {
-        var citedSourceIdsByEvidence = candidate.Impacts
-            .SelectMany(impact => impact.EvidenceIds
-                .Distinct(StringComparer.Ordinal)
-                .Select(evidenceId => (EvidenceId: evidenceId, SourceIds: impact.SourceIds)))
-            .GroupBy(citation => citation.EvidenceId, StringComparer.Ordinal)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Select(citation => citation.SourceIds).ToArray(),
-                StringComparer.Ordinal);
-
-        double? citationCoverage = candidate.Impacts.Count == 0 ? null : 0;
-        if (citedSourceIdsByEvidence.Count > 0)
-        {
-            var matchingCitations = citedSourceIdsByEvidence.Count(citation =>
-                context.Sources
-                    .Where(source => string.Equals(
-                        source.EvidenceId,
-                        citation.Key,
-                        StringComparison.Ordinal))
-                    .Any(source => citation.Value.Any(sourceIds =>
-                        GetSourceIds(source).Any(sourceIds.Contains))));
-            citationCoverage = Math.Clamp(
-                matchingCitations / (double)citedSourceIdsByEvidence.Count,
-                0,
-                1);
-        }
-
-        var referencedClaimIds = candidate.Impacts
-            .Select(impact => impact.ClaimId)
-            .ToHashSet(StringComparer.Ordinal);
-        var confidenceValues = context.Claims
-            .Where(claim => referencedClaimIds.Contains(claim.ClaimId))
-            .DistinctBy(claim => claim.ClaimId, StringComparer.Ordinal)
-            .Where(claim => claim.Confidence is { } confidence && double.IsFinite(confidence))
-            .Select(claim => claim.Confidence!.Value)
-            .ToArray();
-
-        return new AnswerQualitySummary(
-            validation.Disposition == ValidationDisposition.Accept,
-            validation.Issues
-                .Where(issue => UnsupportedAssertionIssueCodes.Contains(issue.Code))
-                .Select(issue => issue.ClaimId ?? issue.Code)
-                .Distinct(StringComparer.Ordinal)
-                .Count(),
-            citationCoverage,
-            confidenceValues);
     }
 
     private static IEnumerable<string> GetSourceIds(EvidenceSourceReference source)

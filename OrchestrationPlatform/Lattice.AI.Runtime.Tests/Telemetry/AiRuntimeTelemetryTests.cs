@@ -22,7 +22,6 @@ using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.Tests.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
-using Lattice.AI.Runtime.Validation;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Orchestration.API.AI.Api;
@@ -33,29 +32,15 @@ namespace Lattice.AI.Runtime.Tests.Telemetry;
 public sealed class AiRuntimeTelemetryTests
 {
     [Fact]
-    public void AnswerQualityMetricsRecordExactValuesWithoutSensitiveDimensions()
+    public void ContextQualityMetricsRecordExpectedValuesWithoutSensitiveDimensions()
     {
         using var capture = new TelemetryCapture();
         var telemetry = new AiRuntimeTelemetry();
 
         telemetry.RecordContextQuality(3, budgetExhausted: true);
-        telemetry.RecordAnswerQuality(new AnswerQualitySummary(
-            Grounded: true,
-            UnsupportedAssertionRejectionCount: 2,
-            EvidenceCitationCoverageRatio: 0.5,
-            SourceClaimConfidenceValues: [0.25, 0.75]));
-        telemetry.RecordAnswerQuality(new AnswerQualitySummary(
-            Grounded: false,
-            UnsupportedAssertionRejectionCount: 1,
-            EvidenceCitationCoverageRatio: null,
-            SourceClaimConfidenceValues: [double.NaN, double.PositiveInfinity]));
 
         AssertMetric(capture, "lattice.ai.runtime.context.omissions", 3L);
         AssertMetric(capture, "lattice.ai.runtime.context.budget_exhaustions", 1L);
-        AssertMetric(capture, "lattice.ai.runtime.answer.grounded", 1L);
-        AssertMetric(capture, "lattice.ai.runtime.answer.unsupported_assertion_rejections", 1L, 2L);
-        AssertMetric(capture, "lattice.ai.runtime.answer.evidence_citation_coverage", 0.5d);
-        AssertMetric(capture, "lattice.ai.runtime.answer.source_claim_confidence", 0.25d, 0.75d);
         Assert.All(capture.Measurements, measurement =>
         {
             Assert.Empty(measurement.Tags);
@@ -63,27 +48,6 @@ public sealed class AiRuntimeTelemetryTests
                 measurement.Tags.Select(tag => tag.Value?.ToString()),
                 value => value?.Contains("PRIVATE", StringComparison.Ordinal) == true);
         });
-    }
-
-    [Fact]
-    public void AnswerQualityMetricsRejectInvalidCountsAndRatios()
-    {
-        var telemetry = new AiRuntimeTelemetry();
-
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            telemetry.RecordContextQuality(-1, budgetExhausted: false));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            telemetry.RecordAnswerQuality(new AnswerQualitySummary(
-                Grounded: false,
-                UnsupportedAssertionRejectionCount: -1,
-                EvidenceCitationCoverageRatio: null,
-                SourceClaimConfidenceValues: [])));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            telemetry.RecordAnswerQuality(new AnswerQualitySummary(
-                Grounded: false,
-                UnsupportedAssertionRejectionCount: 0,
-                EvidenceCitationCoverageRatio: 1.1,
-                SourceClaimConfidenceValues: [])));
     }
 
     [Fact]
@@ -159,8 +123,7 @@ public sealed class AiRuntimeTelemetryTests
             "context-compilation",
             "prompt",
             "prompt-assembly",
-            "model-generation",
-            "validation"
+            "model-generation"
         };
         Assert.All(requiredStages, name => Assert.Contains(stages, stage => stage.OperationName == name));
         Assert.All(stages, stage =>
@@ -201,9 +164,6 @@ public sealed class AiRuntimeTelemetryTests
         Assert.Contains(capture.Measurements, measurement =>
             measurement.Name == "lattice.ai.runtime.stage.duration" &&
             measurement.Tags.Any(tag => tag.Key == "stage" && Equals(tag.Value, "source-evidence-retrieval")));
-        Assert.Contains(capture.Measurements, measurement =>
-            measurement.Name == "lattice.ai.runtime.validation.dispositions" &&
-            measurement.Tags.Any(tag => tag.Key == "disposition" && Equals(tag.Value, "accept")));
         Assert.Contains(capture.Measurements, measurement =>
             measurement.Name == "lattice.ai.runtime.model.tokens" &&
             Equals(measurement.Value, 11L));
@@ -837,7 +797,6 @@ public sealed class AiRuntimeTelemetryTests
                 new PromptAssembler(),
                 new StubModelGateway(modelFailure),
                 new AnswerCandidateParser(),
-                new AnswerValidator(),
                 new ModelConfiguration(
                     "model-config-telemetry-1",
                     "test",

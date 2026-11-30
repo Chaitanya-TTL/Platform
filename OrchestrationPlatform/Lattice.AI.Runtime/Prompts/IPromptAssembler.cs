@@ -9,12 +9,14 @@ public interface IPromptAssembler
     int EstimateFixedPromptTokens(
         ImpactAnswerRequest request,
         PromptBundle prompt,
-        string? tokenizerModelName = null);
+        string? tokenizerModelName = null,
+        IReadOnlyList<FewShotPromptExample>? examples = null);
 
     ModelRequest Assemble(
         ImpactAnswerRequest request,
         ContextPackage context,
         PromptBundle prompt,
         ModelConfiguration configuration,
-        string? requestBrief = null);
+        string? requestBrief = null,
+        IReadOnlyList<FewShotPromptExample>? examples = null);
 }

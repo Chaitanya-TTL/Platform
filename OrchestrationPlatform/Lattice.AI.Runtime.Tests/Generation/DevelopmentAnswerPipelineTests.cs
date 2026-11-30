@@ -1,7 +1,6 @@
 using Lattice.AI.Runtime.Contracts.Answers;
 using Lattice.AI.Runtime.Generation;
 using Lattice.AI.Runtime.QuestionUnderstanding;
-using Lattice.AI.Runtime.Validation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -113,21 +112,17 @@ public sealed class DevelopmentAnswerPipelineTests
     }
 
     [Fact]
-    public void AddAiRuntime_UsesPassThroughAnswerPipelineOnlyInDevelopment()
+    public void AddAiRuntime_UsesDevelopmentParserOnlyInDevelopment()
     {
         using var developmentProvider = CreateProvider(Environments.Development);
         using var productionProvider = CreateProvider(Environments.Production);
 
         Assert.IsType<DevelopmentAnswerCandidateParser>(
             developmentProvider.GetRequiredService<IAnswerCandidateParser>());
-        Assert.IsType<DevelopmentAnswerPassThroughValidator>(
-            developmentProvider.GetRequiredService<IAnswerValidator>());
         Assert.IsType<DevelopmentConversationTurnInterpreter>(
             developmentProvider.GetRequiredService<IConversationTurnInterpreter>());
         Assert.IsType<AnswerCandidateParser>(
             productionProvider.GetRequiredService<IAnswerCandidateParser>());
-        Assert.IsType<AnswerValidator>(
-            productionProvider.GetRequiredService<IAnswerValidator>());
         Assert.IsType<ConversationTurnInterpreter>(
             productionProvider.GetRequiredService<IConversationTurnInterpreter>());
     }

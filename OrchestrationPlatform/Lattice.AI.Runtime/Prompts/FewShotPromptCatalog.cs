@@ -6,11 +6,10 @@ namespace Lattice.AI.Runtime.Prompts;
 public sealed class FewShotPromptCatalog
 {
     private const string PromptSetId = "engineering-impact-few-shot";
-    private const string PromptSetVersion = "v1";
     private const string BasePromptId = "engineering-impact";
-    private const string BasePromptVersion = "v2";
     private const string Classification = "synthetic-fixture-only";
-    private const string ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v1.";
+    private const string Version1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v1.";
+    private const string Version2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v2.";
     private const int MaximumAssetCharacters = 256_000;
     private const int MaximumExamples = 10;
     private const int MaximumFieldLength = 10_000;
@@ -21,19 +20,39 @@ public sealed class FewShotPromptCatalog
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
 
+        var (basePromptVersion, resourcePrefix) = version switch
+        {
+            "v1" => ("v2", Version1ResourcePrefix),
+            "v2" => ("v3", Version2ResourcePrefix),
+            _ => (null, null)
+        };
         if (!string.Equals(id, PromptSetId, StringComparison.Ordinal) ||
-            !string.Equals(version, PromptSetVersion, StringComparison.Ordinal))
+            basePromptVersion is null ||
+            resourcePrefix is null)
         {
             throw new KeyNotFoundException($"Few-shot prompt set '{id}/{version}' is not available.");
         }
 
-        return Parse(ReadResource("manifest.json"), ReadResource("examples.json"));
+        return Parse(
+            ReadResource(resourcePrefix, "manifest.json"),
+            ReadResource(resourcePrefix, "examples.json"),
+            version,
+            basePromptVersion);
     }
 
     internal static FewShotPromptSet Parse(string manifestJson, string examplesJson)
+        => Parse(manifestJson, examplesJson, "v1", "v2");
+
+    internal static FewShotPromptSet Parse(
+        string manifestJson,
+        string examplesJson,
+        string promptSetVersion,
+        string basePromptVersion)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(manifestJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(examplesJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(promptSetVersion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(basePromptVersion);
         if (manifestJson.Length > MaximumAssetCharacters || examplesJson.Length > MaximumAssetCharacters)
         {
             throw new InvalidDataException("Few-shot prompt assets exceed the maximum supported size.");
@@ -62,9 +81,9 @@ public sealed class FewShotPromptCatalog
 
             if (RequiredString(manifest, "schemaVersion") != "few-shot-prompt-set/v1" ||
                 RequiredString(manifest, "id") != PromptSetId ||
-                RequiredString(manifest, "version") != PromptSetVersion ||
+                RequiredString(manifest, "version") != promptSetVersion ||
                 RequiredString(manifest, "basePromptId") != BasePromptId ||
-                RequiredString(manifest, "basePromptVersion") != BasePromptVersion ||
+                RequiredString(manifest, "basePromptVersion") != basePromptVersion ||
                 RequiredString(manifest, "classification") != Classification ||
                 RequiredString(manifest, "examplesFile") != "examples.json")
             {
@@ -94,9 +113,9 @@ public sealed class FewShotPromptCatalog
 
             return new FewShotPromptSet(
                 PromptSetId,
-                PromptSetVersion,
+                promptSetVersion,
                 BasePromptId,
-                BasePromptVersion,
+                basePromptVersion,
                 Classification,
                 Array.AsReadOnly(examples));
         }
@@ -223,9 +242,9 @@ public sealed class FewShotPromptCatalog
         return property;
     }
 
-    private static string ReadResource(string fileName)
+    private static string ReadResource(string resourcePrefix, string fileName)
     {
-        using var stream = typeof(FewShotPromptCatalog).Assembly.GetManifestResourceStream(ResourcePrefix + fileName)
+        using var stream = typeof(FewShotPromptCatalog).Assembly.GetManifestResourceStream(resourcePrefix + fileName)
             ?? throw new InvalidDataException($"The embedded few-shot prompt resource '{fileName}' is missing.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();

@@ -18,7 +18,6 @@ using Lattice.AI.Runtime.QuestionUnderstanding;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
-using Lattice.AI.Runtime.Validation;
 
 namespace Lattice.AI.Runtime.Evaluation;
 
@@ -663,7 +662,6 @@ public sealed class EngineeringImpactEvaluationRunner : IEngineeringImpactEvalua
             new PromptAssembler(),
             modelGateway,
             new AnswerCandidateParser(),
-            new AnswerValidator(timeProvider),
             new ModelConfiguration("evaluation-model", "offline-fixture", "deterministic-fake", "offline-fixture", 256, 4096),
             timeProvider,
             telemetry,
@@ -759,7 +757,6 @@ public sealed class EngineeringImpactEvaluationRunner : IEngineeringImpactEvalua
             new PromptAssembler(),
             modelGateway,
             new AnswerCandidateParser(),
-            new AnswerValidator(timeProvider),
             new ModelConfiguration("evaluation-model", "offline-fixture", "deterministic-fake", "offline-fixture", 256, 4096),
             timeProvider);
 
@@ -1924,10 +1921,6 @@ public sealed class EngineeringImpactEvaluationRunner : IEngineeringImpactEvalua
         {
         }
 
-        public void RecordValidationDisposition(string disposition)
-        {
-        }
-
         public void RecordModelUsage(string provider, string modelConfigurationId, int? inputTokens, int? outputTokens)
         {
         }
@@ -1945,10 +1938,6 @@ public sealed class EngineeringImpactEvaluationRunner : IEngineeringImpactEvalua
         }
 
         public void RecordSourceEvidenceIndexRevision()
-        {
-        }
-
-        public void RecordAnswerQuality(AnswerQualitySummary summary)
         {
         }
 

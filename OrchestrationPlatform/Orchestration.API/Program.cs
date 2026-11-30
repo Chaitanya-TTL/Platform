@@ -1,11 +1,13 @@
 using Orchestration.API.Models;
 using Orchestration.API.Services;
 using Orchestration.API.AI.Composition;
+using Orchestration.API.AI.Configuration;
 using Lattice.AI.Runtime.Authorization;
 using Lattice.AI.Runtime.Azure.Models;
 using Microsoft.Extensions.Options;
 using System.Text.Json.Serialization;
 var builder=WebApplication.CreateBuilder(args);
+DevelopmentAzureSettingsConfiguration.AddFrontendEnvFile(builder.Configuration, builder.Environment);
 builder.Services.AddControllers().AddJsonOptions(options=>
 {
     options.JsonSerializerOptions.DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull;

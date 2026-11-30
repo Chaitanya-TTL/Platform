@@ -307,7 +307,7 @@ function InvestigationCopilotPanelContent({
     [cues, dismissedCueIds, isArchived],
   );
   const activeAnswer = selectedAnswerContext?.answer;
-  const explanationClaims = activeAnswer?.claims.filter((claim) => !claim.text.startsWith("Fact ")) ?? [];
+  const explanationClaims = activeAnswer?.claims ?? [];
   const citations = [
     ...new Map((activeAnswer?.citations ?? []).map((citation) => [citation.citationId, citation])).values(),
   ];

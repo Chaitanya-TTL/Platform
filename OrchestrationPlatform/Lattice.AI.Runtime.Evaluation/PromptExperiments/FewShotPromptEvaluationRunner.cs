@@ -1,4 +1,6 @@
 using Lattice.AI.Runtime.Contracts.Generation;
+using Lattice.AI.Runtime.Contracts.Conversation;
+using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Generation;
 using Lattice.AI.Runtime.Prompts;
 
@@ -8,7 +10,7 @@ public sealed class FewShotPromptEvaluationRunner
 {
     private const string ReportSchemaVersion = "few-shot-prompt-evaluation-report/v1";
     private const string EvaluationScope =
-        "Offline prompt rendering and estimated input-token comparison only. Model quality, semantic support, human usefulness, latency, and cost are not evaluated.";
+        "Offline estimated input-token comparison of baseline prompt v2 with candidate prompt v3 and selected few-shot set v2. Model quality, semantic support, human usefulness, latency, and cost are not evaluated.";
     private static readonly ModelConfiguration OfflineModelConfiguration = new(
         "few-shot-offline",
         "offline",
@@ -25,12 +27,14 @@ public sealed class FewShotPromptEvaluationRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         var dataset = new FewShotPromptEvaluationDatasetReader().Read(datasetPath);
-        var prompt = new SourceControlledPromptCatalog().GetRequired("engineering-impact", "v2");
-        var exampleSet = new FewShotPromptCatalog().GetRequired("engineering-impact-few-shot", "v1");
-        if (!string.Equals(exampleSet.BasePromptId, prompt.Id, StringComparison.Ordinal) ||
-            !string.Equals(exampleSet.BasePromptVersion, prompt.Version, StringComparison.Ordinal))
+        var catalog = new SourceControlledPromptCatalog();
+        var baselinePrompt = catalog.GetRequired("engineering-impact", "v2");
+        var candidatePrompt = catalog.GetRequired("engineering-impact", "v3");
+        var exampleSet = new FewShotPromptCatalog().GetRequired("engineering-impact-few-shot", "v2");
+        if (!string.Equals(exampleSet.BasePromptId, candidatePrompt.Id, StringComparison.Ordinal) ||
+            !string.Equals(exampleSet.BasePromptVersion, candidatePrompt.Version, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("The few-shot example set is not pinned to the loaded zero-shot baseline.");
+            throw new InvalidDataException("The few-shot example set is not pinned to the candidate prompt.");
         }
 
         var assembler = new PromptAssembler();
@@ -42,7 +46,15 @@ public sealed class FewShotPromptEvaluationRunner
         foreach (var evaluationCase in dataset.Cases)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var selectedExamples = exampleSet.SelectFor(evaluationCase.Intent);
+            var selectedExamples = FewShotPromptSelector.Select(
+                exampleSet,
+                evaluationCase.Intent == FewShotPromptIntent.InvestigationSummary
+                    ? ImpactQuestionType.InvestigationQuestion
+                    : ImpactQuestionType.EngineeringImpact,
+                evaluationCase.Intent == FewShotPromptIntent.FollowUpExplanation
+                    ? ConversationTurnType.FollowUpExplanation
+                    : ConversationTurnType.NewImpactQuestion,
+                evaluationCase.Context);
             if (!evaluationCase.ModelCallExpected)
             {
                 if (selectedExamples.Count > 0)
@@ -65,34 +77,39 @@ public sealed class FewShotPromptEvaluationRunner
                 continue;
             }
 
-            if (selectedExamples.Count == 0)
-            {
-                throw new InvalidDataException(
-                    $"Generation case '{evaluationCase.CaseId}' has no example for its typed intent.");
-            }
-
-            var zeroShotRequest = assembler.Assemble(
+            var baselineRequest = assembler.Assemble(
                 evaluationCase.Request,
                 evaluationCase.Context,
-                prompt,
+                baselinePrompt,
                 OfflineModelConfiguration);
-            var fewShotRequest = renderer.RenderFewShot(zeroShotRequest, selectedExamples);
-            var exampleMessage = fewShotRequest.Messages[1];
+            var candidateRequest = assembler.Assemble(
+                evaluationCase.Request,
+                evaluationCase.Context,
+                candidatePrompt,
+                OfflineModelConfiguration);
+            var fewShotRequest = renderer.RenderFewShot(candidateRequest, selectedExamples);
             var currentUserMessage = fewShotRequest.Messages[^1];
-            var transcriptMessagesPreserved = zeroShotRequest.Messages.Skip(1)
-                .SequenceEqual(fewShotRequest.Messages.Skip(2));
+            var exampleCount = selectedExamples.Count > 0 ? 1 : 0;
+            var exampleMessageValid = selectedExamples.Count == 0 ||
+                (string.Equals(fewShotRequest.Messages[1].Role, "user", StringComparison.Ordinal) &&
+                 fewShotRequest.Messages[1].Content.Contains("SYNTHETIC FEW-SHOT EXAMPLES", StringComparison.Ordinal) &&
+                 fewShotRequest.Messages[1].Content.Contains("not transcript", StringComparison.OrdinalIgnoreCase));
+            var transcriptMessagesPreserved = candidateRequest.Messages.Skip(1)
+                .SequenceEqual(fewShotRequest.Messages.Skip(1 + exampleCount));
+            var tokenEstimateMatches = selectedExamples.Count == 0
+                ? fewShotRequest.EstimatedInputTokens == candidateRequest.EstimatedInputTokens
+                : fewShotRequest.EstimatedInputTokens > candidateRequest.EstimatedInputTokens;
             var structureValid =
-                string.Equals(zeroShotRequest.Messages[0].Role, "system", StringComparison.Ordinal) &&
+                string.Equals(baselineRequest.Messages[0].Role, "system", StringComparison.Ordinal) &&
+                string.Equals(candidateRequest.PromptBundleVersion, "v3", StringComparison.Ordinal) &&
                 string.Equals(fewShotRequest.Messages[0].Role, "system", StringComparison.Ordinal) &&
-                string.Equals(exampleMessage.Role, "user", StringComparison.Ordinal) &&
-                exampleMessage.Content.Contains("SYNTHETIC FEW-SHOT EXAMPLES", StringComparison.Ordinal) &&
-                exampleMessage.Content.Contains("not transcript", StringComparison.OrdinalIgnoreCase) &&
+                exampleMessageValid &&
                 string.Equals(currentUserMessage.Role, "user", StringComparison.Ordinal) &&
-                string.Equals(currentUserMessage.Content, zeroShotRequest.Messages[^1].Content, StringComparison.Ordinal) &&
+                string.Equals(currentUserMessage.Content, candidateRequest.Messages[^1].Content, StringComparison.Ordinal) &&
                 transcriptMessagesPreserved &&
-                fewShotRequest.EstimatedInputTokens > zeroShotRequest.EstimatedInputTokens;
+                tokenEstimateMatches;
 
-            baselineTokenTotal += zeroShotRequest.EstimatedInputTokens;
+            baselineTokenTotal += baselineRequest.EstimatedInputTokens;
             fewShotTokenTotal += fewShotRequest.EstimatedInputTokens;
             caseReports.Add(new FewShotPromptEvaluationCaseReport(
                 evaluationCase.CaseId,
@@ -102,9 +119,9 @@ public sealed class FewShotPromptEvaluationRunner
                 evaluationCase.ExpectedDisposition,
                 structureValid,
                 Array.AsReadOnly(selectedExamples.Select(example => example.Id).ToArray()),
-                zeroShotRequest.EstimatedInputTokens,
+                baselineRequest.EstimatedInputTokens,
                 fewShotRequest.EstimatedInputTokens,
-                fewShotRequest.EstimatedInputTokens - zeroShotRequest.EstimatedInputTokens));
+                fewShotRequest.EstimatedInputTokens - baselineRequest.EstimatedInputTokens));
         }
 
         var coveredTags = dataset.Cases.SelectMany(evaluationCase => evaluationCase.ScenarioTags)

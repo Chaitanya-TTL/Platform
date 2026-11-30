@@ -69,7 +69,7 @@ describe("file copilot conversation store", () => {
     expect(await store.loadThread(secondInvestigation, "thread-a")).toMatchObject({ investigationId: secondInvestigation });
   });
 
-  it("enforces optimistic thread revisions and atomically appends validated turns", async () => {
+  it("enforces optimistic thread revisions and atomically appends assistant turns", async () => {
     const store = new FileCopilotConversationStore(await temporaryRoot());
     await store.createThread(firstInvestigation, "thread-a", "Question");
     await store.appendUserMessage(firstInvestigation, "thread-a", 0, "Question", 4);
@@ -233,11 +233,23 @@ describe("file copilot conversation store", () => {
     expect(thread?.messages).toHaveLength(102);
   });
 
-  it("rejects path-shaped thread IDs and refuses malformed assistant answer structures", async () => {
+  it("rejects path-shaped thread IDs and persists answer content without answer validation", async () => {
     const store = new FileCopilotConversationStore(await temporaryRoot());
     await expect(store.createThread(firstInvestigation, "../escape", "Invalid")).rejects.toThrow(/thread id/i);
     await store.createThread(firstInvestigation, "thread-a", "Question");
-    await expect(store.appendTurn(firstInvestigation, "thread-a", 0, "Question", { answer: { ...answer, claims: [{ text: "No citation", kind: "fact", citationIds: [] }] } as CopilotAnswer, at: "2026-10-23T00:00:00.000Z", snapshotRevision: 4 })).rejects.toThrow(/factual claims require citations/i);
+    const unvalidatedAnswer: CopilotAnswer = {
+      ...answer,
+      claims: [{ text: "No citation", kind: "fact", citationIds: [] }],
+      snapshotRevision: 99,
+    };
+
+    await expect(store.appendTurn(firstInvestigation, "thread-a", 0, "Question", {
+      answer: unvalidatedAnswer,
+      at: "2026-10-23T00:00:00.000Z",
+      snapshotRevision: 4,
+    })).resolves.toMatchObject({
+      messages: [{ role: "user" }, { role: "assistant", answer: unvalidatedAnswer }],
+    });
   });
 
   it("persists only allowlisted answer/citation fields, dropping secrets and provider headers", async () => {

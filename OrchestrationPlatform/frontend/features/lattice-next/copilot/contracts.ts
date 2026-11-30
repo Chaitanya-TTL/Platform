@@ -458,7 +458,7 @@ export interface CopilotRecommendation {
   text: string;
   rationale: string;
   citationIds: readonly string[];
-  approvalRequired: true;
+  approvalRequired: boolean;
 }
 
 export interface CopilotAnswer {

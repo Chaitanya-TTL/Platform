@@ -6,12 +6,6 @@ using Lattice.AI.Runtime.Contracts.Requests;
 
 namespace Lattice.AI.Runtime.Telemetry;
 
-public sealed record AnswerQualitySummary(
-    bool Grounded,
-    int UnsupportedAssertionRejectionCount,
-    double? EvidenceCitationCoverageRatio,
-    IReadOnlyList<double> SourceClaimConfidenceValues);
-
 public enum ConversationReferenceResolution
 {
     None,
@@ -52,8 +46,6 @@ public interface IAiRuntimeTelemetry
 
     void RecordRequestOutcome(string disposition);
 
-    void RecordValidationDisposition(string disposition);
-
     void RecordModelUsage(
         string provider,
         string modelConfigurationId,
@@ -67,8 +59,6 @@ public interface IAiRuntimeTelemetry
     void RecordSourceEvidenceIndexStatus(SourceEvidenceIndexState status);
 
     void RecordSourceEvidenceIndexRevision();
-
-    void RecordAnswerQuality(AnswerQualitySummary summary);
 
     void RecordConversationTurn(ConversationTurnTelemetry summary);
 
@@ -106,10 +96,6 @@ public sealed class NullAiRuntimeTelemetry : IAiRuntimeTelemetry
     {
     }
 
-    public void RecordValidationDisposition(string disposition)
-    {
-    }
-
     public void RecordModelUsage(
         string provider,
         string modelConfigurationId,
@@ -131,10 +117,6 @@ public sealed class NullAiRuntimeTelemetry : IAiRuntimeTelemetry
     }
 
     public void RecordSourceEvidenceIndexRevision()
-    {
-    }
-
-    public void RecordAnswerQuality(AnswerQualitySummary summary)
     {
     }
 

@@ -189,10 +189,27 @@ function mapRuntimeResponse(
     const exactValue = fact.exactValueJson ??
       JSON.stringify(fact.exactValue) ??
       String(fact.exactValue);
+    const metadata = fact.displayMetadata;
+    const label = metadata?.displayLabel?.trim() ||
+      metadata?.sourceFieldName?.trim() ||
+      "Source fact";
+    const valueParts = [exactValue];
+    if (metadata?.unit) valueParts.push(metadata.unit);
+    if (metadata?.currency) valueParts.push(metadata.currency);
+    const sourceContext = metadata?.sourceApplication
+      ? `${metadata.sourceApplication}${metadata.sourceNativeId ? ` ${metadata.sourceNativeId}` : ""}`
+      : "";
+    const text = `${label}: ${valueParts.join(" ")}${sourceContext ? ` (${sourceContext})` : ""}`;
+    const markers = citationIds.map((citationId) =>
+      citations.some((citation) => citation.citationId === citationId)
+        ? `(cite:${citationId.slice("cite:".length)})`
+        : "",
+    ).filter(Boolean);
     return [{
-      text: `Fact ${fact.factId}: ${exactValue}`,
+      text,
       kind: "fact" as const,
       citationIds,
+      display: `${text}${markers.length ? ` ${markers.join(" ")}` : ""}`,
     }];
   });
   const applicationContextClaims = (response.applicationContexts ?? []).flatMap((applicationContext) => {
@@ -251,6 +268,7 @@ function mapRuntimeResponse(
   const answer = [
     summary,
     ...impacts.map((impact) => impact.display),
+    ...factClaims.map((claim) => claim.display),
     ...applicationContextClaims.map((claim) => claim.display),
     ...sourceEvidenceClaims.map((claim) => claim.display),
     ...(disposition === "Answer" ? issues : []),
