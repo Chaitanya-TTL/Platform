@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type {
   EngineeringIntelligenceInvestigationV1,
@@ -148,6 +149,186 @@ function investigation(
       entityCount: entities.length,
       relationshipCount: relationships.length,
       evidenceCount: evidence.length,
+      findingCount: 0,
+      availableSourceCount: entities.length,
+      partialSourceCount: 0,
+      status: "available",
+    },
+  };
+}
+
+type SteeringRecord = {
+  id: string;
+  kind?: string;
+  label?: string;
+  nativeId?: string;
+  citationId?: string;
+  provenance?: {
+    provider?: string;
+    observedAt?: string;
+    freshness?: "current" | "stale" | "unknown" | "not-applicable";
+  };
+  attributes?: Record<string, unknown>;
+  children?: SteeringRecord[];
+};
+
+type SteeringSnapshot = {
+  metadata: {
+    exportedAt: string;
+    investigationId: string;
+  };
+  knowledgeGraph: {
+    entities: Array<{
+      id: string;
+      nativeId?: string;
+      citationId?: string;
+      provenance?: SteeringRecord["provenance"];
+    }>;
+  };
+  subject: {
+    id: string;
+    label: string;
+    domains: SteeringRecord[];
+  };
+};
+
+const steeringSnapshot = JSON.parse(readFileSync(
+  new URL(
+    "../../../../.lattice-data/lattice_jsons/steering-lattice-2026-11-27T04-47-15-896Z.json",
+    import.meta.url,
+  ),
+  "utf8",
+)) as SteeringSnapshot;
+
+function steeringSapInvestigation(
+  snapshot: SteeringSnapshot,
+): EngineeringIntelligenceInvestigationV1 {
+  const assembledAt = snapshot.metadata.exportedAt;
+  const graphEntities = new Map(
+    snapshot.knowledgeGraph.entities.map((entity) => [entity.id, entity]),
+  );
+  const entities: IntelligenceEntity[] = [];
+  const relationships: IntelligenceRelationship[] = [];
+  const visit = (record: SteeringRecord, parent?: IntelligenceEntity): void => {
+    let sapParent = parent;
+    if (record.id.startsWith("sap:")) {
+      const attributes = record.attributes ?? {};
+      const graphEntity = graphEntities.get(record.id);
+      const recordProvenance = record.provenance ?? graphEntity?.provenance;
+      const recordKind = typeof attributes.recordKind === "string"
+        ? attributes.recordKind
+        : record.kind ?? "source-representation";
+      const observedAt = recordProvenance?.observedAt ?? assembledAt;
+      const freshness = recordProvenance?.freshness ?? "unknown";
+      const provenance: EngineeringProvenance = {
+        source: "sap",
+        provider: recordProvenance?.provider ?? "steering-lattice-json",
+        ...((record.nativeId ?? graphEntity?.nativeId)
+          ? { nativeId: record.nativeId ?? graphEntity?.nativeId }
+          : {}),
+        observedAt,
+        authority: "source-authoritative",
+      };
+      const capturedAt = typeof attributes.snapshotCapturedAt === "string"
+        ? attributes.snapshotCapturedAt
+        : undefined;
+      const dimensions = (["plant", "unit", "currency"] as const).flatMap((name) => {
+        const value = attributes[name];
+        if (value === undefined) return [];
+        return [{
+          dimensionId: name,
+          label: name === "plant" ? "Plant" : name === "unit" ? "Unit" : "Currency",
+          exactValue: value,
+          valueType: name === "plant" ? "identifier" : "text",
+          ...(name === "unit" && typeof value === "string" ? { unit: value } : {}),
+        }];
+      });
+      const sourceFieldMetadata = Object.fromEntries(
+        Object.entries(attributes).map(([sourceFieldName, sourceValue]) => {
+          const candidate: IntelligenceSourceFieldMetadata = {
+            sourceFieldName,
+            sourceValue,
+            candidateId: `${record.id}:${sourceFieldName}`,
+            nativeRecordKind: recordKind,
+            sourceProvenance: provenance,
+            sourceAuthority: "source-authoritative",
+            observedAt,
+            ...(capturedAt ? { capturedAt } : {}),
+            freshness,
+            ...(dimensions.length > 0
+              ? { sourceScope: { dimensions } }
+              : {}),
+            ...((record.citationId ?? graphEntity?.citationId)
+              ? {
+                  sourceAdapterMetadata: {
+                    adapterId: "steering-lattice-json",
+                    schemaVersion: "1.0",
+                    metadata: { citationId: record.citationId ?? graphEntity?.citationId },
+                  },
+                }
+              : {}),
+          };
+          return [sourceFieldName, [candidate]];
+        }),
+      );
+      const entity: IntelligenceEntity = {
+        id: record.id,
+        kind: record.kind ?? recordKind,
+        displayName: record.label ?? record.id,
+        identityQuality: "native",
+        assertion: "fact",
+        properties: {},
+        sourceFieldMetadata,
+        provenance,
+        temporal: {
+          assembledAt,
+          ...(capturedAt ? { capturedAt } : {}),
+          freshness,
+        },
+      };
+      entities.push(entity);
+      if (parent) relationships.push(parentChild(parent, entity));
+      sapParent = entity;
+    }
+
+    record.children?.forEach((child) => visit(child, sapParent));
+  };
+
+  snapshot.subject.domains.forEach((domain) => visit(domain));
+  const subjectProvenance: EngineeringProvenance = {
+    provider: "steering-lattice-json",
+    observedAt: assembledAt,
+    authority: "backend-derived",
+  };
+  const temporal = { assembledAt, freshness: "unknown" as const };
+  return {
+    contractVersion: "1.0",
+    investigationId: snapshot.metadata.investigationId,
+    subject: {
+      id: snapshot.subject.id,
+      displayName: snapshot.subject.label,
+      candidateIds: [],
+      confidence: "verified",
+      reasons: [],
+      provenance: subjectProvenance,
+      temporal,
+    },
+    entities,
+    relationships,
+    evidence: [],
+    findings: [],
+    sources: entities.map((entity) => ({
+      entityId: entity.id,
+      source: "sap",
+      status: "available",
+      provenance: entity.provenance,
+    })),
+    identityClusters: [],
+    temporal,
+    summary: {
+      entityCount: entities.length,
+      relationshipCount: relationships.length,
+      evidenceCount: 0,
       findingCount: 0,
       availableSourceCount: entities.length,
       partialSourceCount: 0,
@@ -322,6 +503,127 @@ describe("SAP factual adapter", () => {
     expect(result.facts.find((fact) =>
       fact.fieldId === "sap.history.net-quantity-delta",
     )?.exactSourceValue).toBe(4.5);
+  });
+
+  it("replays the Steering snapshot without changing SAP values or source metadata", () => {
+    const result = sapFactSourceAdapterV1.map({
+      investigation: steeringSapInvestigation(steeringSnapshot),
+    });
+    const fact = (
+      fieldId: string,
+      sourceEntityId: string,
+      sourceFieldName?: string,
+    ) => result.facts.find((candidate) =>
+      candidate.fieldId === fieldId &&
+      candidate.sourceEntityId === sourceEntityId &&
+      (!sourceFieldName || candidate.sourceFieldName === sourceFieldName),
+    );
+
+    const unrestrictedStock = fact(
+      "sap.stock.unrestricted",
+      "sap:stock-metric:unrestricted-stock",
+      "value",
+    );
+    expect(unrestrictedStock).toMatchObject({
+      exactSourceValue: 10,
+      sourceApplication: "sap",
+      canonicalEntityKind: "stock-metric",
+      sourceFieldName: "value",
+      capturedAt: "2026-09-02T08:52:12.742Z",
+      freshness: "stale",
+      dimensions: [{
+        dimensionId: "plant",
+        exactValue: "1001",
+      }, {
+        dimensionId: "unit",
+        exactValue: "EA",
+        unit: "EA",
+      }],
+      citationEligible: false,
+      citationIds: [],
+    });
+    expect(unrestrictedStock?.provenance).toMatchObject({
+      entity: {
+        source: "sap",
+        provider: "sap-operational-intelligence",
+        nativeId: "MAT7893:Unrestricted stock",
+      },
+      sourceFieldName: "value",
+      sourceScope: {
+        dimensions: [
+          { dimensionId: "plant", exactValue: "1001" },
+          { dimensionId: "unit", exactValue: "EA" },
+        ],
+      },
+      sourceAdapterMetadata: {
+        metadata: {
+          citationId: "cite:entity:sap%3Astock-metric%3Aunrestricted-stock",
+        },
+      },
+    });
+    expect(fact(
+      "sap.stock.fallback-active",
+      "sap:stock-metric:unrestricted-stock",
+    )?.exactSourceValue).toBe(true);
+    expect(fact(
+      "sap.stock.snapshot-captured-at",
+      "sap:stock-metric:unrestricted-stock",
+    )?.exactSourceValue).toBe("2026-09-02T08:52:12.742Z");
+    expect(fact(
+      "sap.material.material-number",
+      "sap:material:mat7893",
+      "materialNumber",
+    )?.exactSourceValue).toBe("MAT7893");
+    expect(fact(
+      "sap.material.preferred-product-id",
+      "sap:material:mat7893",
+      "preferredProductId",
+    )?.exactSourceValue).toBe("MAT7893");
+    expect(fact(
+      "sap.material-movement.quantity-delta",
+      "sap:movement:4900000311:0004:field:quantity-change:quantity-change",
+      "value",
+    )?.exactSourceValue).toBe("-1 EA");
+    expect(fact(
+      "sap.material-movement.posting-date",
+      "sap:movement:4900000311:0004",
+      "postingDate",
+    )?.exactSourceValue).toBe("2016-08-25");
+    expect(fact(
+      "sap.material.base-unit-of-measure",
+      "sap:product-detail:base-unit:base-unit-of-measure",
+      "value",
+    )?.exactSourceValue).toBe("EA");
+    expect(fact(
+      "sap.accounting-document.document-type",
+      "sap:accounting:1000000050:2017:field:document-type:document-type",
+      "value",
+    )?.exactSourceValue).toBe("WA");
+    expect(fact(
+      "sap.accounting-line.currency",
+      "sap:accounting:1000000050:2017:line:000007:field:currency:currency",
+      "value",
+    )?.exactSourceValue).toBe("INR");
+    expect(fact(
+      "sap.accounting-line.signed-amount",
+      "sap:accounting:1000000050:2017:line:000007:field:signed-amount:signed-amount",
+      "value",
+    )?.exactSourceValue).toBe(-500);
+    expect(fact(
+      "sap.history.net-quantity-delta",
+      "sap:history:net-quantity-delta",
+      "value",
+    )?.exactSourceValue).toBe(10);
+    expect([...new Set(result.facts.map((candidate) =>
+      candidate.fieldId.split(".").slice(0, 2).join("."),
+    ))]).toEqual(expect.arrayContaining([
+      "sap.material",
+      "sap.stock",
+      "sap.material-movement",
+      "sap.accounting-document",
+      "sap.accounting-line",
+      "sap.history",
+    ]));
   });
 
   it("routes SAP stock requests and keeps existing application field registrations", () => {

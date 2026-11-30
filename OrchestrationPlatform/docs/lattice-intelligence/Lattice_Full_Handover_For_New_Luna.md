@@ -475,4 +475,49 @@ Sprint 2:
 
 Not started.
 
+---
+
+# Question-Aware Field Coverage (2026-11-30)
+
+This workstream adds source-grounded factual field coverage and question-aware retrieval planning. It is separate from the latency-remediation workstream.
+
+## Shared factual field catalog
+
+The versioned catalog is `frontend/features/lattice-next/contracts/factual-field-registry.v1.json` (version `1.0`). TypeScript adapters and the .NET runtime consume this shared catalog. SAP is registered alongside Codebeamer, Configit, and Windchill, using explicit `sap.*` canonical field IDs and preserving source-native names and labels.
+
+The SAP adapter is `frontend/features/lattice-next/copilot/factual-retrieval/sap-fact-adapter.ts`. Exact source names and labels are matched against the catalog; ambiguous matches are not assigned an arbitrary field.
+
+## Question workload planning
+
+`QuestionWorkloadPlan` distinguishes:
+
+- exact structured facts
+- application inventory
+- source passages
+- subject impact
+- exhaustive investigation summaries
+- follow-up or clarification
+
+The plan carries field IDs, source applications, concepts, and temporal intent. Unresolved or ambiguous planning broadens retrieval rather than rejecting a question.
+
+## Source-evidence retrieval
+
+The original question and typed workload needs travel with `SourceEvidenceQuery` to the internal source-evidence route. Concept matching is OR across requested concepts; explicit application, entity, field, identifier, and temporal constraints remain conjunctive. If concepts cannot be resolved, retrieval broadens within the existing investigation snapshot and scope. Passage retrieval does not create canonical facts or graph relationships.
+
+Existing authorization and snapshot binding are unchanged.
+
+## Context compilation policy
+
+Per-application reduction is allowed only for an explicitly requested one-per-application answer shape when the application set is explicit. Exact-field requests retain matching values across plant, unit, currency, and time dimensions. Inventory, source-passage, impact, exhaustive-summary, and follow-up workloads retain their relevant facts, passages, and participation evidence. No generic evidence cap, answer gate, retrieval limit, or latency-driven reduction was added.
+
+## Steering snapshot replay
+
+The offline SAP replay uses `frontend/.lattice-data/lattice_jsons/steering-lattice-2026-11-27T04-47-15-896Z.json`. It exercises the real SAP stock, product, movement, accounting, and history values, including source names, dimensions, capture metadata, fallback state, and provenance. The replay also pins the representative SAP fact, dimensional source-passage, requirement-impact, and exhaustive-summary workload shapes.
+
+The snapshot contains `cite:entity:` record references but no source-evidence records. The replay preserves those references as source-adapter metadata and does not treat them as citation-eligible evidence. Citation eligibility still requires a matching source-evidence record.
+
+## Separate latency workstream
+
+This correction does not change concurrency, stage count, request briefs, prompts, or prompt packaging. The performance audit and its separate baseline, concurrency, request-brief ablation, and prompt-efficiency investigations remain independent follow-up work.
+
 Read this document completely before making architecture decisions.

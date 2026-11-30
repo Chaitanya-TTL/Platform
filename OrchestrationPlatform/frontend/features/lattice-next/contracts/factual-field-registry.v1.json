@@ -4,8 +4,8 @@
     {
       "fieldId": "sap.material.material-number",
       "sourceApplication": "sap",
-      "canonicalEntityKinds": ["product-detail"],
-      "nativeRecordKinds": ["product-detail"],
+      "canonicalEntityKinds": ["product-detail", "source-representation"],
+      "nativeRecordKinds": ["product-detail", "source-representation"],
       "sourceFieldNames": ["materialNumber"],
       "sourceDisplayLabels": [],
       "displayLabel": "Material number",
@@ -20,8 +20,8 @@
     {
       "fieldId": "sap.material.preferred-product-id",
       "sourceApplication": "sap",
-      "canonicalEntityKinds": ["product-detail"],
-      "nativeRecordKinds": ["product-detail"],
+      "canonicalEntityKinds": ["product-detail", "source-representation"],
+      "nativeRecordKinds": ["product-detail", "source-representation"],
       "sourceFieldNames": ["preferredProductId"],
       "sourceDisplayLabels": [],
       "displayLabel": "Preferred product ID",

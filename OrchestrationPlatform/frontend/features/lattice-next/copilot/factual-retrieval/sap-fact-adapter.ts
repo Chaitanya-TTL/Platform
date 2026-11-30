@@ -48,7 +48,8 @@ function resolveSapField(
   );
   const labelMatches = candidate.sourceFieldName === "value"
     ? applicableFields.filter((field) =>
-        field.sourceDisplayLabels.includes(entity.displayName),
+        field.sourceDisplayLabels.includes(entity.displayName) ||
+        field.sourceFieldNames.includes(entity.displayName),
       )
     : [];
   if (labelMatches.length === 1) return labelMatches[0];

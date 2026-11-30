@@ -128,6 +128,41 @@ public sealed class QuestionPlanningTests
         Assert.Empty(result.WorkloadPlan.FieldIds);
     }
 
+    [Theory]
+    [InlineData(
+        "What is the unrestricted SAP stock for this material?",
+        QuestionWorkloadCategory.ExactStructuredFact,
+        "sap.stock.unrestricted")]
+    [InlineData(
+        "What does the source evidence say about dimensional requirements?",
+        QuestionWorkloadCategory.SourcePassage,
+        "")]
+    [InlineData(
+        "What is impacted if this requirement changes?",
+        QuestionWorkloadCategory.SubjectImpact,
+        "")]
+    [InlineData(
+        "Summarize everything in this investigation.",
+        QuestionWorkloadCategory.ExhaustiveInvestigation,
+        "")]
+    public void Interpret_MapsSteeringReplayQuestionsToExpectedWorkloads(
+        string question,
+        QuestionWorkloadCategory category,
+        string expectedFieldId)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Contains(category, result.WorkloadPlan.Categories);
+        Assert.Equal(
+            string.IsNullOrEmpty(expectedFieldId)
+                ? Array.Empty<string>()
+                : new[] { expectedFieldId },
+            result.WorkloadPlan.FieldIds);
+        Assert.False(result.WorkloadPlan.ExplicitOnePerApplication);
+    }
+
     [Fact]
     public void Interpret_PlansApplicationInventoryAndFollowUpCategories()
     {
