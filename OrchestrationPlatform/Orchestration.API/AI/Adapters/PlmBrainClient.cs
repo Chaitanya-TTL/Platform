@@ -149,7 +149,11 @@ public sealed class PlmBrainClient(
             new PlmBrainSourceEvidenceRequest(
                 plan.SourceApplications,
                 plan.LinkedEntityIds,
-                plan.ExactIdentifiers),
+                plan.ExactIdentifiers)
+            {
+                OriginalQuestion = plan.OriginalQuestion,
+                QuestionWorkloadPlan = plan.QuestionWorkloadPlan
+            },
             authorization,
             requestContext,
             cancellationToken);

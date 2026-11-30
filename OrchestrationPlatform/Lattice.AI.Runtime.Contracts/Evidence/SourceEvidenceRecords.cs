@@ -48,7 +48,11 @@ public sealed record SourceEvidenceQuery(
     IReadOnlyList<string> SourceApplications,
     IReadOnlyList<string> ExactIdentifiers,
     AuthorizationContext Authorization,
-    RuntimeRequestContext RequestContext);
+    RuntimeRequestContext RequestContext)
+{
+    public string? OriginalQuestion { get; init; }
+    public QuestionWorkloadPlan? QuestionWorkloadPlan { get; init; }
+}
 
 public sealed record SourceEvidenceRetrievalResult(
     string InvestigationId,

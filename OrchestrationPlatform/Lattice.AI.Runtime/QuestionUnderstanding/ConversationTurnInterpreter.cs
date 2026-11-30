@@ -168,7 +168,8 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
                 targetApplications),
             ApplicationContextRequested =
                 targetApplications is { Length: > 0 } ||
-                FactFieldNeedResolver.RequestsApplicationContext(question)
+                FactFieldNeedResolver.RequestsApplicationContext(question),
+            OriginalQuestion = question
         };
 
         return Task.FromResult(interpretation with

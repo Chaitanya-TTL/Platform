@@ -157,6 +157,27 @@ public sealed class QuestionPlanningTests
             followUp.Categories);
     }
 
+    [Fact]
+    public async Task ConversationTurnInterpreter_PreservesTheOriginalQuestionForRetrieval()
+    {
+        const string question = "Why does that happen?";
+        var interpreted = await new ConversationTurnInterpreter().InterpretAsync(
+            new ConversationTurnInput(
+                question,
+                "investigation-1",
+                "conversation-1",
+                "turn-1",
+                null,
+                null),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(question, interpreted.OriginalQuestion);
+        Assert.Contains(
+            QuestionWorkloadCategory.FollowUpOrClarification,
+            interpreted.WorkloadPlan?.Categories ?? []);
+    }
+
     [Theory]
     [InlineData("What is an unregistered source attribute?")]
     [InlineData("What is the status?")]

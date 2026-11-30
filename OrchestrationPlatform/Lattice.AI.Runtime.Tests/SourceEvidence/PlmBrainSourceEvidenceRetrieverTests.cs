@@ -72,7 +72,18 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
                 BaseAddress = "https://plm-brain.test",
                 WorkloadScope = "api://plm-brain/.default"
             }));
-        var plan = new SourceEvidencePlan(true, [], [], [], "broad-investigation");
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.SourcePassage],
+            ["windchill.part.dimension"],
+            ["windchill"],
+            ["dimensional requirements"],
+            ["capturedAt"],
+            false);
+        var plan = new SourceEvidencePlan(true, [], [], [], "source-passage")
+        {
+            OriginalQuestion = "What does the source evidence say about dimensional requirements?",
+            QuestionWorkloadPlan = workload
+        };
 
         await client.RetrieveSourceEvidenceAsync(
             "investigation-1",
@@ -92,6 +103,43 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
         Assert.Empty(body.GetProperty("sourceApplications").EnumerateArray());
         Assert.Empty(body.GetProperty("relevantEntityIds").EnumerateArray());
         Assert.Empty(body.GetProperty("exactIdentifiers").EnumerateArray());
+        Assert.Equal(
+            plan.OriginalQuestion,
+            body.GetProperty("originalQuestion").GetString());
+        var serializedWorkload = body.GetProperty("questionWorkloadPlan");
+        Assert.Equal(
+            "source-passage",
+            serializedWorkload.GetProperty("categories").EnumerateArray().Single().GetString());
+        Assert.Equal(
+            "windchill.part.dimension",
+            serializedWorkload.GetProperty("fieldIds").EnumerateArray().Single().GetString());
+        Assert.Equal(
+            "dimensional requirements",
+            serializedWorkload.GetProperty("concepts").EnumerateArray().Single().GetString());
+    }
+
+    [Fact]
+    public async Task RetrieveAsync_PassesOriginalQuestionAndWorkloadNeedsToTheClient()
+    {
+        var client = new FakePlmBrainClient(Response(Records()));
+        var retriever = new PlmBrainSourceEvidenceRetriever(client);
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.SourcePassage],
+            [],
+            [],
+            ["dimensional requirements", "material revisions"],
+            ["capturedAt"],
+            false);
+        var query = Query() with
+        {
+            OriginalQuestion = "What do the source passages say about dimensional requirements or material revisions?",
+            QuestionWorkloadPlan = workload
+        };
+
+        await retriever.RetrieveAsync(query, CancellationToken.None);
+
+        Assert.Equal(query.OriginalQuestion, client.LastPlan?.OriginalQuestion);
+        Assert.Equal(workload, client.LastPlan?.QuestionWorkloadPlan);
     }
 
     private static SourceEvidenceQuery Query() =>

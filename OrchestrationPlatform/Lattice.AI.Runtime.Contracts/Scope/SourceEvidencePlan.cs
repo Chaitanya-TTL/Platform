@@ -1,3 +1,5 @@
+using Lattice.AI.Runtime.Contracts.Requests;
+
 namespace Lattice.AI.Runtime.Contracts.Scope;
 
 public sealed record SourceEvidencePlan(
@@ -5,4 +7,8 @@ public sealed record SourceEvidencePlan(
     IReadOnlyList<string> LinkedEntityIds,
     IReadOnlyList<string> SourceApplications,
     IReadOnlyList<string> ExactIdentifiers,
-    string ReasonCode);
+    string ReasonCode)
+{
+    public string? OriginalQuestion { get; init; }
+    public QuestionWorkloadPlan? QuestionWorkloadPlan { get; init; }
+}

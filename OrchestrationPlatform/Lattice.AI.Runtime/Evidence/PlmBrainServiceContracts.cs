@@ -1,4 +1,5 @@
 using Lattice.AI.Runtime.Contracts.Evidence;
+using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 
 namespace Lattice.AI.Runtime.Evidence;
@@ -53,7 +54,11 @@ public sealed record PlmBrainApplicationContextResponse(
 public sealed record PlmBrainSourceEvidenceRequest(
     IReadOnlyList<string> SourceApplications,
     IReadOnlyList<string> RelevantEntityIds,
-    IReadOnlyList<string> ExactIdentifiers);
+    IReadOnlyList<string> ExactIdentifiers)
+{
+    public string? OriginalQuestion { get; init; }
+    public QuestionWorkloadPlan? QuestionWorkloadPlan { get; init; }
+}
 
 public sealed record PlmBrainSourceEvidenceResponse(
     string ContractVersion,

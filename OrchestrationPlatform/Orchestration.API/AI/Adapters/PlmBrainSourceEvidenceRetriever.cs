@@ -16,7 +16,11 @@ public sealed class PlmBrainSourceEvidenceRetriever(IPlmBrainClient client) : IS
             query.RelevantEntityIds,
             query.SourceApplications,
             query.ExactIdentifiers,
-            "runtime-source-evidence");
+            "runtime-source-evidence")
+        {
+            OriginalQuestion = query.OriginalQuestion,
+            QuestionWorkloadPlan = query.QuestionWorkloadPlan
+        };
         var response = await client.RetrieveSourceEvidenceAsync(
             query.InvestigationId,
             plan,

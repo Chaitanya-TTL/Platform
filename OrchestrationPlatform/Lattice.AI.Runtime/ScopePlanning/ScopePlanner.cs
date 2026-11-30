@@ -114,7 +114,9 @@ public sealed class ScopePlanner : IScopePlanner
                 turn.WorkloadPlan?.Categories.Contains(
                     QuestionWorkloadCategory.ApplicationInventory) == true ||
                 hasSourceApplicationFilter,
-            requestFactEvidence: false);
+                requestFactEvidence: false,
+                originalQuestion: turn.OriginalQuestion,
+                workloadPlan: turn.WorkloadPlan);
     }
 
     public ScopePlanningResult Plan(
@@ -138,6 +140,9 @@ public sealed class ScopePlanner : IScopePlanner
 
         var workload = interpretation.WorkloadPlan;
         var workloadCategories = workload?.Categories ?? [];
+        var broadImpactWithExactFact =
+            workloadCategories.Contains(QuestionWorkloadCategory.SubjectImpact) &&
+            workloadCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact);
         return CreateReadyPlan(
             subject,
             subject is null ? InvestigationDiagnostics : ReadyDiagnostics,
@@ -146,13 +151,21 @@ public sealed class ScopePlanner : IScopePlanner
                 ? [candidateEntityId]
                 : [],
             "impact-source-evidence",
-            workload?.FieldIds ?? interpretation.RequestedFactFieldIds,
+            broadImpactWithExactFact
+                ? []
+                : workload?.FieldIds ?? interpretation.RequestedFactFieldIds,
             interpretation.ApplicationContextRequested ||
                 workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory),
             requestFactEvidence: interpretation.Type == ImpactQuestionType.InvestigationQuestion ||
                 workloadCategories.Contains(QuestionWorkloadCategory.SourcePassage) ||
                 workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
-                workloadCategories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation));
+                workloadCategories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation) ||
+                broadImpactWithExactFact,
+            originalQuestion: interpretation.OriginalQuestion,
+            workloadPlan: workload,
+            requestedFactSourceApplications: broadImpactWithExactFact
+                ? Array.Empty<string>()
+                : null);
     }
 
     private static ScopePlanningResult CreateReadyPlan(
@@ -163,7 +176,10 @@ public sealed class ScopePlanner : IScopePlanner
         string reasonCode,
         IReadOnlyList<string>? requestedFactFieldIds = null,
         bool requestApplicationContext = false,
-        bool requestFactEvidence = false)
+        bool requestFactEvidence = false,
+        string? originalQuestion = null,
+        QuestionWorkloadPlan? workloadPlan = null,
+        IReadOnlyList<string>? requestedFactSourceApplications = null)
     {
         var sourceApplications = requestedSourceApplications is null
             ? []
@@ -177,9 +193,14 @@ public sealed class ScopePlanner : IScopePlanner
                 .Where(identifier => !string.IsNullOrWhiteSpace(identifier))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
-        var factSourceApplications = sourceApplications.Length > 0
-            ? sourceApplications
-            : FieldIdsSourceApplications(requestedFactFieldIds);
+        var factSourceApplications = requestedFactSourceApplications is not null
+            ? requestedFactSourceApplications
+                .Select(application => application.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : sourceApplications.Length > 0
+                ? sourceApplications
+                : FieldIdsSourceApplications(requestedFactFieldIds);
         var linkedEntityIds = subject is null
             ? Array.Empty<string>()
             : new[] { subject.CanonicalId };
@@ -190,7 +211,11 @@ public sealed class ScopePlanner : IScopePlanner
                 Array.AsReadOnly(linkedEntityIds),
                 Array.AsReadOnly(sourceApplications),
                 Array.AsReadOnly(exactIds),
-                reasonCode);
+                reasonCode)
+            {
+                OriginalQuestion = originalQuestion,
+                QuestionWorkloadPlan = workloadPlan
+            };
         var fieldIds = requestedFactFieldIds is null
             ? []
             : requestedFactFieldIds

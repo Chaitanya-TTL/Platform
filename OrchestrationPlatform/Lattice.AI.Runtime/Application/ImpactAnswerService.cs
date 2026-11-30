@@ -738,7 +738,11 @@ public sealed class ImpactAnswerService(
                     sourceEvidencePlan.SourceApplications,
                     sourceEvidencePlan.ExactIdentifiers,
                     authorization,
-                    requestContext);
+                    requestContext)
+                {
+                    OriginalQuestion = sourceEvidencePlan.OriginalQuestion,
+                    QuestionWorkloadPlan = sourceEvidencePlan.QuestionWorkloadPlan
+                };
                 var retrievedSourceEvidence = await sourceEvidenceRetriever.RetrieveAsync(
                     query,
                     cancellationToken).ConfigureAwait(false);

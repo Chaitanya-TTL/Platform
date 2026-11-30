@@ -264,6 +264,13 @@ public sealed class ImpactAnswerServiceTests
         Assert.Empty(sourceQuery.RelevantEntityIds);
         Assert.Empty(sourceQuery.SourceApplications);
         Assert.Empty(sourceQuery.ExactIdentifiers);
+        Assert.Equal(question, sourceQuery.OriginalQuestion);
+        var expectedWorkloadCategory = question.StartsWith("Which", StringComparison.OrdinalIgnoreCase)
+            ? QuestionWorkloadCategory.ApplicationInventory
+            : QuestionWorkloadCategory.ExhaustiveInvestigation;
+        Assert.Contains(
+            expectedWorkloadCategory,
+            sourceQuery.QuestionWorkloadPlan?.Categories ?? []);
         var factQuery = Assert.IsType<FactEvidenceQuery>(fixture.FactEvidenceRetriever.LastQuery);
         Assert.Empty(factQuery.Plan.FieldIds);
         Assert.Empty(factQuery.Plan.SourceApplications);

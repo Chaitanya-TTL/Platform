@@ -86,11 +86,7 @@ public static class QuestionWorkloadPlanner
         var applicationInventory = ApplicationInventoryIntent.IsMatch(question);
         var sourcePassage = SourcePassageIntent.IsMatch(question);
         var exhaustive = ExhaustiveIntent.IsMatch(question);
-        var isBroadEvidenceQuestion = applicationInventory ||
-            sourcePassage ||
-            exhaustive ||
-            subjectImpact ||
-            SubjectImpactIntent.IsMatch(question);
+        var isBroadEvidenceQuestion = applicationInventory || sourcePassage || exhaustive;
         FactualFieldDefinition[] fields = isBroadEvidenceQuestion
             ? []
             : requestedFieldIds

@@ -1,5 +1,6 @@
 using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Conversation;
+using Lattice.AI.Runtime.Contracts.FactEvidence;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 using Lattice.AI.Runtime.QuestionUnderstanding;
@@ -232,6 +233,36 @@ public sealed class ScopePlannerTests
         Assert.Equal(3, result.Scope.MaxHops);
         Assert.Equal(["Teamcenter"], result.ApplicationContextPlan?.SourceApplications);
         Assert.True(result.ApplicationContextPlan?.Requested);
+    }
+
+    [Fact]
+    public void Plan_CarriesConversationQuestionAndWorkloadIntoSourceEvidence()
+    {
+        const string question = "Why does that happen?";
+        var interpreted = ConversationTurn(
+            ConversationTurnType.FollowUpExplanation,
+            ["part-17"]) with
+        {
+            OriginalQuestion = question
+        };
+        interpreted = interpreted with
+        {
+            WorkloadPlan = QuestionWorkloadPlanner.Plan(
+                question,
+                interpreted,
+                FactualFieldRegistry.Load())
+        };
+
+        var result = new ScopePlanner().Plan(
+            interpreted,
+            ConversationState(),
+            new ResolvedEntity("windchill", "Part", "part-17", "Housing"),
+            new AuthorizationContext(Authorization(), "signed-ticket", DateTimeOffset.UtcNow.AddMinutes(1)),
+            RequestContext());
+
+        Assert.Equal(ScopePlanningDisposition.Ready, result.Disposition);
+        Assert.Equal(question, result.SourceEvidencePlan?.OriginalQuestion);
+        Assert.Equal(interpreted.WorkloadPlan, result.SourceEvidencePlan?.QuestionWorkloadPlan);
     }
 
     [Fact]
