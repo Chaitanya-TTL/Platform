@@ -555,10 +555,9 @@ public sealed class ContextCompiler : IContextCompiler
                 }
             }
         }
-        if (input.RequestedFactCountPerApplication is > 0 &&
-            input.RequestedSourceApplications is { Count: > 0 })
+        if (ExplicitOnePerApplicationSources(input) is { } requestedSourceApplications)
         {
-            var requestedApplications = input.RequestedSourceApplications
+            var requestedApplications = requestedSourceApplications
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var selectedFactApplications = acceptedFacts
                 .Select(fact => fact.SourceApplication)
@@ -583,7 +582,7 @@ public sealed class ContextCompiler : IContextCompiler
                     : applicationPassages
                         .OrderByDescending(passage => passage.RetrievalScore)
                         .ThenBy(passage => passage.PassageId, StringComparer.Ordinal)
-                        .Take(input.RequestedFactCountPerApplication.Value);
+                        .Take(1);
                 selectedPassageIds.UnionWith(selectedPassages.Select(passage => passage.PassageId));
             }
 
@@ -1011,13 +1010,10 @@ public sealed class ContextCompiler : IContextCompiler
         IEnumerable<EngineeringFactEvidence> facts,
         ContextCompilationInput input)
     {
-        if (input.RequestedFactCountPerApplication is not > 0 ||
-            input.RequestedSourceApplications is not { Count: > 0 })
-        {
-            return null;
-        }
+        var sourceApplications = ExplicitOnePerApplicationSources(input);
+        if (sourceApplications is null) return null;
 
-        var requestedApplications = input.RequestedSourceApplications
+        var requestedApplications = sourceApplications
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return facts
             .Where(fact => requestedApplications.Contains(fact.SourceApplication))
@@ -1027,7 +1023,7 @@ public sealed class ContextCompiler : IContextCompiler
                 .ThenByDescending(FactValueSelectionPriority)
                 .ThenBy(fact => fact.FieldId, StringComparer.Ordinal)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal)
-                .Take(input.RequestedFactCountPerApplication.Value))
+                .Take(1))
             .Select(fact => fact.FactId)
             .ToHashSet(StringComparer.Ordinal);
     }
@@ -1037,13 +1033,10 @@ public sealed class ContextCompiler : IContextCompiler
         IReadOnlyList<EngineeringFactEvidence> selectedFacts,
         ContextCompilationInput input)
     {
-        if (input.RequestedFactCountPerApplication is not > 0 ||
-            input.RequestedSourceApplications is not { Count: > 0 })
-        {
-            return null;
-        }
+        var sourceApplications = ExplicitOnePerApplicationSources(input);
+        if (sourceApplications is null) return null;
 
-        var requestedApplications = input.RequestedSourceApplications
+        var requestedApplications = sourceApplications
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return participations
             .Where(participation => requestedApplications.Contains(participation.SourceApplication))
@@ -1067,10 +1060,22 @@ public sealed class ContextCompiler : IContextCompiler
                     .OrderByDescending(participation =>
                         participation.SourceOperationStatus == SourceOperationStatus.Succeeded)
                     .ThenBy(participation => participation.CandidateId, StringComparer.Ordinal)
-                    .Take(input.RequestedFactCountPerApplication.Value);
+                    .Take(1);
             })
             .Select(participation => participation.CandidateId)
             .ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyList<string>? ExplicitOnePerApplicationSources(
+        ContextCompilationInput input)
+    {
+        if (input.WorkloadPlan is not { ExplicitOnePerApplication: true } workload ||
+            workload.SourceApplications.Count == 0)
+        {
+            return null;
+        }
+
+        return workload.SourceApplications;
     }
 
     private static int FactRoleSelectionPriority(EngineeringFactEvidence fact) =>

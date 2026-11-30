@@ -24,7 +24,7 @@ public static class QuestionWorkloadPlanner
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
     private static readonly Regex OnePerApplicationIntent = new(
-        @"\b(?:one|a\s+single)\s+(?:record|item|example)?\s*per\s+(?:source\s+)?(?:application|system)\b",
+        @"\b(?:one|a\s+single|1)\s+(?:(?:concrete\s+)?(?:fact|record|item|example))?(?:\s+and\s+citation)?\s+(?:per\s+(?:source\s+)?(?:application|system)|for\s+each\b)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex ConceptAfterRelation = new(
@@ -140,7 +140,7 @@ public static class QuestionWorkloadPlanner
             Array.AsReadOnly(sourceApplications),
             Array.AsReadOnly(concepts),
             Array.AsReadOnly(temporalFields),
-            OnePerApplicationIntent.IsMatch(question));
+            OnePerApplicationIntent.IsMatch(question) && requestedApplications.Count > 0);
     }
 
     private static string[] ExtractConcepts(string question)

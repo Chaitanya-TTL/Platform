@@ -17,6 +17,5 @@ public sealed record ContextCompilationInput(
     FactEvidenceRetrievalResult? FactEvidence = null,
     ApplicationContextRetrievalResult? ApplicationContext = null)
 {
-    public int? RequestedFactCountPerApplication { get; init; }
-    public IReadOnlyList<string> RequestedSourceApplications { get; init; } = Array.Empty<string>();
+    public QuestionWorkloadPlan? WorkloadPlan { get; init; }
 }

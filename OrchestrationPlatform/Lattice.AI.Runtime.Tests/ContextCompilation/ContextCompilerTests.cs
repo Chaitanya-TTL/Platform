@@ -345,6 +345,172 @@ public sealed class ContextCompilerTests
         Assert.DoesNotContain(combined.Claims, claim => claim.ClaimId == participation.CandidateId);
     }
 
+    [Fact]
+    public void Compile_ReducesPerApplicationOnlyForAnExplicitCardinalityAndApplicationSet()
+    {
+        var secondFact = Fact("fact-2") with
+        {
+            FieldId = "part.status",
+            SourceFieldName = "status",
+            DisplayLabel = "Status",
+            FactRole = EngineeringFactRole.EntityAttribute,
+            ExactSourceValue = JsonDocument.Parse("\"Released\"").RootElement.Clone(),
+            EvidenceIds = ["fact-evidence-2"],
+            CitationIds = ["fact-citation-2"]
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ApplicationInventory],
+            [],
+            ["Windchill"],
+            [],
+            [],
+            true);
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(Input(
+            Evidence(),
+            factEvidence: FactEvidence([Fact(), secondFact]),
+            applicationContext: ApplicationContext([
+                Participation(),
+                Participation() with { CandidateId = "participation-2" }
+            ])) with
+        {
+            WorkloadPlan = workload
+        }).Package);
+
+        Assert.Single(package.EngineeringFacts);
+        Assert.Single(package.ApplicationParticipation);
+        Assert.Contains(package.Omissions, omission =>
+            omission.ClaimId == "fact-2" &&
+            omission.Reason.Contains("per-application fact set", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Compile_DoesNotReduceWhenTheExplicitApplicationSetIsEmpty()
+    {
+        var secondFact = Fact("fact-2") with
+        {
+            FieldId = "part.status",
+            SourceFieldName = "status",
+            DisplayLabel = "Status",
+            FactRole = EngineeringFactRole.EntityAttribute,
+            ExactSourceValue = JsonDocument.Parse("\"Released\"").RootElement.Clone(),
+            EvidenceIds = ["fact-evidence-2"],
+            CitationIds = ["fact-citation-2"]
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            [],
+            [],
+            [],
+            [],
+            true);
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(Input(
+            Evidence(),
+            factEvidence: FactEvidence([Fact(), secondFact])) with
+        {
+            WorkloadPlan = workload
+        }).Package);
+
+        Assert.Equal(2, package.EngineeringFacts.Count);
+        Assert.Empty(package.Omissions);
+    }
+
+    [Fact]
+    public void Compile_PreservesEveryExactSapStockValueAcrossPlantAndCaptureTime()
+    {
+        var firstStock = SapStockFact("sap-stock-plant-1000") with
+        {
+            ExactSourceValue = JsonDocument.Parse("12.5").RootElement.Clone(),
+            Dimensions = [Dimension("plant", "1000")],
+            CapturedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z")
+        };
+        var secondStock = SapStockFact("sap-stock-plant-2000") with
+        {
+            ExactSourceValue = JsonDocument.Parse("8.25").RootElement.Clone(),
+            Dimensions = [Dimension("plant", "2000")],
+            CapturedAt = DateTimeOffset.Parse("2026-11-19T10:00:00Z")
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            ["sap.stock.unrestricted"],
+            ["sap"],
+            [],
+            ["snapshotCapturedAt"],
+            false);
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(Input(
+            Evidence(),
+            factEvidence: FactEvidence([firstStock, secondStock])) with
+        {
+            WorkloadPlan = workload
+        }).Package);
+
+        Assert.Equal(
+            ["sap-stock-plant-1000", "sap-stock-plant-2000"],
+            package.EngineeringFacts.Select(fact => fact.FactId).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["1000", "2000"],
+            package.EngineeringFacts
+                .Select(fact => fact.Dimensions.Single().ExactValue.GetString())
+                .Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["2026-11-18T10:00:00.0000000+00:00", "2026-11-19T10:00:00.0000000+00:00"],
+            package.EngineeringFacts
+                .Select(fact => fact.CapturedAt?.ToString("O"))
+                .Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(QuestionWorkloadCategory.ApplicationInventory)]
+    [InlineData(QuestionWorkloadCategory.SourcePassage)]
+    [InlineData(QuestionWorkloadCategory.SubjectImpact)]
+    [InlineData(QuestionWorkloadCategory.ExhaustiveInvestigation)]
+    [InlineData(QuestionWorkloadCategory.FollowUpOrClarification)]
+    public void Compile_PreservesBroadWorkloadsAcrossFactsPassagesAndParticipation(
+        QuestionWorkloadCategory category)
+    {
+        var secondFact = Fact("fact-2") with
+        {
+            FieldId = "part.status",
+            SourceFieldName = "status",
+            DisplayLabel = "Status",
+            FactRole = EngineeringFactRole.EntityAttribute,
+            ExactSourceValue = JsonDocument.Parse("\"Released\"").RootElement.Clone(),
+            EvidenceIds = ["fact-evidence-2"],
+            CitationIds = ["fact-citation-2"]
+        };
+        var secondPassage = Passage("SYNTH-PASSAGE-002") with
+        {
+            EvidenceIds = ["SYNTH-EVIDENCE-002"],
+            CitationIds = ["SYNTH-CITATION-002"]
+        };
+        var workload = new QuestionWorkloadPlan(
+            [category],
+            [],
+            ["Windchill"],
+            [],
+            [],
+            false);
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(Input(
+            Evidence(),
+            sourceEvidence: SourceEvidence([Passage(), secondPassage]),
+            factEvidence: FactEvidence([Fact(), secondFact]),
+            applicationContext: ApplicationContext([
+                Participation(),
+                Participation() with { CandidateId = "participation-2" }
+            ])) with
+        {
+            WorkloadPlan = workload
+        }).Package);
+
+        Assert.Equal(2, package.EngineeringFacts.Count);
+        Assert.Equal(2, package.SourceEvidencePassages.Count);
+        Assert.Equal(2, package.ApplicationParticipation.Count);
+        Assert.Empty(package.Omissions);
+    }
+
     [Theory]
     [InlineData("revision")]
     [InlineData("decision")]
@@ -788,6 +954,43 @@ public sealed class ContextCompilerTests
             SubjectId = "part-1",
             SourceNativeId = "WT-PART-1"
         };
+
+    private static EngineeringFactEvidence SapStockFact(string factId) =>
+        Fact(factId) with
+        {
+            SourceApplication = "SAP",
+            SourceEntityId = "MAT-1",
+            CanonicalEntityKind = "stock-metric",
+            FieldId = "sap.stock.unrestricted",
+            SourceFieldName = "Unrestricted stock",
+            DisplayLabel = "Unrestricted stock",
+            SourceValueType = EngineeringFactValueType.Quantity,
+            ValueType = EngineeringFactValueType.Quantity,
+            Unit = "EA",
+            EvidenceIds = [$"evidence-{factId}"],
+            CitationIds = [$"citation-{factId}"],
+            Provenance = new EngineeringFactProvenance(
+                "SAP",
+                "sap-synthetic",
+                "MAT-1",
+                "A",
+                "execution-1",
+                "MAT-1",
+                null,
+                DateTimeOffset.Parse("2026-11-18T10:00:00Z"),
+                EngineeringFactAuthority.SourceAuthoritative),
+            SubjectId = "part-1",
+            SourceNativeId = "MAT-1",
+            NativeRecordKind = "stock-metric"
+        };
+
+    private static EngineeringFactDimension Dimension(string name, string value) =>
+        new(
+            name,
+            name,
+            JsonDocument.Parse(JsonSerializer.Serialize(value)).RootElement.Clone(),
+            EngineeringFactValueType.Identifier,
+            null);
 
     private static ApplicationParticipationEvidence Participation() =>
         new(

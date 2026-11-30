@@ -179,6 +179,22 @@ public sealed class QuestionPlanningTests
     }
 
     [Theory]
+    [InlineData("Give one concrete fact per application for SAP and Windchill.", true)]
+    [InlineData("Give one concrete fact and citation for each: Windchill, Configit, Codebeamer, and SAP.", true)]
+    [InlineData("Give 1 fact per application for SAP and Windchill.", true)]
+    [InlineData("Give one fact per application.", false)]
+    public void Interpret_EnablesOnePerApplicationOnlyForExplicitApplicationSets(
+        string question,
+        bool expected)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Equal(expected, result.WorkloadPlan.ExplicitOnePerApplication);
+    }
+
+    [Theory]
     [InlineData("What is an unregistered source attribute?")]
     [InlineData("What is the status?")]
     public void Interpret_BroadensUnresolvedFieldNeedsWithoutClarifying(string question)

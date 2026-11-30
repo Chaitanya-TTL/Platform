@@ -1230,8 +1230,7 @@ public sealed class ImpactAnswerService(
                     factEvidence,
                     applicationContext)
                 {
-                    RequestedFactCountPerApplication = RequestsSingleFactPerApplication(request.Question) ? 1 : null,
-                    RequestedSourceApplications = sourceApplicationsRequested
+                    WorkloadPlan = plannedScope.SourceEvidencePlan?.QuestionWorkloadPlan
                 });
             var omissions = compilation.Package?.Omissions ?? Array.Empty<ContextOmission>();
             Telemetry.RecordContextQuality(
@@ -2313,20 +2312,6 @@ public sealed class ImpactAnswerService(
                 });
             return null;
         }
-    }
-
-    private static bool RequestsSingleFactPerApplication(string question)
-    {
-        var asksForOneFact =
-            question.Contains("one concrete fact", StringComparison.OrdinalIgnoreCase) ||
-            question.Contains("one fact", StringComparison.OrdinalIgnoreCase) ||
-            question.Contains("1 concrete fact", StringComparison.OrdinalIgnoreCase) ||
-            question.Contains("1 fact", StringComparison.OrdinalIgnoreCase);
-        var asksForEachSource =
-            question.Contains("for each", StringComparison.OrdinalIgnoreCase) ||
-            question.Contains("per application", StringComparison.OrdinalIgnoreCase) ||
-            question.Contains("per source", StringComparison.OrdinalIgnoreCase);
-        return asksForOneFact && asksForEachSource;
     }
 
     private void WriteTrace(
