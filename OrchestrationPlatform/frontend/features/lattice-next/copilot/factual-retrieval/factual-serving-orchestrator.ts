@@ -2,6 +2,7 @@ import type { EngineeringIntelligenceInvestigationV1 } from "../../contracts/int
 import type { FactRetrievalOutcomeV1 } from "../../contracts/factual-evidence-v1";
 import { codebeamerRequirementFactAdapter } from "./codebeamer-requirement-adapter";
 import { configitFactSourceAdapterV1 } from "./configit-fact-adapter";
+import { sapFactSourceAdapterV1 } from "./sap-fact-adapter";
 import {
   routeDirectFactualRequest,
   type DirectFactualRequestInputV1,
@@ -25,7 +26,7 @@ export type FactualServingOrchestrationResultV1 =
       decision: FactualServingDecisionV1;
     };
 
-type SupportedApplication = "codebeamer" | "windchill" | "configit";
+type SupportedApplication = "codebeamer" | "windchill" | "configit" | "sap";
 
 type FactualServingOrchestrationDependenciesV1 = {
   adapters: Readonly<Record<SupportedApplication, GenericFactSourceAdapterV1>>;
@@ -38,6 +39,7 @@ const defaultDependencies: FactualServingOrchestrationDependenciesV1 = {
     codebeamer: codebeamerRequirementFactAdapter,
     windchill: windchillPartFactAdapter,
     configit: configitFactSourceAdapterV1,
+    sap: sapFactSourceAdapterV1,
   },
   discover: discoverStructuredFacts,
   decide: decideFactualServing,

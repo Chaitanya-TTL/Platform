@@ -370,7 +370,12 @@ function configitSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInvest
   };
 }
 
-function sapSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+function sapSnapshot(options: {
+  kind?: string;
+  displayName?: string;
+  sourceFieldName?: string;
+  nativeRecordKind?: string;
+} = {}): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
   const base = snapshot();
   const canonicalSnapshot = base.canonical;
   if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
@@ -386,12 +391,13 @@ function sapSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInvestigati
   const entity: IntelligenceEntity = {
     ...sourceEntity(),
     id: "sap-material-42",
-    kind: "material-master",
+    kind: options.kind ?? "material-master",
+    displayName: options.displayName ?? "Synthetic material",
     sourceFieldMetadata: {
       stock: [{
         sourceValue: 0,
-        sourceFieldName: "custom.stockAvailable",
-        nativeRecordKind: "material-master",
+        sourceFieldName: options.sourceFieldName ?? "custom.stockAvailable",
+        nativeRecordKind: options.nativeRecordKind ?? "material-master",
         candidateId: "sap-stock-candidate-42",
         sourceProvenance: provenance,
         sourceAuthority: "source-authoritative",
@@ -422,7 +428,7 @@ function sapSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInvestigati
     kind: "source-field",
     summary: "Synthetic SAP stock evidence",
     source: "sap",
-    sourceFieldName: "custom.stockAvailable",
+    sourceFieldName: options.sourceFieldName ?? "custom.stockAvailable",
     provenance: { ...provenance, artifactReference: entity.id },
     temporal: { assembledAt, capturedAt, freshness: "current" as const },
   };
@@ -904,7 +910,7 @@ describe("structured snapshot projection", () => {
     });
   });
 
-  it("projects SAP fields from accepted source metadata without a static registry", () => {
+  it("keeps unregistered SAP fields on the metadata-backed fallback path", () => {
     const result = projectStructuredFacts(sapSnapshot());
 
     expect(result.facts).toHaveLength(1);
@@ -931,6 +937,25 @@ describe("structured snapshot projection", () => {
         "evidence-sap-42",
         expect.stringMatching(/^source-evidence:/),
       ]),
+      citationEligible: true,
+    });
+  });
+
+  it("projects registered SAP stock values through the SAP adapter", () => {
+    const result = projectStructuredFacts(sapSnapshot({
+      kind: "stock-metric",
+      displayName: "Unrestricted stock",
+      sourceFieldName: "value",
+      nativeRecordKind: "stock-metric",
+    }));
+
+    expect(result.facts).toHaveLength(1);
+    expect(result.facts[0]).toMatchObject({
+      sourceApplication: "sap",
+      fieldId: "sap.stock.unrestricted",
+      displayLabel: "Unrestricted stock",
+      exactSourceValue: 0,
+      sourceFieldName: "value",
       citationEligible: true,
     });
   });

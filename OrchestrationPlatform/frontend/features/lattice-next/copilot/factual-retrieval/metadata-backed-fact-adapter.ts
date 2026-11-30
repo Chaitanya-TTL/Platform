@@ -14,7 +14,13 @@ import type {
   IntelligenceEntity,
   IntelligenceSourceFieldMetadata,
 } from "../../contracts/intelligence-v1";
+import type { FactualFieldDefinitionV1 } from "../../contracts/factual-field-registry.v1";
 import type { GenericFactAdapterResultV1 } from "./source-fact-adapter";
+
+type RegisteredFieldResolver = (
+  entity: IntelligenceEntity,
+  candidate: IntelligenceSourceFieldMetadata,
+) => FactualFieldDefinitionV1 | undefined;
 
 const SOURCE_APPLICATIONS = [
   "teamcenter",
@@ -87,7 +93,7 @@ const sourceEvidenceSupportsCandidate = (
   source: NonNullable<EngineeringProvenance["source"]>,
   entity: IntelligenceEntity,
   candidate: IntelligenceSourceFieldMetadata,
-  fieldId: string,
+  evidenceFieldId: string,
 ): boolean => {
   if (
     evidence.source !== source ||
@@ -99,7 +105,7 @@ const sourceEvidenceSupportsCandidate = (
   if (
     (evidence.sourceFieldName !== undefined &&
       evidence.sourceFieldName !== candidate.sourceFieldName) ||
-    (evidence.fieldId !== undefined && evidence.fieldId !== fieldId)
+    (evidence.fieldId !== undefined && evidence.fieldId !== evidenceFieldId)
   ) {
     return false;
   }
@@ -208,6 +214,7 @@ export function mapMetadataBackedFacts(
   investigation: EngineeringIntelligenceInvestigationV1,
   registeredFacts: readonly GenericFactV1[] = [],
   existingSourceCoverage: readonly SourceCoverageStatementV1[] = [],
+  resolveRegisteredField?: RegisteredFieldResolver,
 ): GenericFactAdapterResultV1 {
   const facts: GenericFactV1[] = [];
   const diagnostics: FactAdapterDiagnosticV1[] = [];
@@ -218,11 +225,15 @@ export function mapMetadataBackedFacts(
     if (entity.assertion !== "fact") continue;
 
     for (const candidate of sourceFieldCandidates(entity)) {
+      const registration = resolveRegisteredField?.(entity, candidate);
+      if (resolveRegisteredField && !registration) continue;
+
       const source = candidate.sourceProvenance?.source;
       const recordKind = candidate.nativeRecordKind ?? entity.kind;
-      const fieldId = candidate.sourceFieldName
+      const metadataFieldId = candidate.sourceFieldName
         ? `metadata.${source ?? "unknown"}.${recordKind}.${candidate.sourceFieldName}`
         : undefined;
+      const fieldId = registration?.fieldId ?? metadataFieldId;
 
       if (!candidate.sourceFieldName.trim()) {
         const reason = "The source-field candidate has no source field name.";
@@ -292,7 +303,10 @@ export function mapMetadataBackedFacts(
         continue;
       }
 
-      const sourceFieldId = `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
+      const sourceFieldId = registration?.fieldId ??
+        `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
+      const evidenceFieldId =
+        `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
       const candidateKey = stableCandidateKey(entity, source, candidate);
       if (seenCandidates.has(candidateKey)) continue;
 
@@ -363,7 +377,7 @@ export function mapMetadataBackedFacts(
             ? investigation.evidence.find((item) => item.id === evidenceId)
             : undefined;
           return evidence &&
-            sourceEvidenceSupportsCandidate(evidence, source, entity, candidate, sourceFieldId)
+            sourceEvidenceSupportsCandidate(evidence, source, entity, candidate, evidenceFieldId)
             ? [{ citationId, evidence }]
             : [];
         });
@@ -401,11 +415,11 @@ export function mapMetadataBackedFacts(
           : {}),
         fieldId: sourceFieldId,
         sourceFieldName: candidate.sourceFieldName,
-        displayLabel: candidate.sourceFieldName,
-        factRole: "entity-attribute",
+        displayLabel: registration?.displayLabel ?? candidate.sourceFieldName,
+        factRole: registration?.factRole ?? "entity-attribute",
         exactSourceValue: candidate.sourceValue,
         sourceValueType: sourceValueTypeTag,
-        valueType: sourceValueTypeTag,
+        valueType: registration?.valueType ?? sourceValueTypeTag,
         ...(isDisplayNormalization && candidate.displayValue !== undefined
           ? {
               normalizedValue: candidate.displayValue,

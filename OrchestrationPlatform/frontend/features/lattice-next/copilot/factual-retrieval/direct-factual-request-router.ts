@@ -1,7 +1,5 @@
 import type { FactDiscoveryConstraintsV1, FactFieldRegistrationV1 } from "./structured-fact-discovery";
-import { CODEBEAMER_REQUIREMENT_FIELD_REGISTRY_V1 } from "./codebeamer-requirement-field-registry.v1";
-import { CONFIGIT_FIELD_REGISTRY_V1 } from "./configit-field-registry.v1";
-import { WINDCHILL_PART_FIELD_REGISTRY_V1 } from "./windchill-part-field-registry.v1";
+import { FACTUAL_FIELD_REGISTRY } from "../../contracts/factual-field-registry.v1";
 
 export type DirectFactDimensionV1 = { dimensionId: string; exactValue: unknown };
 export type DirectFactualRequestInputV1 = {
@@ -28,13 +26,24 @@ export type DirectFactualRequestRoutingV1 =
 type RoutableField = FactFieldRegistrationV1 & { displayLabel: string; sourceApplication: string };
 
 const registryFields: readonly RoutableField[] = [
-  ...CODEBEAMER_REQUIREMENT_FIELD_REGISTRY_V1.fields.map((field) => ({ ...field, aliases: field.sourceFieldNames, expectedValueType: field.valueType, sourceApplication: "codebeamer" })),
-  ...WINDCHILL_PART_FIELD_REGISTRY_V1.fields.map((field) => ({ ...field, aliases: field.sourceFieldNames, expectedValueType: field.valueType, sourceApplication: "windchill" })),
-  ...CONFIGIT_FIELD_REGISTRY_V1.fields.map((field) => ({ ...field, aliases: field.sourceFieldNames, expectedValueType: field.valueType, sourceApplication: "configit" })),
+  ...FACTUAL_FIELD_REGISTRY.fields.map((field) => ({
+    fieldId: field.fieldId,
+    displayLabel: field.displayLabel,
+    aliases: [...new Set([
+      ...field.aliases,
+      ...field.sourceFieldNames,
+      ...field.sourceDisplayLabels,
+    ])],
+    ...(field.valueType ? { expectedValueType: field.valueType } : {}),
+    citationRequired: field.citationRequired,
+    sourceApplication: field.sourceApplication,
+  })),
 ];
 
 const allApplications = ["codebeamer", "windchill", "configit", "sap", "teamcenter"] as const;
-const supportedApplications = new Set(["codebeamer", "windchill", "configit"]);
+const supportedApplications = new Set(
+  FACTUAL_FIELD_REGISTRY.fields.map((field) => field.sourceApplication),
+);
 const nonFactIntent = /\b(inventory|product\s*360|overview|impact|dependency|root[ -]?cause|relationships?|summari[sz]e|summary)\b/i;
 const factualCue = /\b(what|which|show|give|tell|is|are|does|do|status|code|name|description|title|value|weight|mass|dimension|expression|enabled|locked|effectivity|revision|version|language)\b/i;
 

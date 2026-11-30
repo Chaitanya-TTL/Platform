@@ -9,6 +9,7 @@ import type { EngineeringIntelligenceInvestigationV1 } from "../../contracts/int
 import { codebeamerRequirementFactAdapter } from "./codebeamer-requirement-adapter";
 import { configitFactSourceAdapterV1 } from "./configit-fact-adapter";
 import { windchillPartFactAdapter } from "./windchill-part-fact-adapter";
+import { sapFactSourceAdapterV1 } from "./sap-fact-adapter";
 import type { GenericFactSourceAdapterV1 } from "./source-fact-adapter";
 import { mapMetadataBackedFacts } from "./metadata-backed-fact-adapter";
 import type { InvestigationSnapshot } from "../../kernel/contracts/investigation-snapshot";
@@ -19,6 +20,7 @@ import {
 import { projectSourceFieldLineage } from "../../kernel/application/source-field-lineage";
 
 const FACT_ADAPTERS: readonly GenericFactSourceAdapterV1[] = [
+  sapFactSourceAdapterV1,
   codebeamerRequirementFactAdapter,
   configitFactSourceAdapterV1,
   windchillPartFactAdapter,

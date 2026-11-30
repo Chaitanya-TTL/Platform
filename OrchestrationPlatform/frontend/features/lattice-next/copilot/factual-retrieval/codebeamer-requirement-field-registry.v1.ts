@@ -1,7 +1,8 @@
-import {
-  FACTUAL_EVIDENCE_CONTRACT_VERSION,
-  type FactValueTypeV1,
-  type GenericFactRoleV1,
+import { FACTUAL_EVIDENCE_CONTRACT_VERSION } from "../../contracts/factual-evidence-v1";
+import { FACTUAL_FIELD_REGISTRY } from "../../contracts/factual-field-registry.v1";
+import type {
+  FactValueTypeV1,
+  GenericFactRoleV1,
 } from "../../contracts/factual-evidence-v1";
 
 export type CodebeamerRequirementFieldDefinitionV1 = {
@@ -16,6 +17,21 @@ export type CodebeamerRequirementFieldDefinitionV1 = {
   freshnessRequirement: "preserve" | "require-known" | "not-applicable";
 };
 
+const fields: readonly CodebeamerRequirementFieldDefinitionV1[] =
+  FACTUAL_FIELD_REGISTRY.fields
+    .filter((field) => field.sourceApplication === "codebeamer")
+    .map((field) => ({
+      fieldId: field.fieldId,
+      displayLabel: field.displayLabel,
+      sourceFieldNames: field.sourceFieldNames,
+      valueType: field.valueType ?? "structured",
+      factRole: field.factRole ?? "entity-attribute",
+      repeatable: field.repeatable ?? false,
+      normalizationAllowed: field.normalizationAllowed ?? false,
+      citationRequired: field.citationRequired,
+      freshnessRequirement: field.freshnessRequirement ?? "preserve",
+    }));
+
 export const CODEBEAMER_REQUIREMENT_FIELD_REGISTRY_V1 = {
   contractVersion: FACTUAL_EVIDENCE_CONTRACT_VERSION,
   registryId: "codebeamer-requirement-core",
@@ -23,55 +39,7 @@ export const CODEBEAMER_REQUIREMENT_FIELD_REGISTRY_V1 = {
   sourceApplication: "codebeamer",
   adapterId: "codebeamer-requirement-facts",
   adapterVersion: "1.0",
-  fields: [
-    {
-      fieldId: "requirement.native-id",
-      displayLabel: "Source-native identifier",
-      sourceFieldNames: ["liveEnrichment.item.data.id", "requirement.itemId"],
-      valueType: "identifier",
-      factRole: "entity-identity",
-      repeatable: false,
-      normalizationAllowed: false,
-      citationRequired: true,
-      freshnessRequirement: "preserve",
-    },
-    {
-      fieldId: "requirement.title",
-      displayLabel: "Title",
-      sourceFieldNames: ["requirement.name", "liveEnrichment.item.data.name"],
-      valueType: "text",
-      factRole: "entity-attribute",
-      repeatable: false,
-      normalizationAllowed: false,
-      citationRequired: true,
-      freshnessRequirement: "preserve",
-    },
-    {
-      fieldId: "requirement.status",
-      displayLabel: "Status",
-      sourceFieldNames: ["liveEnrichment.item.data.status", "requirement.status"],
-      valueType: "status",
-      factRole: "entity-attribute",
-      repeatable: false,
-      normalizationAllowed: false,
-      citationRequired: true,
-      freshnessRequirement: "preserve",
-    },
-    {
-      fieldId: "requirement.description",
-      displayLabel: "Description",
-      sourceFieldNames: [
-        "liveEnrichment.item.data.description",
-        "requirement.description",
-      ],
-      valueType: "text",
-      factRole: "entity-attribute",
-      repeatable: false,
-      normalizationAllowed: false,
-      citationRequired: true,
-      freshnessRequirement: "preserve",
-    },
-  ] as const satisfies readonly CodebeamerRequirementFieldDefinitionV1[],
+  fields,
 } as const;
 
 export type CodebeamerRequirementFieldV1 =
