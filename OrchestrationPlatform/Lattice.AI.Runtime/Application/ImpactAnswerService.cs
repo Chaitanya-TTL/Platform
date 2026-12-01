@@ -3623,7 +3623,8 @@ public sealed class ImpactAnswerService(
         }
 
         return categories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation) ||
-           categories.Contains(QuestionWorkloadCategory.SubjectImpact) ||
+           (categories.Contains(QuestionWorkloadCategory.SubjectImpact) &&
+            workloadPlan.SourceApplications.Count != 1) ||
            IsCrossApplicationNarrative(workloadPlan);
     }
 

@@ -235,7 +235,7 @@ public sealed class ImpactAnswerServiceTests
             "test-model",
             "test-deployment",
             256,
-            8192)
+            128000)
         {
             EnableRequestBrief = false
         };
@@ -272,10 +272,12 @@ public sealed class ImpactAnswerServiceTests
                 CitationIds = [$"SYNTH-CITATION-BROAD-{index}"]
             }).ToArray();
         var compiler = new TrackingContextCompiler(new ContextBudget(800));
+        var gateway = new MapReduceTrackingModelGateway(
+            reduceContentFactory: CreateSourceEvidenceMapReduceAnswer);
         var fixture = new Fixture(
             contextCompiler: compiler,
-            modelContentFactory: CreateSourceEvidenceStageAnswer,
-            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(passages));
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(passages),
+            modelGateway: gateway);
 
         var result = await fixture.Service.AnswerAsync(
             new ImpactAnswerRequest("investigation-1", "Summarize this investigation."),
@@ -299,12 +301,27 @@ public sealed class ImpactAnswerServiceTests
             .SelectMany(stage => stage.Package.SourceEvidencePassages)
             .ToArray();
         Assert.True(plan.Stages.Count > 1);
+        var mappedPassageIds = gateway.MapRequests
+            .SelectMany(request =>
+            {
+                using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+                return payload.RootElement.GetProperty("contextPackage")
+                    .GetProperty("sourceEvidencePassages")
+                    .EnumerateArray()
+                    .Select(passage => passage.GetProperty("passageId").GetString()!)
+                    .ToArray();
+            })
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+        Assert.Equal(
+            stagedPassages.Select(passage => passage.PassageId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
+            mappedPassageIds);
+        Assert.Equal(
+            stagedPassages.Select(passage => passage.PassageId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
+            result.SourceEvidence.Select(assertion => assertion.PassageId).Order(StringComparer.Ordinal));
         Assert.Equal(
             applications.Order(StringComparer.Ordinal),
             result.Sources.Select(source => source.SourceSystem).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
-        Assert.Equal(
-            stagedPassages.Select(passage => passage.PassageId).Order(StringComparer.Ordinal),
-            result.SourceEvidence.Select(assertion => assertion.PassageId).Order(StringComparer.Ordinal));
         Assert.Null(Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler).LastInput?.Subject);
     }
 
@@ -385,6 +402,8 @@ public sealed class ImpactAnswerServiceTests
             evidence: FourApplicationEvidence(),
             contextCompiler: compiler,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([oversizedPassage]),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192),
             modelGateway: gateway);
 
         var result = await fixture.Service.AnswerAsync(
@@ -571,16 +590,25 @@ public sealed class ImpactAnswerServiceTests
                 MaxConcurrentAnswerStages = 2
             },
             modelGateway: gateway);
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?");
+        var workload = new QuestionInterpreter()
+            .Interpret(request, RequestContext())
+            .WorkloadPlan;
+        Assert.True(
+            workload is { Categories.Count: 0, SourceApplications.Count: > 1 },
+            $"Categories: {string.Join(", ", workload?.Categories ?? [])}; applications: {string.Join(", ", workload?.SourceApplications ?? [])}");
 
         var result = await fixture.Service.AnswerAsync(
-            new ImpactAnswerRequest(
-                "investigation-1",
-                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            request,
             Authorization(),
             RequestContext(),
             CancellationToken.None);
 
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(
+            result.Disposition == AnswerDisposition.Answer,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}"))}");
         var reducer = Assert.Single(gateway.ReduceRequests);
         using var reducePayload = JsonDocument.Parse(reducer.Messages[^1].Content);
         var mapSummaries = reducePayload.RootElement.GetProperty("mapResults")
@@ -708,7 +736,7 @@ public sealed class ImpactAnswerServiceTests
         var fixture = new Fixture(
             evidence: MultiRelationshipEvidence(30),
             modelConfiguration: new ModelConfiguration(
-                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+                "model-1", "test", "test-model", "test-deployment", 256, 128000)
             {
                 MaxConcurrentAnswerStages = 2
             },
@@ -739,7 +767,7 @@ public sealed class ImpactAnswerServiceTests
         var fixture = new Fixture(
             evidence: MultiRelationshipEvidence(30),
             modelConfiguration: new ModelConfiguration(
-                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+                "model-1", "test", "test-model", "test-deployment", 256, 128000)
             {
                 MaxConcurrentAnswerStages = 2
             },
@@ -1132,7 +1160,9 @@ public sealed class ImpactAnswerServiceTests
             RequestContext(),
             CancellationToken.None);
 
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(
+            result.Disposition == AnswerDisposition.Answer,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => issue.Message))}; diagnostics: {string.Join(" | ", compiler.LastResult?.Diagnostics ?? [])}");
         Assert.Equal(0, fixture.EvidenceSource.CallCount);
         Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
         Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
@@ -2759,7 +2789,7 @@ public sealed class ImpactAnswerServiceTests
                 modelGateway ?? Gateway,
                 new AnswerCandidateParser(),
                 modelConfiguration ?? new ModelConfiguration(
-                    "model-1", "test", "test-model", "test-deployment", 256, 8192),
+                    "model-1", "test", "test-model", "test-deployment", 256, 128000),
                 telemetry: Telemetry,
                 conversationStateRetention: conversationStateLifetime is { } lifetime
                     ? new ConversationStateRetentionOptions { LifetimeSeconds = (int)lifetime.TotalSeconds }
@@ -3198,6 +3228,47 @@ public sealed class ImpactAnswerServiceTests
         });
     }
 
+    private static string CreateSourceEvidenceMapReduceAnswer(IReadOnlyList<ModelRequest> mapRequests)
+    {
+        var sourceEvidence = mapRequests
+            .SelectMany(request =>
+            {
+                using var document = JsonDocument.Parse(request.Messages[^1].Content);
+                return document.RootElement.GetProperty("contextPackage")
+                    .GetProperty("sourceEvidencePassages")
+                    .EnumerateArray()
+                    .Select(passage =>
+                    {
+                        var passageId = passage.GetProperty("passageId").GetString()!;
+                        return new
+                        {
+                            passageId,
+                            explanation = "The source passage provides source-authored context.",
+                            evidenceIds = passage.GetProperty("evidenceIds")
+                                .EnumerateArray()
+                                .Select(evidenceId => evidenceId.GetString()!)
+                                .ToArray(),
+                            sourceIds = new[] { passageId }
+                        };
+                    })
+                    .ToArray();
+            })
+            .GroupBy(assertion => assertion.passageId, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
+
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = "The investigation includes source-authored evidence across its represented applications.",
+            impacts = Array.Empty<object>(),
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence,
+            warnings = Array.Empty<string>()
+        });
+    }
+
     private static string CreateTypedStageAnswer(ModelRequest request)
     {
         using var document = JsonDocument.Parse(request.Messages[^1].Content);
@@ -3616,7 +3687,8 @@ public sealed class ImpactAnswerServiceTests
     private sealed class MapReduceTrackingModelGateway(
         Func<string, TimeSpan>? delayForApplication = null,
         string? failApplication = null,
-        string? reduceContent = null) : IModelGateway
+        string? reduceContent = null,
+        Func<IReadOnlyList<ModelRequest>, string>? reduceContentFactory = null) : IModelGateway
     {
         private readonly object _sync = new();
         private readonly List<ModelRequest> _mapRequests = [];
@@ -3708,7 +3780,9 @@ public sealed class ImpactAnswerServiceTests
                 }
                 return new ModelResponse(
                     request.RequestContext,
-                    reduceContent ?? CreateMapContent("reduced"),
+                    reduceContentFactory?.Invoke(MapRequests) ??
+                        reduceContent ??
+                        CreateMapContent("reduced"),
                     "test",
                     "test-model",
                     null,

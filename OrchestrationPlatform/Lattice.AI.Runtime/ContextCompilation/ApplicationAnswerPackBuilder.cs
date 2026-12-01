@@ -402,7 +402,10 @@ public sealed class ApplicationAnswerPackBuilder
             ApplicationParticipation = participations,
             SourceEvidencePassages = passages
         };
-        return new ApplicationAnswerPack(pack.ApplicationKey, package, candidateIds);
+        return new ApplicationAnswerPack(
+            pack.ApplicationKey,
+            package,
+            Array.AsReadOnly(candidateIds.ToArray()));
     }
 
     private sealed class Bucket
