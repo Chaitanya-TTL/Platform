@@ -51,6 +51,15 @@ public sealed class CompactApplicationAnswerPackSerializerTests
         Assert.All(originalIds, id => Assert.Contains(id, aliasMap.Values));
         Assert.Equal(aliasMap.Count, aliasMap.Keys.Distinct(StringComparer.Ordinal).Count());
 
+        var sourceRow = Assert.Single(compact.Payload.GetProperty("sr").EnumerateArray(), row =>
+            row.GetProperty("i").EnumerateArray().Any(alias =>
+                aliasMap[alias.GetString()!] == "source-reference"));
+        var sourceEvidenceAlias = Assert.Single(sourceRow.GetProperty("i").EnumerateArray()).GetString()!;
+        Assert.StartsWith("ev", sourceEvidenceAlias);
+        Assert.Equal("source-reference", aliasMap[sourceEvidenceAlias]);
+        Assert.DoesNotContain(aliasMap, pair =>
+            pair.Key.StartsWith("sr", StringComparison.Ordinal) && pair.Value == "source-reference");
+
         var strings = StringValues(compact.Payload).ToHashSet(StringComparer.Ordinal);
         Assert.All(aliasMap.Keys, alias => Assert.Contains(alias, strings));
         Assert.DoesNotContain(originalIds, id => strings.Contains(id));

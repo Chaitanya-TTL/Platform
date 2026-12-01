@@ -96,7 +96,7 @@ public static class CompactApplicationAnswerPackSerializer
                     .ToHashSet(StringComparer.Ordinal)),
             ["ap"] = EncodeRows(source.GetProperty("applicationParticipation"), "candidateId", "participation", aliases, fieldCodes, metadataCatalog),
             ["pa"] = EncodeRows(source.GetProperty("sourceEvidencePassages"), "passageId", "passage", aliases, fieldCodes, metadataCatalog),
-            ["sr"] = EncodeRows(source.GetProperty("sources"), "evidenceId", "source", aliases, fieldCodes, metadataCatalog)
+            ["sr"] = EncodeRows(source.GetProperty("sources"), "evidenceId", "evidence", aliases, fieldCodes, metadataCatalog)
         };
         var packageFields = new JsonObject();
         foreach (var property in source.EnumerateObject())
@@ -214,7 +214,7 @@ public static class CompactApplicationAnswerPackSerializer
                 "factId" => "fact",
                 "candidateId" => "participation",
                 "passageId" => "passage",
-                "evidenceId" => "source",
+                "evidenceId" => "evidence",
                 "evidenceIds" => "evidence",
                 "citationId" or "citationIds" => "citation",
                 "recordId" or "parentRecordId" or "sourceRecordId" or "provenanceId" => "source",
@@ -287,7 +287,7 @@ public static class CompactApplicationAnswerPackSerializer
         RegisterRows(package, "engineeringFacts", "factId", "fact", ids);
         RegisterRows(package, "applicationParticipation", "candidateId", "participation", ids);
         RegisterRows(package, "sourceEvidencePassages", "passageId", "passage", ids);
-        RegisterRows(package, "sources", "evidenceId", "source", ids);
+        RegisterRows(package, "sources", "evidenceId", "evidence", ids);
 
         RegisterArrayIds(package, "claims", "evidenceIds", "evidence", ids);
         RegisterArrayIds(package, "engineeringFacts", "evidenceIds", "evidence", ids);
