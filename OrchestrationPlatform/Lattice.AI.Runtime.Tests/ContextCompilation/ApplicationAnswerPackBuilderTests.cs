@@ -48,6 +48,73 @@ public sealed class ApplicationAnswerPackBuilderTests
     }
 
     [Fact]
+    public void Build_RoutesClaimWithoutResolvableSourceApplicationToSharedPack()
+    {
+        var ledger = Ledger(
+            claims: [Claim("unresolved-claim", ["unknown-evidence-id"])]);
+
+        var shared = Assert.Single(new ApplicationAnswerPackBuilder().Build(ledger),
+            pack => pack.ApplicationKey == "cross-application");
+
+        Assert.Contains("claim:unresolved-claim", shared.CandidateIds);
+        Assert.Contains(shared.Package.Claims, claim => claim.ClaimId == "unresolved-claim");
+    }
+
+    [Fact]
+    public void Build_PreservesFactAndParticipationEvidenceSourceAndCitationReferences()
+    {
+        var fact = Fact("fact-1", "SAP", ["fact-evidence"], ["fact-citation"], "\"10\"");
+        var participation = Participation("participation-1", "Windchill") with
+        {
+            EvidenceIds = ["participation-evidence"],
+            CitationIds = ["participation-citation"]
+        };
+        var ledger = Ledger(
+            facts: [fact],
+            participation: [participation],
+            sources: [
+                Source("fact-evidence", "SAP") with
+                {
+                    RecordId = "sap-stock-record",
+                    ProvenanceId = "sap-stock-provenance",
+                    CitationId = "fact-citation"
+                },
+                Source("participation-evidence", "Windchill") with
+                {
+                    RecordId = "windchill-participation-record",
+                    ProvenanceId = "windchill-participation-provenance",
+                    CitationId = "participation-citation"
+                }
+            ]);
+
+        var packs = new ApplicationAnswerPackBuilder().Build(ledger);
+        var factPack = Assert.Single(packs, pack => pack.ApplicationKey == "SAP");
+        var participationPack = Assert.Single(packs, pack => pack.ApplicationKey == "Windchill");
+
+        Assert.Contains("fact:fact-1", factPack.CandidateIds);
+        Assert.Contains(factPack.Package.EngineeringFacts, item =>
+            item.FactId == "fact-1" &&
+            item.EvidenceIds.Contains("fact-evidence") &&
+            item.CitationIds.Contains("fact-citation"));
+        Assert.Contains(factPack.Package.Sources, source =>
+            source.EvidenceId == "fact-evidence" &&
+            source.CitationId == "fact-citation" &&
+            source.RecordId == "sap-stock-record" &&
+            source.ProvenanceId == "sap-stock-provenance");
+
+        Assert.Contains("application:participation-1", participationPack.CandidateIds);
+        Assert.Contains(participationPack.Package.ApplicationParticipation, item =>
+            item.CandidateId == "participation-1" &&
+            item.EvidenceIds.Contains("participation-evidence") &&
+            item.CitationIds.Contains("participation-citation"));
+        Assert.Contains(participationPack.Package.Sources, source =>
+            source.EvidenceId == "participation-evidence" &&
+            source.CitationId == "participation-citation" &&
+            source.RecordId == "windchill-participation-record" &&
+            source.ProvenanceId == "windchill-participation-provenance");
+    }
+
+    [Fact]
     public void Build_PreservesConflictingFactsAsSeparateCandidates()
     {
         var ledger = Ledger(
