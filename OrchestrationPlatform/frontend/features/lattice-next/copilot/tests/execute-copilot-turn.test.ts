@@ -65,6 +65,10 @@ vi.mock("../../kernel/server/file-copilot-conversation-store", () => ({
       };
     }
 
+    async discardPendingUserMessage() {
+      return undefined;
+    }
+
     async appendTurn(
       investigationId: InvestigationId,
       threadId: string,
@@ -186,6 +190,22 @@ afterEach(() => {
 });
 
 describe("executeCopilotTurn engineering impact routing", () => {
+  it("does not stage an already-aborted request for answer generation", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(executeCopilotTurn({
+      investigationId: supportedCase.snapshot.identity.investigationId,
+      expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
+      idempotencyKey: "impact-runtime-aborted",
+      threadId: "impact-runtime-aborted-thread",
+      createIfMissing: true,
+      message: "What is impacted if Requirement R-123 changes?",
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.completeCopilotTurn).not.toHaveBeenCalled();
+  });
+
   it("uses the existing Copilot path when the server-side feature flag is disabled", async () => {
     vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "false");
 

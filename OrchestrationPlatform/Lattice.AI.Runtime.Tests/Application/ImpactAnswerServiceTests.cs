@@ -82,6 +82,31 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_TracesPromptSizeMetricsWithoutRawEvidence()
+    {
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            Request(),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var promptEvent = Assert.Single(trace.Events, item => item.Event == "prompt.assembled");
+        var output = promptEvent.Output!.Value;
+        var metrics = output.GetProperty("promptSizeBreakdown");
+
+        Assert.True(metrics.GetProperty("total").GetProperty("utf8Bytes").GetInt64() > 0);
+        Assert.True(metrics.GetProperty("graph").GetProperty("estimatedTokens").GetInt32() > 0);
+        Assert.DoesNotContain("PLM Brain", metrics.ToString(), StringComparison.Ordinal);
+        var repetition = output.GetProperty("promptRepetitionMetrics");
+        Assert.Equal(0, repetition.GetProperty("repeatedEnvelopeCount").GetInt32());
+        Assert.Equal(0, repetition.GetProperty("repeatedSourceMetadataCount").GetInt32());
+    }
+
+    [Fact]
     public async Task AnswerAsync_IncludesCandidateDecisionsWhenFullTraceIsEnabled()
     {
         var trace = new RecordingExecutionTrace();
@@ -187,6 +212,49 @@ public sealed class ImpactAnswerServiceTests
             ValidModelContent,
             finalPrompt.RootElement.GetProperty("requestBrief").GetString());
         Assert.True(finalPrompt.RootElement.TryGetProperty("contextPackage", out _));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_SkipsRequestBriefWhenDisabledAndKeepsConversationHistory()
+    {
+        var request = Request() with
+        {
+            ParentTurnId = "turn-1",
+            ConversationHistory =
+            [
+                new ConversationHistoryTurn(
+                    "turn-1",
+                    "Which application contributed?",
+                    "Configit contributed.",
+                    ConversationTurnDisposition.Answer)
+            ]
+        };
+        var configuration = new ModelConfiguration(
+            "model-1",
+            "test",
+            "test-model",
+            "test-deployment",
+            256,
+            8192)
+        {
+            EnableRequestBrief = false
+        };
+        var fixture = new Fixture(modelConfiguration: configuration);
+
+        var result = await fixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(0, fixture.Gateway.BriefCallCount);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+        var finalRequest = Assert.Single(fixture.Gateway.Requests);
+        Assert.Contains(
+            "Which application contributed?",
+            string.Join(Environment.NewLine, finalRequest.Messages.Select(message => message.Content)),
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -321,6 +389,65 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(
             compiler.LastResult?.Package?.Claims.Select(claim => claim.ClaimId).Order(StringComparer.Ordinal),
             result.Impacts.Select(impact => impact.ClaimId).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_RespectsConfiguredStageConcurrencyAndPreservesStageOrder()
+    {
+        var compiler = new TrackingContextCompiler(new ContextBudget(800));
+        var gateway = new ConcurrentTrackingModelGateway(TimeSpan.FromMilliseconds(20));
+        var fixture = new Fixture(
+            evidence: MultiRelationshipEvidence(30),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+            {
+                MaxConcurrentAnswerStages = 2
+            },
+            contextCompiler: compiler,
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            Request(),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var plan = Assert.IsType<ApprovedContextPlan>(compiler.LastResult?.ApprovedPlan);
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(plan.Stages.Count, gateway.StageCallCount);
+        Assert.Equal(2, gateway.MaximumActiveCalls);
+        Assert.Equal(
+            plan.Stages.SelectMany(stage => stage.Package.Claims.Select(claim => claim.ClaimId)),
+            result.Impacts.Select(impact => impact.ClaimId));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_CancellationStillCancelsAllActiveStageCalls()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var compiler = new TrackingContextCompiler(new ContextBudget(800));
+        var gateway = new CancellationTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: MultiRelationshipEvidence(30),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+            {
+                MaxConcurrentAnswerStages = 2
+            },
+            contextCompiler: compiler,
+            modelGateway: gateway);
+
+        var answerTask = fixture.Service.AnswerAsync(
+            Request(),
+            Authorization(),
+            RequestContext(),
+            cancellation.Token);
+        await gateway.WaitForTwoCallsAsync();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => answerTask);
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Equal(2, gateway.CancelledCallCount);
     }
 
     [Fact]
@@ -499,7 +626,7 @@ public sealed class ImpactAnswerServiceTests
                 };
             })
             .ToArray();
-        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+        var factResult = new FactEvidenceRetrievalResult(
             "investigation-1",
             1,
             "source-v1",
@@ -507,7 +634,8 @@ public sealed class ImpactAnswerServiceTests
             "decision-1",
             "request-1",
             "trace-1",
-            facts));
+            facts);
+        var factRetriever = new FakeFactEvidenceRetriever(result: factResult);
         var applicationRetriever = new FakeApplicationContextRetriever(result: new ApplicationContextRetrievalResult(
             "investigation-1",
             1,
@@ -540,6 +668,9 @@ public sealed class ImpactAnswerServiceTests
         var input = Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler).LastInput;
         var compilerResult = Assert.IsType<ContextCompilationResult>(
             Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler).LastResult);
+        Assert.Equal(
+            Assert.IsType<QuestionWorkloadPlan>(fixture.SourceEvidenceRetriever.LastQuery?.QuestionWorkloadPlan),
+            input?.WorkloadPlan);
         Assert.Equal(
             facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal),
             input?.FactEvidence?.Facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal));
@@ -651,6 +782,449 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(factQuery.OntologyVersion, applicationQuery.OntologyVersion);
         Assert.Same(authorization, applicationQuery.Authorization);
         Assert.Same(requestContext, applicationQuery.RequestContext);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_UsesFactOnlyRetrievalForAResolvedExactFieldQuestion()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var fact = StageFact(
+            "sap-material-type",
+            "SAP",
+            "sap.material.material-type",
+            "\"ROH\"",
+            EngineeringFactValueType.Text,
+            observedAt);
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact])
+        {
+            AuthoritativeEntityIds = [fact.SourceEntityId]
+        };
+        var factRetriever = new FakeFactEvidenceRetriever(result: factResult);
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: factRetriever);
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            "What is the material type?",
+            "conversation-1");
+
+        var result = await fixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(0, fixture.EvidenceSource.CallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Null(factRetriever.LastQuery?.SourceVersion);
+        Assert.Null(factRetriever.LastQuery?.OntologyVersion);
+        Assert.Contains(
+            compiler.LastInput?.FactEvidence?.Facts ?? [],
+            retrievedFact => retrievedFact.FactId == fact.FactId);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadensToGraphAndSourceWhenExactFactRetrievalIsEmpty()
+    {
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever());
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the material type?",
+                "conversation-1"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(1, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_UsesSourcePassageWithoutGraphOrUnrequestedEvidenceWhenPassageExists()
+    {
+        var trace = new RecordingExecutionTrace();
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            modelContent: """{"schemaVersion":"answer-v2","summary":"The source describes dimensional requirements.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(
+                [SourcePassage("SYNTH-PASSAGE-NARROW", "The source describes dimensional requirements.")]),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What does the source evidence say about dimensional requirements?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(0, fixture.EvidenceSource.CallCount);
+        Assert.Equal(1, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Empty(Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler)
+            .LastInput!.Evidence.SourceVersion);
+        Assert.Empty(Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler)
+            .LastInput!.Evidence.OntologyVersion);
+        Assert.Contains(
+            trace.Events,
+            item => item.Event == "retrieval.not-run" &&
+                item.Stage == "plm-retrieval" &&
+                item.Diagnostics?.GetProperty("reasonCode").GetString() ==
+                    "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT");
+    }
+
+    [Fact]
+    public async Task AnswerAsync_UsesApplicationInventoryWithoutGraphOrUnrequestedEvidenceWhenParticipationExists()
+    {
+        var compiler = new TrackingContextCompiler();
+        var participation = StageParticipation(
+            "Windchill",
+            0,
+            DateTimeOffset.Parse("2026-11-18T10:00:00Z"));
+        var result = new ApplicationContextRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [participation])
+        {
+            AuthoritativeEntityIds = participation.CanonicalEntityIds
+        };
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            modelContent: """{"schemaVersion":"answer-v2","summary":"Windchill participated.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            applicationContextRetriever: new FakeApplicationContextRetriever(result: result));
+
+        var answer = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which applications participated in this investigation?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, answer.Disposition);
+        Assert.True(
+            Assert.IsType<ContextCompilationResult>(compiler.LastResult).NarrowWorkloadSatisfied);
+        Assert.Single(compiler.LastResult!.Package!.ApplicationParticipation);
+        Assert.Equal(0, fixture.EvidenceSource.CallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.ApplicationContextRetriever.CallCount);
+        var query = Assert.IsType<ApplicationContextQuery>(fixture.ApplicationContextRetriever.LastQuery);
+        Assert.Null(query.SourceVersion);
+        Assert.Null(query.OntologyVersion);
+        Assert.Equal("source-v1", compiler.LastInput!.Evidence.SourceVersion);
+        Assert.Equal("ontology-v1", compiler.LastInput.Evidence.OntologyVersion);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadensSourcePassageWorkloadWhenEvidenceIsUnavailable()
+    {
+        var fixture = new Fixture(
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(
+                failure: new SourceEvidenceUnavailableException("synthetic source provider unavailable")));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What does the source evidence say about dimensional requirements?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(1, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadensApplicationInventoryWorkloadWhenEvidenceIsEmpty()
+    {
+        var fixture = new Fixture(
+            applicationContextRetriever: new FakeApplicationContextRetriever());
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which applications participated in this investigation?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(1, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(1, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadensWhenUnboundApplicationContextReturnsNoVersions()
+    {
+        var compiler = new TrackingContextCompiler();
+        var applicationRetriever = new FakeApplicationContextRetriever(
+            result: new ApplicationContextRetrievalResult(
+                "investigation-1",
+                1,
+                "",
+                "",
+                "decision-1",
+                "request-1",
+                "trace-1",
+                [StageParticipation(
+                    "Windchill",
+                    0,
+                    DateTimeOffset.Parse("2026-11-18T10:00:00Z"))]));
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            applicationContextRetriever: applicationRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which applications participated in this investigation?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Null(compiler.LastInput?.ApplicationContext);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadensMixedNarrowWorkloadWhenRequestedEvidenceIsIncomplete()
+    {
+        var sourceRetriever = new FakeSourceEvidenceRetriever(
+            [SourcePassage("SYNTH-PASSAGE-MIXED", "Dimensional requirements are listed.")]);
+        var applicationRetriever = new FakeApplicationContextRetriever();
+        var fixture = new Fixture(
+            sourceEvidenceRetriever: sourceRetriever,
+            applicationContextRetriever: applicationRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which applications participated and what does the source evidence say about dimensional requirements?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(1, sourceRetriever.CallCount);
+        Assert.Equal(1, applicationRetriever.CallCount);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BindsMixedNarrowApplicationRetrievalToFirstNarrowVersions()
+    {
+        var fact = StageFact(
+            "windchill-weight-narrow",
+            "Windchill",
+            "windchill.part.weight",
+            "2.5",
+            EngineeringFactValueType.Quantity,
+            DateTimeOffset.Parse("2026-11-18T10:00:00Z"));
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "narrow-source-v1",
+            "narrow-ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact])
+        {
+            AuthoritativeEntityIds = [fact.SourceEntityId]
+        };
+        var factRetriever = new FakeFactEvidenceRetriever(result: factResult);
+        var applicationRetriever = new FakeApplicationContextRetriever();
+        var fixture = new Fixture(
+            factEvidenceRetriever: factRetriever,
+            applicationContextRetriever: applicationRetriever,
+            scopePlanTransform: plan => plan with
+            {
+                ApplicationContextPlan = new ApplicationContextPlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill"],
+                    "test-mixed-narrow-workload"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [
+                        QuestionWorkloadCategory.ExactStructuredFact,
+                        QuestionWorkloadCategory.ApplicationInventory
+                    ],
+                    ["windchill.part.weight"],
+                    ["windchill"],
+                    [],
+                    [],
+                    false)
+            });
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the weight in Windchill?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Null(factRetriever.LastQuery?.SourceVersion);
+        Assert.Null(factRetriever.LastQuery?.OntologyVersion);
+        Assert.Equal(1, applicationRetriever.CallCount);
+        Assert.Equal("narrow-source-v1", applicationRetriever.LastQuery?.SourceVersion);
+        Assert.Equal("narrow-ontology-v1", applicationRetriever.LastQuery?.OntologyVersion);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_RetrievesVersionedNarrowEvidenceBeforeSourcePassages()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var workload = new QuestionWorkloadPlan(
+            [
+                QuestionWorkloadCategory.SourcePassage,
+                QuestionWorkloadCategory.ExactStructuredFact,
+                QuestionWorkloadCategory.ApplicationInventory
+            ],
+            ["windchill.part.weight"],
+            ["windchill"],
+            ["dimensional requirements"],
+            [],
+            false);
+        const string question =
+            "What is the weight, which applications participated, and what source evidence describes dimensional requirements?";
+        var fact = StageFact(
+            "windchill-weight-narrow",
+            "Windchill",
+            "windchill.part.weight",
+            "2.5",
+            EngineeringFactValueType.Quantity,
+            observedAt);
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "narrow-source-v1",
+            "narrow-ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact])
+        {
+            AuthoritativeEntityIds = [fact.SourceEntityId]
+        };
+        var factRetriever = new FakeFactEvidenceRetriever(result: factResult);
+        var participation = StageParticipation("Windchill", 0, observedAt);
+        var applicationRetriever = new FakeApplicationContextRetriever(
+            result: new ApplicationContextRetrievalResult(
+                "investigation-1",
+                1,
+                "narrow-source-v1",
+                "narrow-ontology-v1",
+                "decision-1",
+                "request-1",
+                "trace-1",
+                [participation])
+            {
+                AuthoritativeEntityIds = participation.CanonicalEntityIds
+            });
+        var sourceRetriever = new FakeSourceEvidenceRetriever(
+            [SourcePassage("SYNTH-PASSAGE-MIXED-VERSIONS", "Dimensional requirements are listed.")]);
+        var trace = new RecordingExecutionTrace();
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            sourceEvidenceRetriever: sourceRetriever,
+            factEvidenceRetriever: factRetriever,
+            applicationContextRetriever: applicationRetriever,
+            executionTrace: trace,
+            scopePlanTransform: plan => plan with
+            {
+                SourceEvidencePlan = new SourceEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill"],
+                    [],
+                    "test-mixed-narrow-workload")
+                {
+                    OriginalQuestion = question,
+                    QuestionWorkloadPlan = workload
+                },
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill"],
+                    ["windchill.part.weight"],
+                    [],
+                    "test-mixed-narrow-workload"),
+                ApplicationContextPlan = new ApplicationContextPlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill"],
+                    "test-mixed-narrow-workload"),
+                WorkloadPlan = workload
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(
+            compiler.Results.FirstOrDefault()?.NarrowWorkloadSatisfied,
+            $"narrow readiness was false; calls={compiler.CallCount}, " +
+            $"package facts={compiler.Results.FirstOrDefault()?.Package?.EngineeringFacts.Count}, " +
+            $"applications={compiler.Results.FirstOrDefault()?.Package?.ApplicationParticipation.Count}, " +
+            $"passages={compiler.Results.FirstOrDefault()?.Package?.SourceEvidencePassages.Count}, " +
+            $"omissions={string.Join(" | ", compiler.Results.FirstOrDefault()?.Package?.Omissions.Select(omission => omission.Reason) ?? [])}");
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(1, sourceRetriever.CallCount);
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Null(factRetriever.LastQuery?.SourceVersion);
+        Assert.Null(factRetriever.LastQuery?.OntologyVersion);
+        Assert.Equal(1, applicationRetriever.CallCount);
+        Assert.Equal("narrow-source-v1", applicationRetriever.LastQuery?.SourceVersion);
+        Assert.Equal("narrow-ontology-v1", applicationRetriever.LastQuery?.OntologyVersion);
+        Assert.Equal("narrow-source-v1", compiler.LastInput?.Evidence.SourceVersion);
+        var retrievalStages = trace.Events
+            .Where(item => item.Event == "retrieval.started")
+            .Select(item => item.Stage)
+            .ToArray();
+        Assert.True(Array.IndexOf(retrievalStages, "fact-retrieval") <
+            Array.IndexOf(retrievalStages, "application-digest-retrieval"));
+        Assert.True(Array.IndexOf(retrievalStages, "application-digest-retrieval") <
+            Array.IndexOf(retrievalStages, "source-evidence-retrieval"));
     }
 
     [Fact]
@@ -826,7 +1400,7 @@ public sealed class ImpactAnswerServiceTests
             CancellationToken.None);
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        Assert.Equal(1, compiler.CallCount);
+        Assert.Equal(retrievalKind == "fact" ? 2 : 1, compiler.CallCount);
         Assert.Equal(1, fixture.Gateway.CallCount);
         var prompt = string.Join(
             Environment.NewLine,
@@ -1841,12 +2415,14 @@ public sealed class ImpactAnswerServiceTests
             Func<ModelRequest, string>? modelContentFactory = null,
             Func<int, Exception?>? modelFailureFactory = null,
             RecordingExecutionTrace? executionTrace = null,
+            IModelGateway? modelGateway = null,
             IConversationTurnInterpreter? conversationTurnInterpreter = null,
+            Func<ScopePlanningResult, ScopePlanningResult>? scopePlanTransform = null,
             Exception? evidenceFailure = null,
             Exception? requestBriefFailure = null)
         {
             Resolver = new StubEntityResolver(resolution);
-            ScopePlanner = new TrackingScopePlanner();
+            ScopePlanner = new TrackingScopePlanner(scopePlanTransform);
             EvidenceSource = new StubEvidenceSource(evidence ?? Evidence(), evidenceFailure);
             SourceEvidenceRetriever = sourceEvidenceRetriever ?? new FakeSourceEvidenceRetriever();
             FactEvidenceRetriever = factEvidenceRetriever ?? new FakeFactEvidenceRetriever();
@@ -1871,7 +2447,7 @@ public sealed class ImpactAnswerServiceTests
                 ContextCompiler,
                 promptCatalog ?? new SourceControlledPromptCatalog(),
                 promptAssembler ?? new PromptAssembler(),
-                Gateway,
+                modelGateway ?? Gateway,
                 new AnswerCandidateParser(),
                 modelConfiguration ?? new ModelConfiguration(
                     "model-1", "test", "test-model", "test-deployment", 256, 8192),
@@ -2026,6 +2602,7 @@ public sealed class ImpactAnswerServiceTests
             _budget = budget;
 
         public int CallCount { get; private set; }
+        public List<ContextCompilationResult> Results { get; } = [];
         public ContextCompilationInput? LastInput { get; private set; }
         public ContextCompilationResult? LastResult { get; private set; }
 
@@ -2034,6 +2611,7 @@ public sealed class ImpactAnswerServiceTests
             CallCount++;
             LastInput = input;
             LastResult = _inner.Compile(_budget is null ? input : input with { Budget = _budget });
+            Results.Add(LastResult);
             return LastResult;
         }
     }
@@ -2086,7 +2664,8 @@ public sealed class ImpactAnswerServiceTests
             };
     }
 
-    private sealed class TrackingScopePlanner : IScopePlanner
+    private sealed class TrackingScopePlanner(
+        Func<ScopePlanningResult, ScopePlanningResult>? transform = null) : IScopePlanner
     {
         private readonly ScopePlanner _inner = new();
 
@@ -2111,7 +2690,8 @@ public sealed class ImpactAnswerServiceTests
             RuntimeRequestContext requestContext)
         {
             CallCount++;
-            return _inner.Plan(interpretation, subject, authorization, requestContext);
+            var result = _inner.Plan(interpretation, subject, authorization, requestContext);
+            return transform?.Invoke(result) ?? result;
         }
     }
 
@@ -2586,6 +3166,90 @@ public sealed class ImpactAnswerServiceTests
                 10,
                 10,
                 TimeSpan.FromMilliseconds(1)));
+        }
+    }
+
+    private sealed class ConcurrentTrackingModelGateway(TimeSpan delay) : IModelGateway
+    {
+        private int _activeCallCount;
+        private int _maximumActiveCalls;
+        private int _stageCallCount;
+
+        public int StageCallCount => Volatile.Read(ref _stageCallCount);
+        public int MaximumActiveCalls => Volatile.Read(ref _maximumActiveCalls);
+
+        public async Task<ModelResponse> GenerateAsync(
+            ModelRequest request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _stageCallCount);
+            var activeCalls = Interlocked.Increment(ref _activeCallCount);
+            UpdateMaximumActiveCalls(activeCalls);
+            try
+            {
+                await Task.Delay(delay, cancellationToken);
+                return new ModelResponse(
+                    request.RequestContext,
+                    CreateStageAnswer(request),
+                    "test",
+                    "test-model",
+                    null,
+                    10,
+                    10,
+                    delay);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeCallCount);
+            }
+        }
+
+        private void UpdateMaximumActiveCalls(int activeCalls)
+        {
+            while (true)
+            {
+                var previousMaximum = Volatile.Read(ref _maximumActiveCalls);
+                if (activeCalls <= previousMaximum ||
+                    Interlocked.CompareExchange(ref _maximumActiveCalls, activeCalls, previousMaximum) == previousMaximum)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    private sealed class CancellationTrackingModelGateway : IModelGateway
+    {
+        private readonly TaskCompletionSource _twoCallsStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _callCount;
+        private int _cancelledCallCount;
+
+        public int CallCount => Volatile.Read(ref _callCount);
+        public int CancelledCallCount => Volatile.Read(ref _cancelledCallCount);
+
+        public Task WaitForTwoCallsAsync() => _twoCallsStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public async Task<ModelResponse> GenerateAsync(
+            ModelRequest request,
+            CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _callCount) == 2)
+            {
+                _twoCallsStarted.TrySetResult();
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref _cancelledCallCount);
+                throw;
+            }
+
+            throw new InvalidOperationException("The cancellation test gateway must not return a response.");
         }
     }
 }

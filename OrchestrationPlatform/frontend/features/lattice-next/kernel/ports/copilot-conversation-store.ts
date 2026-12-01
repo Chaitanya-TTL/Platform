@@ -47,6 +47,7 @@ export interface CopilotConversationStore {
   loadThread(investigationId: InvestigationId, threadId: string): Promise<CopilotConversationThread | undefined>;
   createThread(investigationId: InvestigationId, threadId: string, title: string, occurredAt?: string): Promise<CopilotConversationThread>;
   appendUserMessage(investigationId: InvestigationId, threadId: string, expectedThreadRevision: number, message: string, snapshotRevision: number, occurredAt?: string, idempotencyKey?: string): Promise<CopilotConversationThread>;
+  discardPendingUserMessage(investigationId: InvestigationId, threadId: string, idempotencyKey: string, occurredAt?: string): Promise<CopilotConversationThread | undefined>;
   appendTurn(
     investigationId: InvestigationId,
     threadId: string,

@@ -11,6 +11,8 @@ public sealed record ModelConfiguration(
     int MaxInputTokens)
 {
     public string? TokenizerModelName { get; init; }
+    public int MaxConcurrentAnswerStages { get; init; } = 2;
+    public bool EnableRequestBrief { get; init; } = true;
 }
 
 public sealed record ModelMessage(string Role, string Content);
@@ -25,6 +27,7 @@ public sealed record ModelRequest(
     string OutputSchemaVersion)
 {
     public int EstimatedInputTokens { get; init; }
+    public PromptSizeBreakdown? PromptSizeBreakdown { get; init; }
 }
 
 public sealed record ModelResponse(

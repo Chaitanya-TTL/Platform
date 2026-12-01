@@ -211,6 +211,34 @@ describe("file copilot conversation store", () => {
     expect(completed.messages).toHaveLength(2);
   });
 
+  it("discards only the matching pending user message", async () => {
+    const store = new FileCopilotConversationStore(await temporaryRoot());
+    await store.createThread(firstInvestigation, "thread-cancel", "Cancel safely");
+    const staged = await store.appendUserMessage(
+      firstInvestigation,
+      "thread-cancel",
+      0,
+      "Cancelled question",
+      4,
+      undefined,
+      "cancelled-turn",
+    );
+
+    await expect(store.discardPendingUserMessage(
+      firstInvestigation,
+      "thread-cancel",
+      "another-turn",
+    )).resolves.toEqual(staged);
+    await expect(store.discardPendingUserMessage(
+      firstInvestigation,
+      "thread-cancel",
+      "cancelled-turn",
+    )).resolves.toMatchObject({
+      threadRevision: 2,
+      messages: [],
+    });
+  });
+
   it("preserves long user messages and complete conversation history", async () => {
     const store = new FileCopilotConversationStore(await temporaryRoot());
     await store.createThread(firstInvestigation, "thread-a", "Long question");

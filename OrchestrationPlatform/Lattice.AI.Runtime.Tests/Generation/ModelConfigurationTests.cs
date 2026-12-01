@@ -23,7 +23,9 @@ public sealed class ModelConfigurationTests
             {
                 ["AiRuntime:DeploymentName"] = "test-deployment",
                 ["AiRuntime:MaxOutputTokens"] = "1536",
-                ["AiRuntime:MaxInputTokens"] = "12288"
+                ["AiRuntime:MaxInputTokens"] = "12288",
+                ["AiRuntime:MaxConcurrentAnswerStages"] = "3",
+                ["AiRuntime:EnableRequestBrief"] = "false"
             })
             .Build();
         var services = new ServiceCollection();
@@ -39,6 +41,8 @@ public sealed class ModelConfigurationTests
 
         Assert.Equal(1536, modelConfiguration.MaxOutputTokens);
         Assert.Equal(12288, modelConfiguration.MaxInputTokens);
+        Assert.Equal(3, modelConfiguration.MaxConcurrentAnswerStages);
+        Assert.False(modelConfiguration.EnableRequestBrief);
         Assert.Equal("gpt-4o", modelConfiguration.TokenizerModelName);
         Assert.IsType<PlmBrainSourceEvidenceRetriever>(
             provider.GetRequiredService<ISourceEvidenceRetriever>());
@@ -66,7 +70,25 @@ public sealed class ModelConfigurationTests
         Assert.Equal("https://runtime.example.test", options.Endpoint);
         Assert.Equal("existing-deployment", options.DeploymentName);
         Assert.Equal("existing-deployment", modelConfiguration.DeploymentName);
+        Assert.Equal(2, modelConfiguration.MaxConcurrentAnswerStages);
+        Assert.True(modelConfiguration.EnableRequestBrief);
         Assert.Equal("gpt-4o", modelConfiguration.TokenizerModelName);
+    }
+
+    [Fact]
+    public void AiRuntimeOptions_RequiresPositiveAnswerStageConcurrency()
+    {
+        var options = new AiRuntimeOptions
+        {
+            Endpoint = "https://runtime.example.test",
+            DeploymentName = "test-deployment",
+            MaxInputTokens = 4096,
+            MaxConcurrentAnswerStages = 0
+        };
+
+        var exception = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("MaxConcurrentAnswerStages", exception.Message, StringComparison.Ordinal);
     }
 
     [Theory]

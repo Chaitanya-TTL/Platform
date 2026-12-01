@@ -84,6 +84,10 @@ vi.mock("../../kernel/server/file-copilot-conversation-store", () => ({
       };
     }
 
+    async discardPendingUserMessage() {
+      return undefined;
+    }
+
     async appendTurn(
       investigationId: InvestigationId,
       threadId: string,

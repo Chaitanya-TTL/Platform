@@ -16,4 +16,10 @@ public sealed record QuestionWorkloadPlan(
     IReadOnlyList<string> SourceApplications,
     IReadOnlyList<string> Concepts,
     IReadOnlyList<string> TemporalFields,
-    bool ExplicitOnePerApplication);
+    bool ExplicitOnePerApplication)
+{
+    public bool IsExactStructuredFactOnly =>
+        Categories.Count == 1 &&
+        Categories[0] == QuestionWorkloadCategory.ExactStructuredFact &&
+        FieldIds.Any(fieldId => !string.IsNullOrWhiteSpace(fieldId));
+}

@@ -30,16 +30,18 @@ function isApplicationContextPlan(value: unknown): value is ApplicationContextPl
     typeof plan.reasonCode === "string";
 }
 
-function isBoundApplicationContextRequest(value: unknown): value is {
+function isApplicationContextRequest(value: unknown): value is {
   plan: ApplicationContextPlanV1;
-  sourceVersion: string;
-  ontologyVersion: string;
+  sourceVersion?: string | null;
+  ontologyVersion?: string | null;
 } {
   if (!value || typeof value !== "object") return false;
   const body = value as Record<string, unknown>;
-  return isApplicationContextPlan(body.plan) &&
-    typeof body.sourceVersion === "string" &&
+  const isUnbound = body.sourceVersion == null && body.ontologyVersion == null;
+  const isBound = typeof body.sourceVersion === "string" &&
     typeof body.ontologyVersion === "string";
+  return isApplicationContextPlan(body.plan) &&
+    (isUnbound || isBound);
 }
 
 export async function POST(request: Request, context: Context) {
@@ -52,14 +54,18 @@ export async function POST(request: Request, context: Context) {
       { configuration: loadImpactEvidenceAuthorizationConfiguration() },
     );
     const body: unknown = await request.json();
-    if (!isBoundApplicationContextRequest(body)) {
-      return NextResponse.json({ message: "A bound application-context query is required." }, { status: 400 });
+    if (!isApplicationContextRequest(body)) {
+      return NextResponse.json({ message: "A valid application-context query is required." }, { status: 400 });
     }
 
+    const binding = typeof body.sourceVersion === "string" &&
+        typeof body.ontologyVersion === "string"
+      ? { sourceVersion: body.sourceVersion, ontologyVersion: body.ontologyVersion }
+      : undefined;
     return NextResponse.json(await service.retrieveApplicationContext(
       investigationId,
       body.plan,
-      { sourceVersion: body.sourceVersion, ontologyVersion: body.ontologyVersion },
+      binding,
       authorization,
     ));
   } catch (error) {

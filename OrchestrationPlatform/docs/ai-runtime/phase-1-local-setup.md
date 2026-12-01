@@ -61,6 +61,8 @@ The model endpoint and deployment use the same environment-variable names as the
 | `AiRuntime__TimeoutSeconds` | Request timeout; default `45`, valid range `1`–`120`. |
 | `AiRuntime__MaxOutputTokens` | Maximum output tokens; default `1024`, valid range `1`–`8192`. |
 | `AiRuntime__MaxInputTokens` | Optional in Development; defaults to `128000` for the configured GPT-4o-mini deployment and is used to split the complete approved evidence set into model-sized stages. An explicit value is respected. Production requires a deployment-specific allowance. |
+| `AiRuntime__MaxConcurrentAnswerStages` | Maximum answer stages executed concurrently; defaults to `2`, must be at least `1`. Set to `1`, `2`, or `4` for matched concurrency comparisons. |
+| `AiRuntime__EnableRequestBrief` | Enables the optional request-brief model call for requests with conversation history; defaults to `true`. Set to `false` for an ablation; the original question, selected history, and answer-generation path remain enabled. |
 
 In Development, the .NET API loads only `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` from `frontend/.env`. Values already supplied to the API process take precedence, and no setting values are logged. The file is not loaded outside Development. From the `OrchestrationPlatform` directory, start the API:
 
@@ -123,6 +125,8 @@ Authorization tests use a test-only fake signer; they do not generate an ephemer
 ## Copilot engineering-impact routing
 
 In `Development`, the runtime endpoint defaults to `http://localhost:5212`, the PLM Brain base address defaults to `http://localhost:3000`, and the frontend Copilot server-side flag `LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED` defaults to enabled. An explicit `true` or `false` overrides that default. The API creates a synthetic local identity for requests without a caller credential; it also accepts the local development token `lattice-local-development`. Protected local PLM routes use that token as both the workload identity and decision ticket. This is a synthetic development identity, not the signed-in developer's identity, and it is not enabled outside `Development`.
+
+When validating the local frontend's fact-evidence route with the frontend running on `http://localhost:3001`, set `AiRuntime__PlmBrain__BaseAddress=http://localhost:3001` in the API process environment before starting the API. The default `http://localhost:3000` remains appropriate when a separate local PLM Brain is running there.
 
 This bridge exists only to validate the local Question → Runtime → ContextCompiler → stages → model path. It grants the two runtime operations to local development requests without investigation ownership or per-user authorization. Do not use it with production or client data, expose the local API to a network, or enable this mode outside a local development environment. Production retains JWT bearer authentication, the unavailable authorization-provider default, and signed PLM decision tickets.
 

@@ -27,8 +27,8 @@ public sealed record ApplicationContextQuery(
     string InvestigationId,
     ResolvedEntity? Subject,
     ApplicationContextPlan Plan,
-    string SourceVersion,
-    string OntologyVersion,
+    string? SourceVersion,
+    string? OntologyVersion,
     AuthorizationContext Authorization,
     RuntimeRequestContext RequestContext);
 

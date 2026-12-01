@@ -313,6 +313,46 @@ public sealed class ScopePlannerTests
     }
 
     [Fact]
+    public void Plan_CarriesSourcePassageWorkloadAlongsideExistingBroadFallbackEvidence()
+    {
+        const string question = "What does the source evidence say about dimensional requirements?";
+        var interpretation = new QuestionInterpreter().Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.Contains(QuestionWorkloadCategory.SourcePassage, result.WorkloadPlan?.Categories ?? []);
+        Assert.True(result.FactEvidencePlan?.Requested);
+        Assert.True(result.SourceEvidencePlan?.Requested);
+        Assert.True(result.ApplicationContextPlan?.Requested);
+    }
+
+    [Fact]
+    public void Plan_CarriesApplicationInventoryWorkloadAlongsideExistingBroadFallbackEvidence()
+    {
+        const string question = "Which applications participated in this investigation?";
+        var interpretation = new QuestionInterpreter().Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.Contains(QuestionWorkloadCategory.ApplicationInventory, result.WorkloadPlan?.Categories ?? []);
+        Assert.True(result.FactEvidencePlan?.Requested);
+        Assert.True(result.SourceEvidencePlan?.Requested);
+        Assert.True(result.ApplicationContextPlan?.Requested);
+    }
+
+    [Fact]
     public void Plan_DoesNotRequestFactsWithoutAResolvedFieldNeed()
     {
         var result = new ScopePlanner().Plan(
@@ -343,6 +383,56 @@ public sealed class ScopePlannerTests
         Assert.Equal(ScopePlanningDisposition.Ready, result.Disposition);
         Assert.Equal(["sap.stock.unrestricted"], result.FactEvidencePlan?.FieldIds);
         Assert.Equal(["sap"], result.FactEvidencePlan?.SourceApplications);
+    }
+
+    [Fact]
+    public void Plan_UsesFactOnlyRetrievalForAResolvedExactSapField()
+    {
+        var interpretation = new QuestionInterpreter().Interpret(
+            new ImpactAnswerRequest("investigation-1", "What is the material type?"),
+            RequestContext());
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.True(result.WorkloadPlan?.IsExactStructuredFactOnly);
+        Assert.Equal(["sap.material.material-type"], result.FactEvidencePlan?.FieldIds);
+        Assert.Null(result.SourceEvidencePlan);
+        Assert.Null(result.ApplicationContextPlan);
+    }
+
+    [Fact]
+    public void Plan_BroadensExactFactWorkloadWhenNoFieldIdResolved()
+    {
+        var interpretation = new QuestionInterpretation(
+            ImpactQuestionType.InvestigationQuestion,
+            "What is the status?",
+            null,
+            null,
+            null,
+            [])
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                [],
+                ["sap"],
+                [],
+                [],
+                false)
+        };
+
+        var result = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            Authorization(),
+            RequestContext());
+
+        Assert.False(result.WorkloadPlan?.IsExactStructuredFactOnly);
+        Assert.True(result.SourceEvidencePlan?.Requested);
+        Assert.True(result.ApplicationContextPlan?.Requested);
     }
 
     [Fact]

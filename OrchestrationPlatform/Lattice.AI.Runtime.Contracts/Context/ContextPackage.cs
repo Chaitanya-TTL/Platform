@@ -54,6 +54,7 @@ public sealed record ContextCompilationResult(
     IReadOnlyList<string> Diagnostics)
 {
     public ApprovedContextPlan? ApprovedPlan { get; init; }
+    public bool NarrowWorkloadSatisfied { get; init; }
     public IReadOnlyList<ContextCandidateDecision> CandidateDecisions { get; init; } =
         Array.Empty<ContextCandidateDecision>();
 }

@@ -143,6 +143,8 @@ public sealed class ScopePlanner : IScopePlanner
         var broadImpactWithExactFact =
             workloadCategories.Contains(QuestionWorkloadCategory.SubjectImpact) &&
             workloadCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact);
+        var exactFactOnly = workload?.IsExactStructuredFactOnly == true &&
+            workload.FieldIds.Any(fieldId => FieldRegistry.FindById(fieldId).Count == 1);
         return CreateReadyPlan(
             subject,
             subject is null ? InvestigationDiagnostics : ReadyDiagnostics,
@@ -161,6 +163,7 @@ public sealed class ScopePlanner : IScopePlanner
                 workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
                 workloadCategories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation) ||
                 broadImpactWithExactFact,
+            requestSourceEvidence: !exactFactOnly,
             originalQuestion: interpretation.OriginalQuestion,
             workloadPlan: workload,
             requestedFactSourceApplications: broadImpactWithExactFact
@@ -177,6 +180,7 @@ public sealed class ScopePlanner : IScopePlanner
         IReadOnlyList<string>? requestedFactFieldIds = null,
         bool requestApplicationContext = false,
         bool requestFactEvidence = false,
+        bool requestSourceEvidence = true,
         string? originalQuestion = null,
         QuestionWorkloadPlan? workloadPlan = null,
         IReadOnlyList<string>? requestedFactSourceApplications = null)
@@ -204,7 +208,7 @@ public sealed class ScopePlanner : IScopePlanner
         var linkedEntityIds = subject is null
             ? Array.Empty<string>()
             : new[] { subject.CanonicalId };
-        var sourceEvidencePlan = subject is null && !requestFactEvidence
+        var sourceEvidencePlan = !requestSourceEvidence || subject is null && !requestFactEvidence
             ? null
             : new SourceEvidencePlan(
                 true,
@@ -250,13 +254,16 @@ public sealed class ScopePlanner : IScopePlanner
             diagnostics,
             sourceEvidencePlan,
             factEvidencePlan,
-            requestApplicationContext || subject is null
+            requestApplicationContext || subject is null && requestSourceEvidence
                 ? applicationContextPlan ?? new ApplicationContextPlan(
-                    true,
-                    Array.AsReadOnly(linkedEntityIds),
-                    Array.AsReadOnly(sourceApplications),
-                    "investigation-wide-application-coverage")
-                : applicationContextPlan);
+                true,
+                Array.AsReadOnly(linkedEntityIds),
+                Array.AsReadOnly(sourceApplications),
+                "investigation-wide-application-coverage")
+                : applicationContextPlan)
+        {
+            WorkloadPlan = workloadPlan
+        };
     }
 
     private static string[] FieldIdsSourceApplications(IReadOnlyList<string>? fieldIds)

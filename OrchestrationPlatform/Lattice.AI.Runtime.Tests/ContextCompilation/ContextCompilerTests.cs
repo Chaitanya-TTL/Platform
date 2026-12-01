@@ -42,6 +42,7 @@ public sealed class ContextCompilerTests
         Assert.Empty(package.Omissions);
         Assert.Empty(plan.OversizedCandidateIds);
         Assert.True(plan.Stages.Count > 1);
+        Assert.False(result.NarrowWorkloadSatisfied);
         Assert.Equal(
             package.Claims.Select(claim => $"claim:{claim.ClaimId}").Order(StringComparer.Ordinal),
             plan.Stages.SelectMany(stage => stage.CandidateIds).Order(StringComparer.Ordinal));
@@ -57,6 +58,326 @@ public sealed class ContextCompilerTests
                 Assert.All(claim.EvidenceIds, evidenceId =>
                     Assert.Contains(stage.Package.Sources, source => source.EvidenceId == evidenceId)));
         });
+    }
+
+    [Fact]
+    public void Compile_UsesRequestedFactInsteadOfInvestigationWideClaimsWhenFactIsAvailable()
+    {
+        var relationships = Enumerable.Range(1, 30)
+            .Select(index => new RelationshipEvidence(
+                $"relationship-{index}",
+                "part-1",
+                $"part-{index + 1}",
+                "depends-on",
+                $"PLM Brain relationship explanation {index}.",
+                [$"evidence-{index}"]))
+            .ToArray();
+        var evidence = Evidence() with
+        {
+            Relationships = relationships,
+            Paths = [],
+            Chains = [],
+            Sources = Enumerable.Range(1, 30)
+                .Select(index => Source($"evidence-{index}"))
+                .ToArray()
+        };
+        var input = Input(
+            evidence,
+            new ContextBudget(800, "gpt-4o"),
+            factEvidence: FactEvidence([
+                Fact() with
+                {
+                    FieldId = "windchill.part.weight",
+                    SourceFieldName = "Weight"
+                }
+            ])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["windchill.part.weight"],
+                ["Windchill"],
+                [],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+        var plan = Assert.IsType<ApprovedContextPlan>(result.ApprovedPlan);
+
+        Assert.Equal(CompilationDisposition.Ready, result.Disposition);
+        Assert.Empty(package.Claims);
+        Assert.Single(package.EngineeringFacts);
+        Assert.Single(plan.Stages);
+        Assert.True(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_FallsBackWhenNarrowFactsDoNotMatchRequestedField()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([
+                Fact() with { FieldId = "windchill.part.mass" }
+            ])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["windchill.part.weight"],
+                ["Windchill"],
+                [],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Contains(package.EngineeringFacts, fact => fact.FieldId == "windchill.part.mass");
+    }
+
+    [Fact]
+    public void Compile_ExplicitOnePerApplicationRequiresFactCoverageForEveryRequestedApplication()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([Fact()])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["windchill.part.weight", "sap.stock.unrestricted"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                true)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Single(package.EngineeringFacts);
+    }
+
+    [Fact]
+    public void Compile_ExplicitOnePerApplicationRequiresEachRequestedCategoryForEveryApplication()
+    {
+        var sapParticipation = Participation() with
+        {
+            CandidateId = "participation-sap",
+            SourceApplication = "SAP",
+            Provenance = Participation().Provenance with
+            {
+                Provider = "sap-synthetic",
+                Source = "SAP",
+                NativeId = "MAT-1",
+                ArtifactReference = "MAT-1"
+            }
+        };
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([Fact(), SapStockFact("sap-stock")]),
+            applicationContext: ApplicationContext([Participation()])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [
+                    QuestionWorkloadCategory.ExactStructuredFact,
+                    QuestionWorkloadCategory.ApplicationInventory
+                ],
+                ["windchill.part.weight", "sap.stock.unrestricted"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                true)
+        };
+        var incompleteInput = input with
+        {
+            ApplicationContext = ApplicationContext([Participation()])
+        };
+
+        var incompleteResult = new ContextCompiler().Compile(incompleteInput);
+        var incompletePackage = Assert.IsType<ContextPackage>(incompleteResult.Package);
+
+        Assert.False(incompleteResult.NarrowWorkloadSatisfied);
+        Assert.Contains(incompletePackage.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Single(incompletePackage.ApplicationParticipation);
+
+        var completeInput = input with
+        {
+            ApplicationContext = ApplicationContext([Participation(), sapParticipation])
+        };
+        var completeResult = new ContextCompiler().Compile(completeInput);
+        var completePackage = Assert.IsType<ContextPackage>(completeResult.Package);
+
+        Assert.True(completeResult.NarrowWorkloadSatisfied);
+        Assert.Equal(2, completePackage.ApplicationParticipation.Count);
+    }
+
+    [Fact]
+    public void Compile_RetainsInvestigationWideClaimsWhenRequestedFactIsUnavailable()
+    {
+        var input = Input(Evidence()) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["windchill.part.weight"],
+                ["Windchill"],
+                [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+    }
+
+    [Fact]
+    public void Compile_BroadensExactFactWorkloadWhenNoFieldWasResolved()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([Fact()])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                [],
+                ["Windchill"],
+                [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Single(package.EngineeringFacts);
+    }
+
+    [Fact]
+    public void Compile_UsesRequestedPassagesInsteadOfFactsAndGraphWhenPassagesAreAvailable()
+    {
+        var input = Input(
+            Evidence(),
+            sourceEvidence: SourceEvidence([Passage()]),
+            factEvidence: FactEvidence([Fact()]),
+            applicationContext: ApplicationContext([Participation()])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.SourcePassage],
+                [],
+                ["Windchill"],
+                ["dimensional requirements"],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Empty(package.Claims);
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Empty(package.ApplicationParticipation);
+        Assert.Single(package.SourceEvidencePassages);
+        Assert.True(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_UsesApplicationParticipationInsteadOfFactsAndGraphWhenAvailable()
+    {
+        var input = Input(
+            Evidence(),
+            sourceEvidence: SourceEvidence([Passage()]),
+            factEvidence: FactEvidence([Fact()]),
+            applicationContext: ApplicationContext([Participation()])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ApplicationInventory],
+                [],
+                [],
+                [],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Empty(package.Claims);
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Empty(package.SourceEvidencePassages);
+        Assert.Single(package.ApplicationParticipation);
+        Assert.True(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_MixedNarrowWorkloadMissingCategoryRetainsFullCompilationFallback()
+    {
+        var input = Input(
+            Evidence(),
+            sourceEvidence: SourceEvidence([Passage()]),
+            applicationContext: ApplicationContext([])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [
+                    QuestionWorkloadCategory.SourcePassage,
+                    QuestionWorkloadCategory.ApplicationInventory
+                ],
+                [],
+                ["Windchill"],
+                ["dimensional requirements"],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Equal(CompilationDisposition.Ready, result.Disposition);
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Single(package.SourceEvidencePassages);
+        Assert.Empty(package.ApplicationParticipation);
+    }
+
+    [Theory]
+    [InlineData(QuestionWorkloadCategory.SourcePassage)]
+    [InlineData(QuestionWorkloadCategory.ApplicationInventory)]
+    public void Compile_BroadensWhenRequestedPassageOrParticipationIsUnavailable(
+        QuestionWorkloadCategory category)
+    {
+        var sourceEvidence = category == QuestionWorkloadCategory.SourcePassage
+            ? SourceEvidence([])
+            : SourceEvidence([Passage()]);
+        var applicationContext = category == QuestionWorkloadCategory.ApplicationInventory
+            ? ApplicationContext([])
+            : ApplicationContext([Participation()]);
+        var input = Input(
+            Evidence(),
+            sourceEvidence: sourceEvidence,
+            factEvidence: FactEvidence([Fact()]),
+            applicationContext: applicationContext) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [category],
+                [],
+                ["Windchill"],
+                category == QuestionWorkloadCategory.SourcePassage
+                    ? ["dimensional requirements"]
+                    : [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Contains(package.Claims, claim => claim.ClaimId == "relationship:relationship-1");
+        Assert.Single(package.EngineeringFacts);
+        Assert.Equal(category == QuestionWorkloadCategory.SourcePassage, package.SourceEvidencePassages.Count == 0);
+        Assert.Equal(category == QuestionWorkloadCategory.ApplicationInventory, package.ApplicationParticipation.Count == 0);
     }
 
     [Fact]
@@ -366,7 +687,7 @@ public sealed class ContextCompilerTests
             [],
             true);
 
-        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(Input(
+        var result = new ContextCompiler().Compile(Input(
             Evidence(),
             factEvidence: FactEvidence([Fact(), secondFact]),
             applicationContext: ApplicationContext([
@@ -375,10 +696,12 @@ public sealed class ContextCompilerTests
             ])) with
         {
             WorkloadPlan = workload
-        }).Package);
+        });
+        var package = Assert.IsType<ContextPackage>(result.Package);
 
         Assert.Single(package.EngineeringFacts);
         Assert.Single(package.ApplicationParticipation);
+        Assert.True(result.NarrowWorkloadSatisfied);
         Assert.Contains(package.Omissions, omission =>
             omission.ClaimId == "fact-2" &&
             omission.Reason.Contains("per-application fact set", StringComparison.Ordinal));
@@ -462,8 +785,6 @@ public sealed class ContextCompilerTests
     }
 
     [Theory]
-    [InlineData(QuestionWorkloadCategory.ApplicationInventory)]
-    [InlineData(QuestionWorkloadCategory.SourcePassage)]
     [InlineData(QuestionWorkloadCategory.SubjectImpact)]
     [InlineData(QuestionWorkloadCategory.ExhaustiveInvestigation)]
     [InlineData(QuestionWorkloadCategory.FollowUpOrClarification)]

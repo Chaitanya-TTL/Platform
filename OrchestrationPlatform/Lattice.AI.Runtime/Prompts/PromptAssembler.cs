@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -260,6 +261,15 @@ public sealed class PromptAssembler : IPromptAssembler
             }
         }
 
+        var estimatedInputTokens = ModelInputTokenBudget.EstimateInputTokens(
+            readonlyMessages,
+            configuration.TokenizerModelName);
+        var promptSizeBreakdown = MeasurePromptSize(
+            readonlyMessages,
+            exampleMessage,
+            historyMessages,
+            configuration.TokenizerModelName);
+
         return new ModelRequest(
             context.RequestContext,
             prompt.Id,
@@ -269,9 +279,8 @@ public sealed class PromptAssembler : IPromptAssembler
             readonlyMessages,
             prompt.OutputSchemaVersion)
         {
-            EstimatedInputTokens = ModelInputTokenBudget.EstimateInputTokens(
-                readonlyMessages,
-                configuration.TokenizerModelName)
+            EstimatedInputTokens = estimatedInputTokens,
+            PromptSizeBreakdown = promptSizeBreakdown
         };
     }
 
@@ -305,6 +314,145 @@ public sealed class PromptAssembler : IPromptAssembler
 
         fixedMessages.Add(new ModelMessage("user", fixedUserEnvelope));
         return ModelInputTokenBudget.EstimateInputTokens(fixedMessages, tokenizerModelName);
+    }
+
+    private static PromptSizeBreakdown MeasurePromptSize(
+        IReadOnlyList<ModelMessage> messages,
+        ModelMessage? exampleMessage,
+        IReadOnlyList<ModelMessage> historyMessages,
+        string? tokenizerModelName)
+    {
+        using var userMessage = JsonDocument.Parse(messages[^1].Content);
+        var root = userMessage.RootElement;
+        var contextPackage = root.GetProperty("contextPackage");
+        var contextArrays = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "claims",
+            "sources",
+            "engineeringFacts",
+            "applicationParticipation",
+            "sourceEvidencePassages"
+        };
+        var evidenceJson = SerializeObjectProperties(
+            contextPackage,
+            propertyName => propertyName is "sources" or "sourceEvidencePassages");
+        var requestEnvelopeJson = SerializeObjectProperties(
+            root,
+            propertyName => !string.Equals(propertyName, "contextPackage", StringComparison.Ordinal));
+        var contextMetadataJson = SerializeObjectProperties(
+            contextPackage,
+            propertyName => !contextArrays.Contains(propertyName));
+        var citationJson = SerializeNamedProperties(contextPackage, "citationId", "citationIds");
+        var provenanceJson = SerializeNamedProperties(contextPackage, "provenance", "provenanceId");
+        var totalBytes = messages.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Content));
+
+        return new PromptSizeBreakdown(
+            MeasureText(messages[0].Content, tokenizerModelName),
+            exampleMessage is null
+                ? MeasureText(string.Empty, tokenizerModelName)
+                : MeasureText(exampleMessage.Content, tokenizerModelName),
+            MeasureMessages(historyMessages, tokenizerModelName),
+            MeasureText(requestEnvelopeJson, tokenizerModelName),
+            MeasureText(contextMetadataJson, tokenizerModelName),
+            MeasureJsonProperty(contextPackage, "claims", tokenizerModelName),
+            MeasureJsonProperty(contextPackage, "engineeringFacts", tokenizerModelName),
+            MeasureText(evidenceJson, tokenizerModelName),
+            MeasureText(citationJson, tokenizerModelName),
+            MeasureText(provenanceJson, tokenizerModelName),
+            MeasureJsonProperty(contextPackage, "applicationParticipation", tokenizerModelName),
+            new PromptSectionSize(
+                totalBytes,
+                ModelInputTokenBudget.EstimateInputTokens(messages, tokenizerModelName)));
+    }
+
+    private static PromptSectionSize MeasureJsonProperty(
+        JsonElement element,
+        string propertyName,
+        string? tokenizerModelName) =>
+        element.TryGetProperty(propertyName, out var property)
+            ? MeasureText(property.GetRawText(), tokenizerModelName)
+            : MeasureText(string.Empty, tokenizerModelName);
+
+    private static PromptSectionSize MeasureMessages(
+        IReadOnlyList<ModelMessage> messages,
+        string? tokenizerModelName) =>
+        new(
+            messages.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Content)),
+            messages.Sum(message =>
+                ModelInputTokenBudget.EstimateTextTokens(message.Content, tokenizerModelName)));
+
+    private static PromptSectionSize MeasureText(string value, string? tokenizerModelName) =>
+        new(
+            Encoding.UTF8.GetByteCount(value),
+            ModelInputTokenBudget.EstimateTextTokens(value, tokenizerModelName));
+
+    private static string SerializeObjectProperties(
+        JsonElement element,
+        Func<string, bool> includeProperty)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!includeProperty(property.Name))
+                {
+                    continue;
+                }
+
+                writer.WritePropertyName(property.Name);
+                property.Value.WriteTo(writer);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static string SerializeNamedProperties(JsonElement element, params string[] propertyNames)
+    {
+        var names = new HashSet<string>(propertyNames, StringComparer.Ordinal);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            WriteMatches(element, writer, names);
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static void WriteMatches(
+        JsonElement element,
+        Utf8JsonWriter writer,
+        IReadOnlySet<string> propertyNames)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (propertyNames.Contains(property.Name))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("name", property.Name);
+                    writer.WritePropertyName("value");
+                    property.Value.WriteTo(writer);
+                    writer.WriteEndObject();
+                }
+
+                WriteMatches(property.Value, writer, propertyNames);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var child in element.EnumerateArray())
+            {
+                WriteMatches(child, writer, propertyNames);
+            }
+        }
     }
 
     private static string BuildInstructions(PromptBundle prompt)

@@ -28,6 +28,14 @@
                       LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v3.domain-guidance.md" />
     <EmbeddedResource Include="Prompts\engineering-impact\v3\impact-task.md"
                       LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v3.impact-task.md" />
+    <EmbeddedResource Include="Prompts\engineering-impact\v4\manifest.json"
+                      LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v4.manifest.json" />
+    <EmbeddedResource Include="Prompts\engineering-impact\v4\system-policy.md"
+                      LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v4.system-policy.md" />
+    <EmbeddedResource Include="Prompts\engineering-impact\v4\domain-guidance.md"
+                      LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v4.domain-guidance.md" />
+    <EmbeddedResource Include="Prompts\engineering-impact\v4\impact-task.md"
+                      LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.v4.impact-task.md" />
     <EmbeddedResource Include="Prompts\engineering-impact\few-shot\v1\manifest.json"
                       LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v1.manifest.json" />
     <EmbeddedResource Include="Prompts\engineering-impact\few-shot\v1\examples.json"

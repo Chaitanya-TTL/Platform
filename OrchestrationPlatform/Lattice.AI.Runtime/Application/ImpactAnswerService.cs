@@ -139,7 +139,8 @@ public sealed class ImpactAnswerService(
                     "The answer model input budget is not configured.")]);
         }
 
-        var hasConversationHistory = request.ConversationHistory is { Count: > 0 };
+        var hasConversationHistory = modelConfiguration.EnableRequestBrief &&
+            request.ConversationHistory is { Count: > 0 };
         var requestBrief = hasConversationHistory
             ? await GenerateRequestBriefAsync(
                 request,
@@ -559,113 +560,602 @@ public sealed class ImpactAnswerService(
                 issues: ToIssues("scope-planning-failed", plannedScope.Diagnostics));
         }
 
-        EvidenceRetrievalResult evidence;
-        var plmRetrievalSucceeded = true;
+        var exactFactOnly = plannedScope.WorkloadPlan?.IsExactStructuredFactOnly == true &&
+            plannedScope.FactEvidencePlan is { Requested: true, FieldIds.Count: > 0 };
+        var workload = plannedScope.WorkloadPlan;
+        var narrowFirst = workload is { Categories.Count: > 0 } &&
+            workload.Categories.All(category => category is
+                QuestionWorkloadCategory.ExactStructuredFact or
+                QuestionWorkloadCategory.SourcePassage or
+                QuestionWorkloadCategory.ApplicationInventory);
+        var narrowCategories = workload?.Categories.ToHashSet() ?? [];
+        EvidenceRetrievalResult evidence = EmptyEvidenceAfterRetrievalFailure(
+            request.InvestigationId,
+            authorization,
+            requestContext);
+        SourceEvidenceRetrievalResult? sourceEvidence = null;
+        FactEvidenceRetrievalResult? factEvidence = null;
+        ApplicationContextRetrievalResult? applicationContext = null;
+        var narrowSourceAttempted = false;
+        var narrowFactAttempted = false;
+        var narrowApplicationContextAttempted = false;
+        ContextCompilationResult? narrowCompilation = null;
+        var narrowWorkloadSatisfied = false;
+
+        ContextCompilationInput CreateCompilationInput(EvidenceRetrievalResult graphEvidence) =>
+            new(
+                requestContext,
+                request.InvestigationId,
+                subject,
+                plannedScope.Scope,
+                authorization.Scope,
+                graphEvidence,
+                new ContextBudget(contextTokenAllowance, modelConfiguration.TokenizerModelName),
+                sourceEvidence,
+                factEvidence,
+                applicationContext)
+            {
+                WorkloadPlan = workload
+            };
+
+        void RecordNarrowVersionChanges()
+        {
+            if (priorConversationState is null ||
+                string.IsNullOrWhiteSpace(evidence.SourceVersion) ||
+                string.IsNullOrWhiteSpace(evidence.OntologyVersion))
+            {
+                return;
+            }
+
+            if (!string.Equals(
+                    priorConversationState.SourceVersion,
+                    evidence.SourceVersion,
+                    StringComparison.Ordinal))
+            {
+                Telemetry.RecordConversationStateInvalidation(
+                    ConversationStateInvalidationReason.SourceVersionChanged);
+            }
+            if (!string.Equals(
+                    priorConversationState.OntologyVersion,
+                    evidence.OntologyVersion,
+                    StringComparison.Ordinal))
+            {
+                Telemetry.RecordConversationStateInvalidation(
+                    ConversationStateInvalidationReason.OntologyVersionChanged);
+            }
+        }
+
+        async Task RetrieveNarrowSourceEvidenceAsync(SourceEvidencePlan plan)
+        {
+            var started = Stopwatch.GetTimestamp();
+            WriteTrace(
+                requestContext,
+                "retrieval.started",
+                "source-evidence-retrieval",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    linkedEntityCount = plan.LinkedEntityIds.Count,
+                    plan.SourceApplications,
+                    exactIdentifierCount = plan.ExactIdentifiers.Count,
+                    plan.ReasonCode
+                });
+            using var stage = Telemetry.StartStage("source-evidence-retrieval", requestContext, request.InvestigationId);
+            try
+            {
+                var relevantEntityIds = plan.LinkedEntityIds
+                    .Where(entityId => !string.IsNullOrWhiteSpace(entityId))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (subject is not null &&
+                    !relevantEntityIds.Contains(subject.CanonicalId, StringComparer.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        "The source-evidence plan is not linked to the resolved subject.");
+                }
+
+                var query = new SourceEvidenceQuery(
+                    request.InvestigationId,
+                    subject,
+                    Array.AsReadOnly(relevantEntityIds),
+                    plan.SourceApplications,
+                    plan.ExactIdentifiers,
+                    authorization,
+                    requestContext)
+                {
+                    OriginalQuestion = plan.OriginalQuestion,
+                    QuestionWorkloadPlan = plan.QuestionWorkloadPlan
+                };
+                var retrieved = await sourceEvidenceRetriever.RetrieveAsync(
+                    query,
+                    cancellationToken).ConfigureAwait(false);
+                if (retrieved is null ||
+                    !string.Equals(retrieved.InvestigationId, query.InvestigationId, StringComparison.Ordinal) ||
+                    !string.Equals(
+                        retrieved.AuthorizationDecisionId,
+                        query.Authorization.Scope.DecisionId,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(retrieved.RequestId, query.RequestContext.RequestId, StringComparison.Ordinal) ||
+                    !string.Equals(retrieved.TraceId, query.RequestContext.TraceId, StringComparison.Ordinal) ||
+                    retrieved.Passages is null)
+                {
+                    throw new InvalidOperationException(
+                        "The source-evidence result is not bound to the current authorized request.");
+                }
+
+                sourceEvidence = retrieved;
+                stage.SetDisposition(retrieved.Passages.Count == 0 ? "empty" : "completed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.completed",
+                    "source-evidence-retrieval",
+                    request.InvestigationId,
+                    outcome: retrieved.Passages.Count == 0 ? "empty" : "completed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    output: new
+                    {
+                        retrieved.SnapshotRevision,
+                        retrieved.SourceVersion,
+                        passageCount = retrieved.Passages.Count
+                    },
+                    snapshotRevision: retrieved.SnapshotRevision);
+            }
+            catch (SourceEvidenceUnavailableException exception)
+            {
+                stage.SetFailure("source-evidence-unavailable");
+                stage.SetDisposition("unavailable");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.unavailable",
+                    "source-evidence-retrieval",
+                    request.InvestigationId,
+                    outcome: "unavailable",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "SOURCE_EVIDENCE_PROVIDER_UNAVAILABLE", errorType = exception.GetType().Name });
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stage.SetFailure("other");
+                stage.SetDisposition("cancelled");
+                WriteTrace(requestContext, "retrieval.cancelled", "source-evidence-retrieval", request.InvestigationId, outcome: "cancelled");
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                stage.SetFailure("source-evidence-retrieval-timeout");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "source-evidence-retrieval",
+                    request.InvestigationId,
+                    outcome: "timeout",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "SOURCE_EVIDENCE_RETRIEVAL_TIMEOUT" });
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
+            {
+                stage.SetFailure("source-evidence-retrieval-failed");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "source-evidence-retrieval",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new
+                    {
+                        reasonCode = exception is InvalidOperationException
+                            ? "SOURCE_EVIDENCE_RESULT_INVALID_OR_UNBOUND"
+                            : "SOURCE_EVIDENCE_RETRIEVAL_FAILED",
+                        errorType = exception.GetType().Name
+                    });
+            }
+        }
+
+        async Task RetrieveNarrowFactEvidenceAsync(FactEvidencePlan plan)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var hasVersionBinding = !string.IsNullOrWhiteSpace(evidence.SourceVersion) &&
+                !string.IsNullOrWhiteSpace(evidence.OntologyVersion);
+            var query = new FactEvidenceQuery(
+                request.InvestigationId,
+                subject,
+                plan,
+                hasVersionBinding ? evidence.SourceVersion : null,
+                hasVersionBinding ? evidence.OntologyVersion : null,
+                authorization,
+                requestContext);
+            WriteTrace(
+                requestContext,
+                "retrieval.started",
+                "fact-retrieval",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    fieldCount = plan.FieldIds.Count,
+                    sourceApplicationCount = plan.SourceApplications.Count,
+                    query.SourceVersion,
+                    query.OntologyVersion
+                });
+            using var stage = Telemetry.StartStage("fact-evidence-retrieval", requestContext, request.InvestigationId);
+            try
+            {
+                var retrieved = await factEvidenceRetriever.RetrieveAsync(query, cancellationToken).ConfigureAwait(false);
+                if (!IsBoundToRequest(retrieved, query))
+                {
+                    throw new InvalidOperationException(
+                        "The fact-evidence result is not bound to the current authorized request.");
+                }
+
+                factEvidence = retrieved;
+                if (string.IsNullOrWhiteSpace(evidence.SourceVersion) ||
+                    string.IsNullOrWhiteSpace(evidence.OntologyVersion))
+                {
+                    evidence = evidence with
+                    {
+                        SourceVersion = retrieved.SourceVersion,
+                        OntologyVersion = retrieved.OntologyVersion
+                    };
+                }
+
+                stage.SetDisposition(retrieved.Facts.Count == 0 ? "empty" : "completed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.completed",
+                    "fact-retrieval",
+                    request.InvestigationId,
+                    outcome: retrieved.Facts.Count == 0 ? "empty" : "completed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    output: new
+                    {
+                        retrieved.SnapshotRevision,
+                        retrieved.SourceVersion,
+                        retrieved.OntologyVersion,
+                        factCount = retrieved.Facts.Count
+                    },
+                    snapshotRevision: retrieved.SnapshotRevision);
+            }
+            catch (FactEvidenceUnavailableException exception)
+            {
+                stage.SetFailure("fact-evidence-unavailable");
+                stage.SetDisposition("unavailable");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.unavailable",
+                    "fact-retrieval",
+                    request.InvestigationId,
+                    outcome: "unavailable",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "FACT_PROVIDER_UNAVAILABLE", errorType = exception.GetType().Name });
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stage.SetFailure("other");
+                stage.SetDisposition("cancelled");
+                WriteTrace(requestContext, "retrieval.cancelled", "fact-retrieval", request.InvestigationId, outcome: "cancelled");
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                stage.SetFailure("fact-evidence-retrieval-timeout");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "fact-retrieval",
+                    request.InvestigationId,
+                    outcome: "timeout",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "FACT_RETRIEVAL_TIMEOUT" });
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
+            {
+                stage.SetFailure("fact-evidence-retrieval-failed");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "fact-retrieval",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new
+                    {
+                        reasonCode = exception is InvalidOperationException
+                            ? "FACT_RESULT_INVALID_OR_UNBOUND"
+                            : "FACT_RETRIEVAL_FAILED",
+                        errorType = exception.GetType().Name
+                    });
+            }
+        }
+
+        async Task RetrieveNarrowApplicationContextAsync(ApplicationContextPlan plan)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var hasVersionBinding = !string.IsNullOrWhiteSpace(evidence.SourceVersion) &&
+                !string.IsNullOrWhiteSpace(evidence.OntologyVersion);
+            var query = new ApplicationContextQuery(
+                request.InvestigationId,
+                subject,
+                plan,
+                hasVersionBinding ? evidence.SourceVersion : null,
+                hasVersionBinding ? evidence.OntologyVersion : null,
+                authorization,
+                requestContext);
+            WriteTrace(
+                requestContext,
+                "retrieval.started",
+                "application-digest-retrieval",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    sourceApplicationCount = plan.SourceApplications.Count,
+                    query.SourceVersion,
+                    query.OntologyVersion
+                });
+            using var stage = Telemetry.StartStage("application-context-retrieval", requestContext, request.InvestigationId);
+            try
+            {
+                var retrieved = await applicationContextRetriever.RetrieveAsync(query, cancellationToken)
+                    .ConfigureAwait(false);
+                if (!IsBoundToRequest(retrieved, query))
+                {
+                    throw new InvalidOperationException(
+                        "The application-context result is not bound to the current authorized request.");
+                }
+
+                applicationContext = retrieved;
+                if (string.IsNullOrWhiteSpace(evidence.SourceVersion) ||
+                    string.IsNullOrWhiteSpace(evidence.OntologyVersion))
+                {
+                    evidence = evidence with
+                    {
+                        SourceVersion = retrieved.SourceVersion,
+                        OntologyVersion = retrieved.OntologyVersion
+                    };
+                }
+
+                stage.SetDisposition(retrieved.Participations.Count == 0 ? "empty" : "completed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.completed",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: retrieved.Participations.Count == 0 ? "empty" : "completed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    output: new
+                    {
+                        retrieved.SnapshotRevision,
+                        retrieved.SourceVersion,
+                        retrieved.OntologyVersion,
+                        participationCount = retrieved.Participations.Count
+                    },
+                    snapshotRevision: retrieved.SnapshotRevision);
+            }
+            catch (ApplicationContextUnavailableException exception)
+            {
+                stage.SetFailure("application-context-unavailable");
+                stage.SetDisposition("unavailable");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.unavailable",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: "unavailable",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "APPLICATION_CONTEXT_PROVIDER_UNAVAILABLE", errorType = exception.GetType().Name });
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stage.SetFailure("other");
+                stage.SetDisposition("cancelled");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.cancelled",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: "cancelled");
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                stage.SetFailure("application-context-retrieval-timeout");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: "timeout",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new { reasonCode = "APPLICATION_CONTEXT_RETRIEVAL_TIMEOUT" });
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
+            {
+                stage.SetFailure("application-context-retrieval-failed");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new
+                    {
+                        reasonCode = exception is InvalidOperationException
+                            ? "APPLICATION_CONTEXT_RESULT_INVALID_OR_UNBOUND"
+                            : "APPLICATION_CONTEXT_RETRIEVAL_FAILED",
+                        errorType = exception.GetType().Name
+                    });
+            }
+        }
+
+        if (narrowFirst)
+        {
+            if (narrowCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact) &&
+                plannedScope.FactEvidencePlan is { Requested: true } narrowFactPlan)
+            {
+                narrowFactAttempted = true;
+                await RetrieveNarrowFactEvidenceAsync(narrowFactPlan).ConfigureAwait(false);
+            }
+            if (narrowCategories.Contains(QuestionWorkloadCategory.ApplicationInventory) &&
+                plannedScope.ApplicationContextPlan is { Requested: true } narrowApplicationPlan)
+            {
+                narrowApplicationContextAttempted = true;
+                await RetrieveNarrowApplicationContextAsync(narrowApplicationPlan).ConfigureAwait(false);
+            }
+            if (narrowCategories.Contains(QuestionWorkloadCategory.SourcePassage) &&
+                plannedScope.SourceEvidencePlan is { Requested: true } narrowSourcePlan)
+            {
+                narrowSourceAttempted = true;
+                await RetrieveNarrowSourceEvidenceAsync(narrowSourcePlan).ConfigureAwait(false);
+            }
+
+            narrowCompilation = contextCompiler.Compile(CreateCompilationInput(evidence));
+            narrowWorkloadSatisfied = narrowCompilation.NarrowWorkloadSatisfied;
+            if (narrowWorkloadSatisfied)
+            {
+                RecordNarrowVersionChanges();
+            }
+        }
+
+        var plmRetrievalSucceeded = false;
         var plmRetrievalStarted = Stopwatch.GetTimestamp();
+        var deferGraphRetrieval = narrowFirst && (narrowWorkloadSatisfied || exactFactOnly);
+        var graphRetrievalReason = !narrowFirst
+            ? "BROAD_WORKLOAD_REQUIRES_GRAPH"
+            : narrowWorkloadSatisfied
+                ? "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT"
+                : exactFactOnly
+                    ? "EXACT_FACT_FALLBACK_PENDING"
+                    : "NARROW_WORKLOAD_EVIDENCE_INCOMPLETE";
         WriteTrace(
             requestContext,
-            "retrieval.started",
+            deferGraphRetrieval ? "retrieval.not-run" : "retrieval.started",
             "plm-retrieval",
             request.InvestigationId,
-            outcome: "started",
+            outcome: deferGraphRetrieval ? "deferred" : narrowFirst ? "fallback" : "started",
             input: new
             {
                 retrievalScope = subject is null ? "investigation" : "impact",
+                fallbackReason = deferGraphRetrieval ? null : graphRetrievalReason,
                 subjectId = subject?.CanonicalId,
                 subjectSystem = subject?.System,
                 subjectType = subject?.EntityType,
+                disposition = deferGraphRetrieval
+                    ? narrowWorkloadSatisfied ? "narrow-workload-satisfied" : "exact-fact-fallback-pending"
+                    : null,
                 plannedScope.Scope.RelationshipTypes,
                 plannedScope.Scope.SourceSystems
-            });
+            },
+            diagnostics: new { reasonCode = graphRetrievalReason });
         using (var retrievalStage = Telemetry.StartStage(
             "plm-retrieval",
             requestContext,
             request.InvestigationId))
         {
-            try
+            if (deferGraphRetrieval)
             {
-                Telemetry.RecordConversationRetrieval(isConversationFollowUp);
-                evidence = subject is null
-                    ? await evidenceSource.RetrieveInvestigationAsync(
-                        new InvestigationEvidenceQuery(
-                            request.InvestigationId,
-                            authorization,
-                            requestContext),
-                        cancellationToken).ConfigureAwait(false)
-                    : await evidenceSource.RetrieveImpactAsync(
-                        new ImpactEvidenceQuery(
-                            request.InvestigationId,
-                            subject,
-                            plannedScope.Scope,
-                            authorization,
-                            requestContext),
-                        cancellationToken).ConfigureAwait(false);
-                plmRetrievalSucceeded = true;
-                retrievalStage.SetDisposition("completed");
-                if (priorConversationState is not null &&
-                    !string.Equals(priorConversationState.SourceVersion, evidence.SourceVersion, StringComparison.Ordinal))
+                retrievalStage.SetDisposition(narrowWorkloadSatisfied ? "deferred" : "fallback-pending");
+            }
+            else
+            {
+                try
                 {
-                    Telemetry.RecordConversationStateInvalidation(ConversationStateInvalidationReason.SourceVersionChanged);
+                    Telemetry.RecordConversationRetrieval(isConversationFollowUp);
+                    evidence = subject is null
+                        ? await evidenceSource.RetrieveInvestigationAsync(
+                            new InvestigationEvidenceQuery(
+                                request.InvestigationId,
+                                authorization,
+                                requestContext),
+                            cancellationToken).ConfigureAwait(false)
+                        : await evidenceSource.RetrieveImpactAsync(
+                            new ImpactEvidenceQuery(
+                                request.InvestigationId,
+                                subject,
+                                plannedScope.Scope,
+                                authorization,
+                                requestContext),
+                            cancellationToken).ConfigureAwait(false);
+                    plmRetrievalSucceeded = true;
+                    retrievalStage.SetDisposition("completed");
+                    if (priorConversationState is not null &&
+                        !string.Equals(priorConversationState.SourceVersion, evidence.SourceVersion, StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(ConversationStateInvalidationReason.SourceVersionChanged);
+                    }
+                    if (priorConversationState is not null &&
+                        !string.Equals(priorConversationState.OntologyVersion, evidence.OntologyVersion, StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(ConversationStateInvalidationReason.OntologyVersionChanged);
+                    }
+                    retrievalStage.SetTag("evidence.relationship_count", evidence.Relationships.Count);
+                    retrievalStage.SetTag("evidence.path_count", evidence.Paths.Count);
+                    retrievalStage.SetTag("evidence.chain_count", evidence.Chains.Count);
+                    retrievalStage.SetTag("evidence.source_count", evidence.Sources.Count);
                 }
-                if (priorConversationState is not null &&
-                    !string.Equals(priorConversationState.OntologyVersion, evidence.OntologyVersion, StringComparison.Ordinal))
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    Telemetry.RecordConversationStateInvalidation(ConversationStateInvalidationReason.OntologyVersionChanged);
+                    WriteTrace(requestContext, "retrieval.cancelled", "plm-retrieval", request.InvestigationId, outcome: "cancelled");
+                    retrievalStage.SetFailure("other");
+                    retrievalStage.SetDisposition("cancelled");
+                    throw;
                 }
-                retrievalStage.SetTag("evidence.relationship_count", evidence.Relationships.Count);
-                retrievalStage.SetTag("evidence.path_count", evidence.Paths.Count);
-                retrievalStage.SetTag("evidence.chain_count", evidence.Chains.Count);
-                retrievalStage.SetTag("evidence.source_count", evidence.Sources.Count);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                WriteTrace(requestContext, "retrieval.cancelled", "plm-retrieval", request.InvestigationId, outcome: "cancelled");
-                retrievalStage.SetFailure("other");
-                retrievalStage.SetDisposition("cancelled");
-                throw;
-            }
-            catch (OperationCanceledException)
-            {
-                WriteTrace(
-                    requestContext,
-                    "retrieval.failed",
-                    "plm-retrieval",
-                    request.InvestigationId,
-                    outcome: "timeout",
-                    durationMs: (long)Stopwatch.GetElapsedTime(plmRetrievalStarted).TotalMilliseconds,
-                    diagnostics: new { reasonCode = "PLM_RETRIEVAL_TIMEOUT" });
-                retrievalStage.SetFailure("plm-retrieval-timeout");
-                evidence = EmptyEvidenceAfterRetrievalFailure(request.InvestigationId, authorization, requestContext);
-            }
-            catch (Exception exception) when (
-                exception is HttpRequestException or TimeoutException or InvalidOperationException)
-            {
-                WriteTrace(
-                    requestContext,
-                    "retrieval.failed",
-                    "plm-retrieval",
-                    request.InvestigationId,
-                    outcome: "failed",
-                    durationMs: (long)Stopwatch.GetElapsedTime(plmRetrievalStarted).TotalMilliseconds,
-                    diagnostics: new { reasonCode = "PLM_RETRIEVAL_FAILED", errorType = exception.GetType().Name });
-                retrievalStage.SetFailure("plm-retrieval-failed");
-                evidence = EmptyEvidenceAfterRetrievalFailure(request.InvestigationId, authorization, requestContext);
+                catch (OperationCanceledException)
+                {
+                    WriteTrace(
+                        requestContext,
+                        "retrieval.failed",
+                        "plm-retrieval",
+                        request.InvestigationId,
+                        outcome: "timeout",
+                        durationMs: (long)Stopwatch.GetElapsedTime(plmRetrievalStarted).TotalMilliseconds,
+                        diagnostics: new { reasonCode = "PLM_RETRIEVAL_TIMEOUT" });
+                    retrievalStage.SetFailure("plm-retrieval-timeout");
+                    evidence = EmptyEvidenceAfterRetrievalFailure(request.InvestigationId, authorization, requestContext);
+                }
+                catch (Exception exception) when (
+                    exception is HttpRequestException or TimeoutException or InvalidOperationException)
+                {
+                    WriteTrace(
+                        requestContext,
+                        "retrieval.failed",
+                        "plm-retrieval",
+                        request.InvestigationId,
+                        outcome: "failed",
+                        durationMs: (long)Stopwatch.GetElapsedTime(plmRetrievalStarted).TotalMilliseconds,
+                        diagnostics: new { reasonCode = "PLM_RETRIEVAL_FAILED", errorType = exception.GetType().Name });
+                    retrievalStage.SetFailure("plm-retrieval-failed");
+                    evidence = EmptyEvidenceAfterRetrievalFailure(request.InvestigationId, authorization, requestContext);
+                }
             }
         }
         WriteTrace(
             requestContext,
-            "retrieval.completed",
+            deferGraphRetrieval ? "retrieval.not-run" : "retrieval.completed",
             "plm-retrieval",
             request.InvestigationId,
-            outcome: plmRetrievalSucceeded ? "completed" : "failed",
+            outcome: deferGraphRetrieval ? "deferred" : plmRetrievalSucceeded ? "completed" : "failed",
             durationMs: (long)Stopwatch.GetElapsedTime(plmRetrievalStarted).TotalMilliseconds,
             input: new
             {
                 retrievalScope = subject is null ? "investigation" : "impact",
                 subjectId = subject?.CanonicalId,
                 relationshipTypeCount = plannedScope.Scope!.RelationshipTypes.Count,
-                sourceSystemCount = plannedScope.Scope.SourceSystems.Count
+                sourceSystemCount = plannedScope.Scope.SourceSystems.Count,
+                fallbackReason = deferGraphRetrieval ? null : graphRetrievalReason
             },
+            diagnostics: new { reasonCode = graphRetrievalReason },
             output: new
             {
                 relationshipCount = evidence.Relationships.Count,
@@ -689,8 +1179,20 @@ public sealed class ImpactAnswerService(
                     .ToArray()
                 : []);
 
-        SourceEvidenceRetrievalResult? sourceEvidence = null;
-        if (plannedScope.SourceEvidencePlan is { Requested: true } sourceEvidencePlan)
+        if (narrowSourceAttempted || narrowWorkloadSatisfied)
+        {
+            if (!narrowSourceAttempted)
+            {
+                WriteTrace(
+                    requestContext,
+                    "retrieval.not-run",
+                    "source-evidence-retrieval",
+                    request.InvestigationId,
+                    outcome: "not-requested",
+                    diagnostics: new { reasonCode = "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT" });
+            }
+        }
+        else if (plannedScope.SourceEvidencePlan is { Requested: true } sourceEvidencePlan)
         {
             var sourceEvidenceStarted = Stopwatch.GetTimestamp();
             WriteTrace(
@@ -874,8 +1376,20 @@ public sealed class ImpactAnswerService(
                 });
         }
 
-        FactEvidenceRetrievalResult? factEvidence = null;
-        if (plannedScope.FactEvidencePlan is { Requested: true } factEvidencePlan)
+        if (narrowFactAttempted || narrowWorkloadSatisfied)
+        {
+            if (!narrowFactAttempted)
+            {
+                WriteTrace(
+                    requestContext,
+                    "retrieval.not-run",
+                    "fact-retrieval",
+                    request.InvestigationId,
+                    outcome: "not-requested",
+                    diagnostics: new { reasonCode = "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT" });
+            }
+        }
+        else if (plannedScope.FactEvidencePlan is { Requested: true } factEvidencePlan)
         {
             var factEvidenceStarted = Stopwatch.GetTimestamp();
             WriteTrace(
@@ -911,8 +1425,8 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     subject,
                     factEvidencePlan,
-                    evidence.SourceVersion,
-                    evidence.OntologyVersion,
+                    exactFactOnly ? null : evidence.SourceVersion,
+                    exactFactOnly ? null : evidence.OntologyVersion,
                     authorization,
                     requestContext);
                 var retrieved = await factEvidenceRetriever.RetrieveAsync(
@@ -925,6 +1439,38 @@ public sealed class ImpactAnswerService(
                 }
 
                 factEvidence = retrieved;
+                if (exactFactOnly)
+                {
+                    evidence = new EvidenceRetrievalResult(
+                        retrieved.InvestigationId,
+                        [],
+                        [],
+                        [],
+                        [],
+                        retrieved.SourceVersion,
+                        retrieved.OntologyVersion,
+                        retrieved.AuthorizationDecisionId,
+                        retrieved.RequestId,
+                        retrieved.TraceId);
+                    if (priorConversationState is not null &&
+                        !string.Equals(
+                            priorConversationState.SourceVersion,
+                            evidence.SourceVersion,
+                            StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(
+                            ConversationStateInvalidationReason.SourceVersionChanged);
+                    }
+                    if (priorConversationState is not null &&
+                        !string.Equals(
+                            priorConversationState.OntologyVersion,
+                            evidence.OntologyVersion,
+                            StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(
+                            ConversationStateInvalidationReason.OntologyVersionChanged);
+                    }
+                }
                 factEvidenceStage.SetDisposition(retrieved.Facts.Count == 0 ? "empty" : "completed");
                 factEvidenceStage.SetTag("fact_evidence.fact_count", retrieved.Facts.Count);
                 WriteTrace(
@@ -1042,8 +1588,20 @@ public sealed class ImpactAnswerService(
                 });
         }
 
-        ApplicationContextRetrievalResult? applicationContext = null;
-        if (plannedScope.ApplicationContextPlan is { Requested: true } applicationContextPlan)
+        if (narrowApplicationContextAttempted || narrowWorkloadSatisfied)
+        {
+            if (!narrowApplicationContextAttempted)
+            {
+                WriteTrace(
+                    requestContext,
+                    "retrieval.not-run",
+                    "application-digest-retrieval",
+                    request.InvestigationId,
+                    outcome: "not-requested",
+                    diagnostics: new { reasonCode = "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT" });
+            }
+        }
+        else if (plannedScope.ApplicationContextPlan is { Requested: true } applicationContextPlan)
         {
             var applicationContextStarted = Stopwatch.GetTimestamp();
             WriteTrace(
@@ -1203,6 +1761,187 @@ public sealed class ImpactAnswerService(
                 });
         }
 
+        if (exactFactOnly && !narrowWorkloadSatisfied)
+        {
+            var fallbackPlan = new SourceEvidencePlan(
+                true,
+                plannedScope.FactEvidencePlan!.LinkedEntityIds,
+                plannedScope.FactEvidencePlan.SourceApplications,
+                plannedScope.FactEvidencePlan.ExactIdentifiers,
+                "exact-fact-fallback")
+            {
+                OriginalQuestion = interpretation.OriginalQuestion,
+                QuestionWorkloadPlan = plannedScope.WorkloadPlan is { } workloadPlan
+                    ? workloadPlan with
+                    {
+                        Categories = workloadPlan.Categories
+                            .Append(QuestionWorkloadCategory.SourcePassage)
+                            .Distinct()
+                            .ToArray()
+                    }
+                    : null
+            };
+            var fallbackStarted = Stopwatch.GetTimestamp();
+            WriteTrace(
+                requestContext,
+                "retrieval.started",
+                "exact-fact-fallback",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    reason = factEvidence is null
+                        ? "fact-retrieval-unavailable"
+                        : factEvidence.Facts.Count == 0
+                            ? "fact-retrieval-empty"
+                            : "narrow-workload-incomplete",
+                    fallbackPlan.SourceApplications
+                },
+                diagnostics: new { reasonCode = "EXACT_FACT_NARROW_EVIDENCE_INCOMPLETE" });
+            using (var fallbackStage = Telemetry.StartStage(
+                "exact-fact-fallback",
+                requestContext,
+                request.InvestigationId))
+            {
+                try
+                {
+                    evidence = subject is null
+                        ? await evidenceSource.RetrieveInvestigationAsync(
+                            new InvestigationEvidenceQuery(
+                                request.InvestigationId,
+                                authorization,
+                                requestContext),
+                            cancellationToken).ConfigureAwait(false)
+                        : await evidenceSource.RetrieveImpactAsync(
+                            new ImpactEvidenceQuery(
+                                request.InvestigationId,
+                                subject,
+                                plannedScope.Scope!,
+                                authorization,
+                                requestContext),
+                            cancellationToken).ConfigureAwait(false);
+                    fallbackStage.SetDisposition("graph-retrieved");
+                    if (priorConversationState is not null &&
+                        !string.Equals(
+                            priorConversationState.SourceVersion,
+                            evidence.SourceVersion,
+                            StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(
+                            ConversationStateInvalidationReason.SourceVersionChanged);
+                    }
+                    if (priorConversationState is not null &&
+                        !string.Equals(
+                            priorConversationState.OntologyVersion,
+                            evidence.OntologyVersion,
+                            StringComparison.Ordinal))
+                    {
+                        Telemetry.RecordConversationStateInvalidation(
+                            ConversationStateInvalidationReason.OntologyVersionChanged);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    fallbackStage.SetFailure("other");
+                    fallbackStage.SetDisposition("cancelled");
+                    throw;
+                }
+                catch (Exception exception) when (
+                    exception is OperationCanceledException or HttpRequestException or TimeoutException or InvalidOperationException)
+                {
+                    fallbackStage.SetFailure("exact-fact-fallback-graph-failed");
+                    evidence = EmptyEvidenceAfterRetrievalFailure(
+                        request.InvestigationId,
+                        authorization,
+                        requestContext);
+                    WriteTrace(
+                        requestContext,
+                        "retrieval.failed",
+                        "exact-fact-fallback-graph",
+                        request.InvestigationId,
+                        outcome: exception is OperationCanceledException ? "timeout" : "failed",
+                        durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
+                        diagnostics: new { errorType = exception.GetType().Name });
+                }
+
+                try
+                {
+                    var sourceQuery = new SourceEvidenceQuery(
+                        request.InvestigationId,
+                        subject,
+                        fallbackPlan.LinkedEntityIds,
+                        fallbackPlan.SourceApplications,
+                        fallbackPlan.ExactIdentifiers,
+                        authorization,
+                        requestContext)
+                    {
+                        OriginalQuestion = fallbackPlan.OriginalQuestion,
+                        QuestionWorkloadPlan = fallbackPlan.QuestionWorkloadPlan
+                    };
+                    var fallbackSourceEvidence = await sourceEvidenceRetriever.RetrieveAsync(
+                        sourceQuery,
+                        cancellationToken).ConfigureAwait(false);
+                    if (fallbackSourceEvidence is not null &&
+                        string.Equals(
+                            fallbackSourceEvidence.InvestigationId,
+                            request.InvestigationId,
+                            StringComparison.Ordinal) &&
+                        string.Equals(
+                            fallbackSourceEvidence.AuthorizationDecisionId,
+                            authorization.Scope.DecisionId,
+                            StringComparison.Ordinal) &&
+                        string.Equals(
+                            fallbackSourceEvidence.RequestId,
+                            requestContext.RequestId,
+                            StringComparison.Ordinal) &&
+                        string.Equals(
+                            fallbackSourceEvidence.TraceId,
+                            requestContext.TraceId,
+                            StringComparison.Ordinal) &&
+                        fallbackSourceEvidence.Passages is not null)
+                    {
+                        sourceEvidence = fallbackSourceEvidence;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    fallbackStage.SetFailure("other");
+                    fallbackStage.SetDisposition("cancelled");
+                    throw;
+                }
+                catch (Exception exception) when (
+                    exception is SourceEvidenceUnavailableException or
+                        OperationCanceledException or
+                        HttpRequestException or
+                        TimeoutException or
+                        InvalidOperationException or
+                        ArgumentException)
+                {
+                    WriteTrace(
+                        requestContext,
+                        "retrieval.failed",
+                        "exact-fact-fallback-source",
+                        request.InvestigationId,
+                        outcome: exception is OperationCanceledException ? "timeout" : "failed",
+                        durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
+                        diagnostics: new { errorType = exception.GetType().Name });
+                }
+            }
+            WriteTrace(
+                requestContext,
+                "retrieval.completed",
+                "exact-fact-fallback",
+                request.InvestigationId,
+                outcome: "completed",
+                durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
+                diagnostics: new { reasonCode = "EXACT_FACT_NARROW_EVIDENCE_INCOMPLETE" },
+                output: new
+                {
+                    relationshipCount = evidence.Relationships.Count,
+                    sourcePassageCount = sourceEvidence?.Passages.Count ?? 0
+                });
+        }
+
         var sourceApplicationsRequested = (plannedScope.SourceEvidencePlan?.SourceApplications ?? Array.Empty<string>())
             .Concat(plannedScope.FactEvidencePlan?.SourceApplications ?? Array.Empty<string>())
             .Concat(plannedScope.ApplicationContextPlan?.SourceApplications ?? Array.Empty<string>())
@@ -1217,21 +1956,9 @@ public sealed class ImpactAnswerService(
             requestContext,
             request.InvestigationId))
         {
-            compilation = contextCompiler.Compile(
-                new ContextCompilationInput(
-                    requestContext,
-                    request.InvestigationId,
-                    subject,
-                    plannedScope.Scope,
-                    authorization.Scope,
-                    evidence,
-                    new ContextBudget(contextTokenAllowance, modelConfiguration.TokenizerModelName),
-                    sourceEvidence,
-                    factEvidence,
-                    applicationContext)
-                {
-                    WorkloadPlan = plannedScope.SourceEvidencePlan?.QuestionWorkloadPlan
-                });
+            compilation = narrowWorkloadSatisfied
+                ? narrowCompilation!
+                : contextCompiler.Compile(CreateCompilationInput(evidence));
             var omissions = compilation.Package?.Omissions ?? Array.Empty<ContextOmission>();
             Telemetry.RecordContextQuality(
                 omissions.Count,
@@ -1755,158 +2482,192 @@ public sealed class ImpactAnswerService(
             });
 
         var stageCandidates = new List<AnswerCandidate>(approvedPlan.Stages.Count);
-        foreach (var stage in approvedPlan.Stages)
+        var promptRepetitionTracker = new PromptStageRepetitionTracker(modelConfiguration.TokenizerModelName);
+        foreach (var stageBatch in approvedPlan.Stages.Chunk(modelConfiguration.MaxConcurrentAnswerStages))
         {
-            ModelRequest modelRequest;
-            var promptAssemblyStarted = Stopwatch.GetTimestamp();
-            IReadOnlyList<CandidateModelDelivery> candidateDelivery = Array.Empty<CandidateModelDelivery>();
-            using (var promptStage = Telemetry.StartStage(
-                "prompt-assembly",
-                requestContext,
-                request.InvestigationId))
+            var preparedStages = new List<PreparedAnswerStage>(stageBatch.Length);
+            foreach (var stage in stageBatch)
             {
-                promptStage.SetTag("context.stage", stage.Sequence);
-                try
+                ModelRequest modelRequest;
+                var promptAssemblyStarted = Stopwatch.GetTimestamp();
+                IReadOnlyList<CandidateModelDelivery> candidateDelivery = Array.Empty<CandidateModelDelivery>();
+                using (var promptStage = Telemetry.StartStage(
+                    "prompt-assembly",
+                    requestContext,
+                    request.InvestigationId))
                 {
-                    modelRequest = promptAssembler.Assemble(
-                        request,
-                        stage.Package,
-                        prompt,
-                        modelConfiguration,
-                        requestBrief);
-                    promptStage.SetDisposition("ready");
-                    promptStage.SetTag("prompt.id", prompt.Id);
-                    promptStage.SetTag("prompt.version", prompt.Version);
-                    promptStage.SetTag("model.configuration_id", modelConfiguration.Id);
-                }
-                catch (Exception exception) when (
-                    exception is KeyNotFoundException or InvalidDataException or ArgumentException or
-                        JsonException or IOException or InvalidOperationException)
-                {
-                    WriteTrace(
-                        requestContext,
-                        "prompt.assembly.failed",
-                        "prompt-assembly",
-                        request.InvestigationId,
-                        outcome: "failed",
-                        durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
-                        input: new { stage.Sequence, stage.CandidateIds },
-                        diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name },
-                        itemsRemoved: stage.CandidateIds);
-                    promptStage.SetFailure("prompt-unavailable");
-                    return CreateResult(
-                        request.InvestigationId,
-                        requestContext,
-                        AnswerDisposition.Failed,
-                        context.PackageId,
-                        [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]);
-                }
+                    promptStage.SetTag("context.stage", stage.Sequence);
+                    try
+                    {
+                        modelRequest = promptAssembler.Assemble(
+                            request,
+                            stage.Package,
+                            prompt,
+                            modelConfiguration,
+                            requestBrief);
+                        promptStage.SetDisposition("ready");
+                        promptStage.SetTag("prompt.id", prompt.Id);
+                        promptStage.SetTag("prompt.version", prompt.Version);
+                        promptStage.SetTag("model.configuration_id", modelConfiguration.Id);
+                    }
+                    catch (Exception exception) when (
+                        exception is KeyNotFoundException or InvalidDataException or ArgumentException or
+                            JsonException or IOException or InvalidOperationException)
+                    {
+                        WriteTrace(
+                            requestContext,
+                            "prompt.assembly.failed",
+                            "prompt-assembly",
+                            request.InvestigationId,
+                            outcome: "failed",
+                            durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
+                            input: new { stage.Sequence, stage.CandidateIds },
+                            diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name },
+                            itemsRemoved: stage.CandidateIds);
+                        promptStage.SetFailure("prompt-unavailable");
+                        return CreateResult(
+                            request.InvestigationId,
+                            requestContext,
+                            AnswerDisposition.Failed,
+                            context.PackageId,
+                            [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]);
+                    }
 
-                candidateDelivery = stage.CandidateIds.Select(candidateId => new CandidateModelDelivery(
-                    candidateId,
-                    stage.Sequence,
-                    modelRequest.Messages.Any(message =>
-                        message.Content.Contains(GetCandidatePayloadId(candidateId), StringComparison.Ordinal)),
-                    null,
-                    null,
-                    null)).ToArray();
-                if (!ModelInputTokenBudget.Fits(
-                        modelRequest.EstimatedInputTokens,
-                        modelConfiguration.MaxInputTokens,
-                        modelConfiguration.MaxOutputTokens))
-                {
+                    candidateDelivery = stage.CandidateIds.Select(candidateId => new CandidateModelDelivery(
+                        candidateId,
+                        stage.Sequence,
+                        modelRequest.Messages.Any(message =>
+                            message.Content.Contains(GetCandidatePayloadId(candidateId), StringComparison.Ordinal)),
+                        null,
+                        null,
+                        null)).ToArray();
+                    var promptRepetitionMetrics = promptRepetitionTracker.Observe(modelRequest);
+                    if (!ModelInputTokenBudget.Fits(
+                            modelRequest.EstimatedInputTokens,
+                            modelConfiguration.MaxInputTokens,
+                            modelConfiguration.MaxOutputTokens))
+                    {
+                        WriteTrace(
+                            requestContext,
+                            "prompt.assembled",
+                            "prompt-assembly",
+                            request.InvestigationId,
+                            outcome: "not-sent",
+                            durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
+                            input: new { stage.Sequence, stage.CandidateIds },
+                            output: new
+                            {
+                                modelRequest.EstimatedInputTokens,
+                                promptSizeBreakdown = modelRequest.PromptSizeBreakdown,
+                                promptRepetitionMetrics,
+                                modelConfiguration.MaxInputTokens,
+                                modelConfiguration.MaxOutputTokens,
+                                promptCharacters = modelRequest.Messages.Sum(message => message.Content.Length),
+                                promptUtf8Bytes = modelRequest.Messages.Sum(message =>
+                                    Encoding.UTF8.GetByteCount(message.Content)),
+                                candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
+                                {
+                                    ReachedModel = false,
+                                    ReasonCode = "MODEL_INPUT_BUDGET_EXCEEDED",
+                                    Reason = "The assembled request exceeded the configured model input window."
+                                }).ToArray()
+                            },
+                            fullPayload: modelRequest,
+                            itemsRemoved: stage.CandidateIds,
+                            rejectionReasons: ["The assembled request exceeded the configured model input window."]);
+                        Telemetry.RecordContextQuality(0, budgetExhausted: true);
+                        promptStage.SetFailure("model-input-budget-exceeded");
+                        promptStage.SetDisposition("failed");
+                        return CreateResult(
+                            request.InvestigationId,
+                            requestContext,
+                            AnswerDisposition.Failed,
+                            context.PackageId,
+                            [new ValidationIssue(
+                                "model-input-budget-exceeded",
+                                $"Approved context stage {stage.Sequence} exceeds the configured model input window.")]);
+                    }
+                    var stagePackage = stage.Package;
+                    var citationIds = stagePackage.Sources
+                        .SelectMany(source => new[] { source.CitationId, source.ProvenanceId, source.RecordId, source.EvidenceId })
+                        .Concat(stagePackage.SourceEvidencePassages.SelectMany(passage => passage.CitationIds))
+                        .Concat(stagePackage.EngineeringFacts.SelectMany(fact => fact.CitationIds))
+                        .Concat(stagePackage.ApplicationParticipation.SelectMany(participation => participation.CitationIds))
+                        .Where(citation => !string.IsNullOrWhiteSpace(citation))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
                     WriteTrace(
                         requestContext,
                         "prompt.assembled",
                         "prompt-assembly",
                         request.InvestigationId,
-                        outcome: "not-sent",
+                        outcome: "ready",
                         durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
-                        input: new { stage.Sequence, stage.CandidateIds },
+                        input: new
+                        {
+                            stage.Sequence,
+                            stage.CandidateIds,
+                            stage.Package.PackageId
+                        },
                         output: new
                         {
-                            modelRequest.EstimatedInputTokens,
-                            modelConfiguration.MaxInputTokens,
-                            modelConfiguration.MaxOutputTokens,
+                            modelRequest.PromptBundleId,
+                            modelRequest.PromptBundleVersion,
+                            modelRequest.ModelConfigurationId,
                             promptCharacters = modelRequest.Messages.Sum(message => message.Content.Length),
                             promptUtf8Bytes = modelRequest.Messages.Sum(message =>
                                 Encoding.UTF8.GetByteCount(message.Content)),
-                            candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                            {
-                                ReachedModel = false,
-                                ReasonCode = "MODEL_INPUT_BUDGET_EXCEEDED",
-                                Reason = "The assembled request exceeded the configured model input window."
-                            }).ToArray()
+                            messageCount = modelRequest.Messages.Count,
+                            modelRequest.EstimatedInputTokens,
+                            promptSizeBreakdown = modelRequest.PromptSizeBreakdown,
+                            promptRepetitionMetrics,
+                            factCount = stagePackage.EngineeringFacts.Count,
+                            relationshipCount = stagePackage.Claims
+                                .SelectMany(claim => claim.RelationshipIds)
+                                .Distinct(StringComparer.Ordinal)
+                                .Count(),
+                            evidenceCount = stagePackage.Sources.Count + stagePackage.SourceEvidencePassages.Count,
+                            applicationDigestCount = stagePackage.ApplicationParticipation.Count,
+                            applicationsRepresented = stagePackage.Sources.Select(source => source.SourceSystem)
+                                .Concat(stagePackage.SourceEvidencePassages.Select(passage => passage.SourceApplication))
+                                .Concat(stagePackage.EngineeringFacts.Select(fact => fact.SourceApplication))
+                                .Concat(stagePackage.ApplicationParticipation.Select(participation => participation.SourceApplication))
+                                .Distinct(StringComparer.OrdinalIgnoreCase)
+                                .Order(StringComparer.OrdinalIgnoreCase)
+                                .ToArray(),
+                            citationCount = citationIds.Length,
+                            citationIds,
+                            candidateModelDelivery = candidateDelivery
                         },
                         fullPayload: modelRequest,
-                        itemsRemoved: stage.CandidateIds,
-                        rejectionReasons: ["The assembled request exceeded the configured model input window."]);
-                    Telemetry.RecordContextQuality(0, budgetExhausted: true);
-                    promptStage.SetFailure("model-input-budget-exceeded");
-                    promptStage.SetDisposition("failed");
-                    return CreateResult(
-                        request.InvestigationId,
-                        requestContext,
-                        AnswerDisposition.Failed,
-                        context.PackageId,
-                        [new ValidationIssue(
-                            "model-input-budget-exceeded",
-                            $"Approved context stage {stage.Sequence} exceeds the configured model input window.")]);
+                        itemsAdded: stage.CandidateIds);
                 }
-                var stagePackage = stage.Package;
-                var citationIds = stagePackage.Sources
-                    .SelectMany(source => new[] { source.CitationId, source.ProvenanceId, source.RecordId, source.EvidenceId })
-                    .Concat(stagePackage.SourceEvidencePassages.SelectMany(passage => passage.CitationIds))
-                    .Concat(stagePackage.EngineeringFacts.SelectMany(fact => fact.CitationIds))
-                    .Concat(stagePackage.ApplicationParticipation.SelectMany(participation => participation.CitationIds))
-                    .Where(citation => !string.IsNullOrWhiteSpace(citation))
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray();
-                WriteTrace(
-                    requestContext,
-                    "prompt.assembled",
-                    "prompt-assembly",
-                    request.InvestigationId,
-                    outcome: "ready",
-                    durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
-                    input: new
-                    {
-                        stage.Sequence,
-                        stage.CandidateIds,
-                        stage.Package.PackageId
-                    },
-                    output: new
-                    {
-                        modelRequest.PromptBundleId,
-                        modelRequest.PromptBundleVersion,
-                        modelRequest.ModelConfigurationId,
-                        promptCharacters = modelRequest.Messages.Sum(message => message.Content.Length),
-                        promptUtf8Bytes = modelRequest.Messages.Sum(message =>
-                            Encoding.UTF8.GetByteCount(message.Content)),
-                        messageCount = modelRequest.Messages.Count,
-                        modelRequest.EstimatedInputTokens,
-                        factCount = stagePackage.EngineeringFacts.Count,
-                        relationshipCount = stagePackage.Claims
-                            .SelectMany(claim => claim.RelationshipIds)
-                            .Distinct(StringComparer.Ordinal)
-                            .Count(),
-                        evidenceCount = stagePackage.Sources.Count + stagePackage.SourceEvidencePassages.Count,
-                        applicationDigestCount = stagePackage.ApplicationParticipation.Count,
-                        applicationsRepresented = stagePackage.Sources.Select(source => source.SourceSystem)
-                            .Concat(stagePackage.SourceEvidencePassages.Select(passage => passage.SourceApplication))
-                            .Concat(stagePackage.EngineeringFacts.Select(fact => fact.SourceApplication))
-                            .Concat(stagePackage.ApplicationParticipation.Select(participation => participation.SourceApplication))
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .Order(StringComparer.OrdinalIgnoreCase)
-                            .ToArray(),
-                        citationCount = citationIds.Length,
-                        citationIds,
-                        candidateModelDelivery = candidateDelivery
-                    },
-                    fullPayload: modelRequest,
-                    itemsAdded: stage.CandidateIds);
+
+                preparedStages.Add(new PreparedAnswerStage(stage, modelRequest, candidateDelivery));
             }
 
+            var batchResults = await Task.WhenAll(preparedStages.Select(ExecuteStageAsync)).ConfigureAwait(false);
+            foreach (var batchResult in batchResults)
+            {
+                if (batchResult.Failure is not null)
+                {
+                    return batchResult.Failure;
+                }
+
+                if (batchResult.Candidate is null)
+                {
+                    throw new InvalidOperationException("An answer stage completed without a candidate or failure.");
+                }
+
+                stageCandidates.Add(batchResult.Candidate);
+            }
+        }
+
+        async Task<AnswerStageExecutionResult> ExecuteStageAsync(PreparedAnswerStage preparedStage)
+        {
+            var stage = preparedStage.Stage;
+            var modelRequest = preparedStage.ModelRequest;
+            var candidateDelivery = preparedStage.CandidateDelivery;
             ModelResponse modelResponse;
             var modelInvocationStarted = Stopwatch.GetTimestamp();
             WriteTrace(
@@ -2033,12 +2794,12 @@ public sealed class ImpactAnswerService(
                         });
                     modelStage.SetFailure("model-provider-timeout");
                     modelStage.SetDisposition("failed");
-                    return CreateResult(
+                    return AnswerStageExecutionResult.Failed(CreateResult(
                         request.InvestigationId,
                         requestContext,
                         AnswerDisposition.Failed,
                         context.PackageId,
-                        [new ValidationIssue("model-provider-timeout", "The answer model request timed out.")]);
+                        [new ValidationIssue("model-provider-timeout", "The answer model request timed out.")]));
                 }
                 catch (Exception exception) when (
                     exception is HttpRequestException or TimeoutException or InvalidOperationException)
@@ -2071,32 +2832,32 @@ public sealed class ImpactAnswerService(
                         });
                     modelStage.SetFailure("model-provider-failed");
                     modelStage.SetDisposition("failed");
-                    return CreateResult(
+                    return AnswerStageExecutionResult.Failed(CreateResult(
                         request.InvestigationId,
                         requestContext,
                         AnswerDisposition.Failed,
                         context.PackageId,
-                        [new ValidationIssue("model-provider-failed", "The answer model could not complete the request.")]);
+                        [new ValidationIssue("model-provider-failed", "The answer model could not complete the request.")]));
                 }
 
                 if (!SameRequestContext(modelResponse.RequestContext, requestContext))
                 {
                     modelStage.SetFailure("correlation-mismatch");
                     modelStage.SetDisposition("failed");
-                    return CreateResult(
+                    return AnswerStageExecutionResult.Failed(CreateResult(
                         request.InvestigationId,
                         requestContext,
                         AnswerDisposition.Failed,
                         context.PackageId,
                         [new ValidationIssue(
                             "model-response-correlation-mismatch",
-                            "The model response belongs to another request.")]);
+                            "The model response belongs to another request.")]));
                 }
             }
 
             try
             {
-                stageCandidates.Add(answerCandidateParser.Parse(modelResponse.Content));
+                return AnswerStageExecutionResult.Succeeded(answerCandidateParser.Parse(modelResponse.Content));
             }
             catch (JsonException)
             {
@@ -2107,14 +2868,14 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     outcome: "failed",
                     diagnostics: new { reasonCode = "MODEL_OUTPUT_SCHEMA_INVALID", stage.Sequence });
-                return CreateResult(
+                return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
                     AnswerDisposition.Failed,
                     context.PackageId,
                     [new ValidationIssue(
                         "invalid-model-output",
-                        $"The model response for context stage {stage.Sequence} did not match the required answer schema.")]);
+                        $"The model response for context stage {stage.Sequence} did not match the required answer schema.")]));
             }
         }
 
@@ -2373,6 +3134,20 @@ public sealed class ImpactAnswerService(
         string? ReasonCode,
         string? Reason);
 
+    private sealed record PreparedAnswerStage(
+        ContextStage Stage,
+        ModelRequest ModelRequest,
+        IReadOnlyList<CandidateModelDelivery> CandidateDelivery);
+
+    private sealed record AnswerStageExecutionResult(
+        AnswerCandidate? Candidate,
+        ImpactAnswerResult? Failure)
+    {
+        public static AnswerStageExecutionResult Succeeded(AnswerCandidate candidate) => new(candidate, null);
+
+        public static AnswerStageExecutionResult Failed(ImpactAnswerResult failure) => new(null, failure);
+    }
+
     private static ValidationIssue CreateFollowUpIssue(ConversationTurnInterpretation interpretation)
     {
         if (interpretation.IsAmbiguous)
@@ -2450,9 +3225,13 @@ public sealed class ImpactAnswerService(
         result is not null &&
         result.SnapshotRevision >= 0 &&
         result.Facts is not null &&
+        !string.IsNullOrWhiteSpace(result.SourceVersion) &&
+        !string.IsNullOrWhiteSpace(result.OntologyVersion) &&
         string.Equals(result.InvestigationId, query.InvestigationId, StringComparison.Ordinal) &&
-        string.Equals(result.SourceVersion, query.SourceVersion, StringComparison.Ordinal) &&
-        string.Equals(result.OntologyVersion, query.OntologyVersion, StringComparison.Ordinal) &&
+        (query.SourceVersion is null ||
+         string.Equals(result.SourceVersion, query.SourceVersion, StringComparison.Ordinal)) &&
+        (query.OntologyVersion is null ||
+         string.Equals(result.OntologyVersion, query.OntologyVersion, StringComparison.Ordinal)) &&
         string.Equals(
             result.AuthorizationDecisionId,
             query.Authorization.Scope.DecisionId,
@@ -2466,9 +3245,13 @@ public sealed class ImpactAnswerService(
         result is not null &&
         result.SnapshotRevision >= 0 &&
         result.Participations is not null &&
+        !string.IsNullOrWhiteSpace(result.SourceVersion) &&
+        !string.IsNullOrWhiteSpace(result.OntologyVersion) &&
         string.Equals(result.InvestigationId, query.InvestigationId, StringComparison.Ordinal) &&
-        string.Equals(result.SourceVersion, query.SourceVersion, StringComparison.Ordinal) &&
-        string.Equals(result.OntologyVersion, query.OntologyVersion, StringComparison.Ordinal) &&
+        (query.SourceVersion is null ||
+         string.Equals(result.SourceVersion, query.SourceVersion, StringComparison.Ordinal)) &&
+        (query.OntologyVersion is null ||
+         string.Equals(result.OntologyVersion, query.OntologyVersion, StringComparison.Ordinal)) &&
         string.Equals(
             result.AuthorizationDecisionId,
             query.Authorization.Scope.DecisionId,

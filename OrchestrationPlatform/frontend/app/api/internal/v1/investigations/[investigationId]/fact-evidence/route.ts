@@ -34,14 +34,16 @@ function isFactEvidencePlan(value: unknown): value is FactEvidencePlanV1 {
 
 function isBoundFactEvidenceRequest(value: unknown): value is {
   plan: FactEvidencePlanV1;
-  sourceVersion: string;
-  ontologyVersion: string;
+  sourceVersion?: string | null;
+  ontologyVersion?: string | null;
 } {
   if (!value || typeof value !== "object") return false;
   const body = value as Record<string, unknown>;
-  return isFactEvidencePlan(body.plan) &&
-    typeof body.sourceVersion === "string" &&
+  const isUnbound = body.sourceVersion == null && body.ontologyVersion == null;
+  const isBound = typeof body.sourceVersion === "string" &&
     typeof body.ontologyVersion === "string";
+  return isFactEvidencePlan(body.plan) &&
+    (isUnbound || isBound);
 }
 
 export async function POST(request: Request, context: Context) {
@@ -58,10 +60,14 @@ export async function POST(request: Request, context: Context) {
       return NextResponse.json({ message: "A bound fact-evidence query is required." }, { status: 400 });
     }
 
+    const binding = typeof body.sourceVersion === "string" &&
+        typeof body.ontologyVersion === "string"
+      ? { sourceVersion: body.sourceVersion, ontologyVersion: body.ontologyVersion }
+      : undefined;
     return NextResponse.json(await service.retrieveFacts(
       investigationId,
       body.plan,
-      { sourceVersion: body.sourceVersion, ontologyVersion: body.ontologyVersion },
+      binding,
       authorization,
     ));
   } catch (error) {

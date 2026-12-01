@@ -1,3 +1,5 @@
+using Lattice.AI.Runtime.Contracts.Requests;
+
 namespace Lattice.AI.Runtime.Contracts.Scope;
 
 public enum ScopePlanningDisposition
@@ -14,4 +16,7 @@ public sealed record ScopePlanningResult(
     IReadOnlyList<string> Diagnostics,
     SourceEvidencePlan? SourceEvidencePlan = null,
     FactEvidencePlan? FactEvidencePlan = null,
-    ApplicationContextPlan? ApplicationContextPlan = null);
+    ApplicationContextPlan? ApplicationContextPlan = null)
+{
+    public QuestionWorkloadPlan? WorkloadPlan { get; init; }
+}

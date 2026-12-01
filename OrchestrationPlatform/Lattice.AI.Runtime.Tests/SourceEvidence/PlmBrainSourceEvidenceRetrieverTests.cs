@@ -307,8 +307,8 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
         public Task<PlmBrainFactEvidenceResponse> RetrieveFactEvidenceAsync(
             string investigationId,
             FactEvidencePlan plan,
-            string sourceVersion,
-            string ontologyVersion,
+            string? sourceVersion,
+            string? ontologyVersion,
             AuthorizationContext authorization,
             RuntimeRequestContext requestContext,
             CancellationToken cancellationToken) =>
@@ -317,8 +317,8 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
         public Task<PlmBrainApplicationContextResponse> RetrieveApplicationContextAsync(
             string investigationId,
             ApplicationContextPlan plan,
-            string sourceVersion,
-            string ontologyVersion,
+            string? sourceVersion,
+            string? ontologyVersion,
             AuthorizationContext authorization,
             RuntimeRequestContext requestContext,
             CancellationToken cancellationToken) =>

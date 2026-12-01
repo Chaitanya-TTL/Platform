@@ -9,7 +9,7 @@ import { FileCopilotConversationStore } from "../../kernel/server/file-copilot-c
 import { asInvestigationId } from "../../kernel/contracts/investigation-identity";
 import { CopilotKitConversationRunner, toCopilotKitThreadId } from "../copilotkit-agent-runner";
 import { EventType, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
-import { LatticeCopilotAgent } from "../copilotkit-agent";
+import { LatticeCopilotAgent, type CopilotKitTurnInput } from "../copilotkit-agent";
 
 const roots: string[] = [];
 async function temporaryRoot(): Promise<string> {
@@ -118,6 +118,7 @@ describe("CopilotKit conversation runner", () => {
       loadThread: vi.fn(),
       createThread: vi.fn(),
       appendUserMessage: vi.fn(),
+      discardPendingUserMessage: vi.fn(),
       appendTurn: vi.fn(),
     };
     const runner = new CopilotKitConversationRunner(store);
@@ -142,6 +143,7 @@ describe("CopilotKit conversation runner", () => {
       loadThread: vi.fn().mockResolvedValue(undefined),
       createThread: vi.fn(),
       appendUserMessage: vi.fn(),
+      discardPendingUserMessage: vi.fn(),
       appendTurn: vi.fn(),
     };
     const runner = new CopilotKitConversationRunner(store);
@@ -154,9 +156,12 @@ describe("CopilotKit conversation runner", () => {
     expect(store.loadThread).toHaveBeenCalledWith("investigation-one", "new-thread-1");
   });
 
-  it("stops the server run when the client disconnects and allows a later turn", async () => {
+  it("aborts an explicitly stopped run and allows an immediate later turn", async () => {
+    const root = await temporaryRoot();
+    const store = new FileCopilotConversationStore(root);
     const investigationId = asInvestigationId("investigation-one");
     const threadId = toCopilotKitThreadId(investigationId, "thread-stop");
+    await store.createThread(investigationId, "thread-stop", "First question");
     const firstInput: RunAgentInput = {
       threadId,
       runId: "run-stop",
@@ -166,24 +171,46 @@ describe("CopilotKit conversation runner", () => {
       forwardedProps: { snapshotRevision: 3 },
     };
     let firstSignal: AbortSignal | undefined;
-    const executeTurn = vi.fn()
-      .mockImplementationOnce((...args: [unknown, AbortSignal]) => new Promise<typeof answer>(() => {
-        firstSignal = args[1];
-      }))
-      .mockResolvedValueOnce(answer);
+    let firstStagedResolve!: () => void;
+    const firstStaged = new Promise<void>((resolve) => {
+      firstStagedResolve = resolve;
+    });
+    const executeTurn = vi.fn(async (input: CopilotKitTurnInput, signal: AbortSignal) => {
+      const thread = await store.loadThread(investigationId, input.threadId);
+      if (!thread) throw new Error("Thread not found.");
+      const staged = await store.appendUserMessage(
+        investigationId,
+        input.threadId,
+        thread.threadRevision,
+        input.message,
+        input.expectedSnapshotRevision,
+        undefined,
+        input.idempotencyKey,
+      );
+      if (input.idempotencyKey === "question-stop") {
+        firstSignal = signal;
+        firstStagedResolve();
+        return new Promise<typeof answer>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+      const completed = await store.appendTurn(investigationId, input.threadId, staged.threadRevision, input.message, {
+        answer,
+        at: new Date().toISOString(),
+        snapshotRevision: input.expectedSnapshotRevision,
+        idempotencyKey: input.idempotencyKey,
+      });
+      const assistant = completed.messages.at(-1);
+      if (!assistant || assistant.role !== "assistant") throw new Error("Assistant turn not persisted.");
+      return assistant.answer;
+    });
     const agent = new LatticeCopilotAgent(executeTurn);
     agent.threadId = threadId;
     agent.setMessages(firstInput.messages);
 
-    const runner = new CopilotKitConversationRunner({
-      listThreads: vi.fn(),
-      loadThread: vi.fn(),
-      createThread: vi.fn(),
-      appendUserMessage: vi.fn(),
-      appendTurn: vi.fn(),
-    });
-    const firstRun = runner.run({ threadId, agent, input: firstInput }).subscribe();
-    await vi.waitFor(() => expect(firstSignal).toBeDefined());
+    const runner = new CopilotKitConversationRunner(store);
+    runner.run({ threadId, agent, input: firstInput }).subscribe();
+    await firstStaged;
 
     const overlappingInput: RunAgentInput = { ...firstInput, runId: "run-overlap" };
     const overlappingAgent = new LatticeCopilotAgent(executeTurn);
@@ -192,7 +219,7 @@ describe("CopilotKit conversation runner", () => {
       .toThrow("Thread already running");
 
     const connectedRun = collect(runner.connect({ threadId }));
-    firstRun.unsubscribe();
+    await runner.stop({ threadId, runId: firstInput.runId });
 
     expect(firstSignal?.aborted).toBe(true);
     expect(await runner.isRunning({ threadId })).toBe(false);
@@ -209,6 +236,13 @@ describe("CopilotKit conversation runner", () => {
     await connectedRun;
 
     expect(nextEvents.map((event) => event.type)).toContain(EventType.RUN_FINISHED);
+    expect(firstSignal?.aborted).toBe(true);
     expect(executeTurn).toHaveBeenCalledTimes(2);
+    await expect(store.loadThread(investigationId, "thread-stop")).resolves.toMatchObject({
+      messages: [
+        { role: "user", content: "Next question", idempotencyKey: "question-next" },
+        { role: "assistant", answer },
+      ],
+    });
   });
 });

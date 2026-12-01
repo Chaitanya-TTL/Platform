@@ -48,8 +48,8 @@ public sealed class PlmBrainFactEvidenceRetriever(IPlmBrainClient client) : IFac
         string responseRequestId,
         string responseTraceId,
         string investigationId,
-        string sourceVersion,
-        string ontologyVersion,
+        string? sourceVersion,
+        string? ontologyVersion,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext)
     {
@@ -58,8 +58,12 @@ public sealed class PlmBrainFactEvidenceRetriever(IPlmBrainClient client) : IFac
             responseInvestigationId,
             investigationId);
 
-        if (!string.Equals(responseSourceVersion, sourceVersion, StringComparison.Ordinal) ||
-            !string.Equals(responseOntologyVersion, ontologyVersion, StringComparison.Ordinal) ||
+        if (string.IsNullOrWhiteSpace(responseSourceVersion) ||
+            string.IsNullOrWhiteSpace(responseOntologyVersion) ||
+            sourceVersion is not null &&
+                !string.Equals(responseSourceVersion, sourceVersion, StringComparison.Ordinal) ||
+            ontologyVersion is not null &&
+                !string.Equals(responseOntologyVersion, ontologyVersion, StringComparison.Ordinal) ||
             !string.Equals(responseDecisionId, authorization.Scope.DecisionId, StringComparison.Ordinal) ||
             !string.Equals(responseRequestId, requestContext.RequestId, StringComparison.Ordinal) ||
             !string.Equals(responseTraceId, requestContext.TraceId, StringComparison.Ordinal))

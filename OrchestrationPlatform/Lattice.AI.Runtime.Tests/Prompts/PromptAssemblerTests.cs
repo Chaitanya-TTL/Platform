@@ -506,6 +506,199 @@ public sealed class PromptAssemblerTests
             configuration.MaxOutputTokens));
     }
 
+    [Fact]
+    public void Assemble_ReportsUtf8BytesAndTokenEstimatesByPromptSection()
+    {
+        const string passageText = "Temperatur β: 4,25 €";
+        var source = new EvidenceSourceReference(
+            "evidence-1",
+            "source-passage",
+            "Windchill",
+            "WT-PART-1",
+            "revision-A",
+            "requirements[0].description",
+            null,
+            "provenance-1",
+            "decision-1",
+            "citation-1");
+        var passage = new SourceEvidencePassage(
+            "passage-1",
+            "record-1",
+            "investigation-1",
+            1,
+            "Windchill",
+            "WT-PART-1",
+            ["part-1"],
+            "revision-A",
+            "requirements[0].description",
+            passageText,
+            ["evidence-1"],
+            "provenance-1",
+            "decision-1",
+            "current",
+            "hybrid",
+            0.9,
+            "index-v1",
+            "embedding-v1")
+        {
+            CitationIds = ["passage-citation-1"]
+        };
+        var context = ContextPackage(
+            [new ImpactClaim("claim-1", "PLM Brain relationship", ["part-1"], ["relationship-1"], ["evidence-1"], null)])
+            with
+            {
+                Sources = [source],
+                SourceEvidencePassages = [passage],
+                EngineeringFacts = [Fact()],
+                ApplicationParticipation = [Participation()]
+            };
+        var configuration = new ModelConfiguration(
+            "model-config",
+            "azure-openai",
+            "gpt-4o",
+            "deployment",
+            512,
+            16_384)
+        {
+            TokenizerModelName = "gpt-4o"
+        };
+
+        var modelRequest = new PromptAssembler().Assemble(
+            new ImpactAnswerRequest("investigation-1", "What is the exact weight and temperature?"),
+            context,
+            PromptBundle(),
+            configuration);
+        var metrics = Assert.IsType<PromptSizeBreakdown>(modelRequest.PromptSizeBreakdown);
+        using var userMessage = JsonDocument.Parse(modelRequest.Messages[^1].Content);
+        var contextPackage = userMessage.RootElement.GetProperty("contextPackage");
+        var graphJson = contextPackage.GetProperty("claims").GetRawText();
+        var factsJson = contextPackage.GetProperty("engineeringFacts").GetRawText();
+        var participationJson = contextPackage.GetProperty("applicationParticipation").GetRawText();
+
+        Assert.Equal(Encoding.UTF8.GetByteCount(graphJson), metrics.Graph.Utf8Bytes);
+        Assert.Equal(
+            ModelInputTokenBudget.EstimateTextTokens(graphJson, configuration.TokenizerModelName),
+            metrics.Graph.EstimatedTokens);
+        Assert.Equal(Encoding.UTF8.GetByteCount(factsJson), metrics.Facts.Utf8Bytes);
+        Assert.Equal(Encoding.UTF8.GetByteCount(participationJson), metrics.ApplicationDigests.Utf8Bytes);
+        Assert.True(metrics.Evidence.Utf8Bytes > Encoding.UTF8.GetByteCount(passageText));
+        Assert.True(metrics.Citations.Utf8Bytes > 0);
+        Assert.True(metrics.Provenance.Utf8Bytes > 0);
+        Assert.True(metrics.RequestEnvelope.Utf8Bytes > 0);
+        Assert.Equal(
+            modelRequest.Messages.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Content)),
+            metrics.Total.Utf8Bytes);
+        Assert.Equal(modelRequest.EstimatedInputTokens, metrics.Total.EstimatedTokens);
+        Assert.True(Encoding.UTF8.GetByteCount(passageText) > passageText.Length);
+    }
+
+    [Fact]
+    public void Assemble_ReportsCitationAndProvenanceAsOverlappingAttribution()
+    {
+        var context = ContextPackage() with
+        {
+            Sources =
+            [
+                new EvidenceSourceReference(
+                    "fact-evidence-1",
+                    "engineering-fact",
+                    "Windchill",
+                    "WT-PART-1",
+                    "revision-A",
+                    "weight",
+                    null,
+                    "provenance-1",
+                    "decision-1",
+                    "fact-citation-1")
+            ],
+            EngineeringFacts = [Fact()]
+        };
+        var modelRequest = new PromptAssembler().Assemble(
+            new ImpactAnswerRequest("investigation-1", "What is the weight?"),
+            context,
+            PromptBundle(),
+            new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384));
+        var metrics = Assert.IsType<PromptSizeBreakdown>(modelRequest.PromptSizeBreakdown);
+        var serializedMetrics = JsonSerializer.Serialize(metrics);
+
+        Assert.True(metrics.Citations.Utf8Bytes > 0);
+        Assert.True(metrics.Provenance.Utf8Bytes > 0);
+        Assert.Equal(
+            modelRequest.Messages.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Content)),
+            metrics.Total.Utf8Bytes);
+        Assert.DoesNotContain("fact-citation-1", serializedMetrics, StringComparison.Ordinal);
+        Assert.DoesNotContain("WT-PART-1", serializedMetrics, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RepetitionTracker_CountsOnlyExactRepeatedPayloadAcrossStages()
+    {
+        var source = new EvidenceSourceReference(
+            "evidence-1",
+            "engineering-fact",
+            "Windchill",
+            "WT-PART-1",
+            "revision-A",
+            "weight",
+            null,
+            "provenance-1",
+            "decision-1",
+            "fact-citation-1");
+        var stagePackage = ContextPackage() with
+        {
+            PackageId = "package-1:stage:1",
+            Sources = [source],
+            Claims = [new ImpactClaim("claim-1", "Relationship explanation", ["part-1"], [], ["evidence-1"], null)],
+            EngineeringFacts = [Fact()],
+            ApplicationParticipation = [Participation()]
+        };
+        var tracker = new PromptStageRepetitionTracker("gpt-4o");
+        var assembler = new PromptAssembler();
+        var request = new ImpactAnswerRequest("investigation-1", "What is the exact pressure limit?");
+        var configuration = new ModelConfiguration(
+            "model-config",
+            "azure-openai",
+            "gpt-4o",
+            "deployment",
+            512,
+            16_384)
+        {
+            TokenizerModelName = "gpt-4o"
+        };
+
+        var firstStage = tracker.Observe(assembler.Assemble(
+            request,
+            stagePackage,
+            PromptBundle(),
+            configuration));
+        var repeatedStage = tracker.Observe(assembler.Assemble(
+            request,
+            stagePackage with { PackageId = "package-1:stage:2" },
+            PromptBundle(),
+            configuration));
+        var changedRevision = tracker.Observe(assembler.Assemble(
+            request,
+            stagePackage with
+            {
+                PackageId = "package-1:stage:3",
+                Sources = [source with { Revision = "revision-B" }]
+            },
+            PromptBundle(),
+            configuration));
+
+        Assert.Equal(0, firstStage.RepeatedContentCount);
+        Assert.True(repeatedStage.RepeatedContentCount > 0);
+        Assert.True(repeatedStage.RepeatedEnvelopeCount > 0);
+        Assert.True(repeatedStage.RepeatedContextMetadataCount > 0);
+        Assert.True(repeatedStage.RepeatedSourceMetadataCount > 0);
+        Assert.True(repeatedStage.RepeatedProvenanceCount > 0);
+        Assert.Equal(
+            repeatedStage.RepeatedSourceMetadataCount,
+            changedRevision.RepeatedSourceMetadataCount);
+        Assert.True(repeatedStage.RepeatedContentUtf8Bytes > 0);
+        Assert.True(repeatedStage.RepeatedProvenanceEstimatedTokens > 0);
+    }
+
     private static PromptBundle PromptBundle(
         string systemPolicy = "Policy for engineering change control.",
         string outputSchemaVersion = "answer-v1") =>

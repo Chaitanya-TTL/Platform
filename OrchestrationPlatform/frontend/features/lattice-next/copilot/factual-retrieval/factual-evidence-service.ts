@@ -122,7 +122,7 @@ export function createFactualEvidenceService(
 ) {
   async function loadBoundSnapshot(
     investigationId: string,
-    binding: FactualEvidenceSnapshotBinding,
+    binding: FactualEvidenceSnapshotBinding | undefined,
   ) {
     if (!investigationId.trim()) {
       throw new FactualEvidenceServiceError(404, "Investigation was not found.");
@@ -144,8 +144,9 @@ export function createFactualEvidenceService(
     const graph = enriched.canonical.value.knowledgeGraph;
     if (!graph ||
         graph.investigationId !== investigationId ||
-        binding.sourceVersion !== String(graph.snapshotRevision) ||
-        binding.ontologyVersion !== graph.ontologyVersion) {
+        binding !== undefined &&
+          (binding.sourceVersion !== String(graph.snapshotRevision) ||
+           binding.ontologyVersion !== graph.ontologyVersion)) {
       throw new FactualEvidenceServiceError(409, "The factual evidence snapshot does not match the authorized graph snapshot.");
     }
 
@@ -156,7 +157,7 @@ export function createFactualEvidenceService(
     async retrieveFacts(
       investigationId: string,
       plan: FactEvidencePlanV1,
-      binding: FactualEvidenceSnapshotBinding,
+      binding: FactualEvidenceSnapshotBinding | undefined,
       authorization: FactualEvidenceAuthorization,
     ): Promise<FactEvidenceServiceResponse> {
       const { snapshot, graph } = await loadBoundSnapshot(investigationId, binding);
@@ -203,7 +204,7 @@ export function createFactualEvidenceService(
     async retrieveApplicationContext(
       investigationId: string,
       plan: ApplicationContextPlanV1,
-      binding: FactualEvidenceSnapshotBinding,
+      binding: FactualEvidenceSnapshotBinding | undefined,
       authorization: FactualEvidenceAuthorization,
     ): Promise<ApplicationContextServiceResponse> {
       const { snapshot, graph } = await loadBoundSnapshot(investigationId, binding);

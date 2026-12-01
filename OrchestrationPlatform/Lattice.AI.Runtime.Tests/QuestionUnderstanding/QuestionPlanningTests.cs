@@ -89,6 +89,25 @@ public sealed class QuestionPlanningTests
     }
 
     [Fact]
+    public void Interpret_PreservesSameApplicationCandidatesForAmbiguousAlias()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What brand code is recorded for the product under investigation?"),
+            RequestContext());
+
+        Assert.Equal(2, result.WorkloadPlan.FieldIds.Count);
+        Assert.Contains("configit.product-model.code", result.WorkloadPlan.FieldIds);
+        Assert.Contains("configit.work-item.brand-code", result.WorkloadPlan.FieldIds);
+        Assert.Equal(["configit"], result.WorkloadPlan.SourceApplications);
+        Assert.Contains(
+            QuestionWorkloadCategory.ExactStructuredFact,
+            result.WorkloadPlan.Categories);
+        Assert.Empty(result.ClarificationReasons);
+    }
+
+    [Fact]
     public void Interpret_PlansSourcePassagesWithTheRequestedConcept()
     {
         const string question = "What does the source evidence say about dimensional requirements?";

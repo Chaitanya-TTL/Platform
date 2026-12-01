@@ -70,6 +70,32 @@ public sealed class PromptGovernanceTests
     }
 
     [Fact]
+    public void GetRequired_LoadsTargetedApplicationAndAttributeGuidanceAsUnactivatedV4()
+    {
+        var catalog = new SourceControlledPromptCatalog();
+        var v2 = catalog.GetRequired("engineering-impact", "v2");
+        var v3 = catalog.GetRequired("engineering-impact", "v3");
+        var v4 = catalog.GetRequired("engineering-impact", "v4");
+
+        Assert.Equal(v2.DomainGuidance, v3.DomainGuidance);
+        Assert.Equal(v2.SystemPolicy, v4.SystemPolicy);
+        Assert.Contains("Codebeamer", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("Configit", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("Windchill", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("SAP", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("metadata-backed", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("SourceFieldName", v4.DomainGuidance, StringComparison.Ordinal);
+        Assert.Contains("do not imply completeness", v4.ImpactTask, StringComparison.Ordinal);
+
+        var request = new ImpactAnswerRequest("investigation-1", "List source attributes by application.");
+        var assembler = new PromptAssembler();
+        var addedTokenEstimate =
+            assembler.EstimateFixedPromptTokens(request, v4) -
+            assembler.EstimateFixedPromptTokens(request, v2);
+        Assert.InRange(addedTokenEstimate, 0, 250);
+    }
+
+    [Fact]
     public void GetRequired_RejectsUnknownIdOrVersion()
     {
         var catalog = new SourceControlledPromptCatalog();

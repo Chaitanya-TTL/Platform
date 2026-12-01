@@ -122,7 +122,9 @@ public static class AiRuntimeServiceCollectionExtensions
                 options.MaxOutputTokens,
                 options.MaxInputTokens)
             {
-                TokenizerModelName = options.TokenizerModelName
+                TokenizerModelName = options.TokenizerModelName,
+                MaxConcurrentAnswerStages = options.MaxConcurrentAnswerStages,
+                EnableRequestBrief = options.EnableRequestBrief
             };
         });
         services.AddTransient<AzureOpenAiModelGateway>(provider =>

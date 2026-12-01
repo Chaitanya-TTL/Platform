@@ -2142,8 +2142,8 @@ public sealed class EngineeringImpactEvaluationRunner : IEngineeringImpactEvalua
             return Task.FromResult(new FactEvidenceRetrievalResult(
                 query.InvestigationId,
                 1,
-                query.SourceVersion,
-                query.OntologyVersion,
+                query.SourceVersion ?? "evaluation-source-v1",
+                query.OntologyVersion ?? "evaluation-ontology-v1",
                 query.Authorization.Scope.DecisionId,
                 query.RequestContext.RequestId,
                 query.RequestContext.TraceId,

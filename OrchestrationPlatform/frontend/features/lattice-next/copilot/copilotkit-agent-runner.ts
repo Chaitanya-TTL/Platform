@@ -48,7 +48,7 @@ export class CopilotKitConversationRunner extends AgentRunner {
   // Superseding is limited to a thread whose prior run was explicitly stopped.
   private readonly supersedingRunner = new InMemoryAgentRunner({ onConcurrentRun: "supersede" });
   private readonly stoppedThreadIds = new Set<string>();
-  private readonly activeRunIds = new Map<string, string>();
+  private readonly activeRunIds = new Map<string, { runId: string; pendingUserMessageId?: string }>();
 
   constructor(private readonly store: CopilotConversationStore = new FileCopilotConversationStore()) {
     super();
@@ -59,34 +59,25 @@ export class CopilotKitConversationRunner extends AgentRunner {
       ? this.supersedingRunner
       : this.activeRunner;
     const run = runner.run(request);
-    this.activeRunIds.set(request.threadId, request.input.runId);
+    const pendingUserMessage = [...request.input.messages].reverse().find((message) => message.role === "user");
+    this.activeRunIds.set(request.threadId, {
+      runId: request.input.runId,
+      ...(pendingUserMessage ? { pendingUserMessageId: pendingUserMessage.id } : {}),
+    });
 
     return new Observable<BaseEvent>((subscriber) => {
-      let completed = false;
+      // Retain a monitor until the runner finalizes, even if the SSE client disconnects.
       run.subscribe({
         next: (event) => subscriber.next(event),
         error: (error: unknown) => {
-          completed = true;
           this.clearActiveRun(request);
           subscriber.error(error);
         },
         complete: () => {
-          completed = true;
           this.clearActiveRun(request);
           subscriber.complete();
         },
       });
-
-      return () => {
-        if (completed) return;
-        // Keep the upstream subscription through stop finalization so it can clear thread state.
-        void this.stop({
-          threadId: request.threadId,
-          runId: request.input.runId,
-        }).catch((error: unknown) => {
-          console.error("Failed to stop disconnected CopilotKit run.", error);
-        });
-      };
     });
   }
 
@@ -118,18 +109,32 @@ export class CopilotKitConversationRunner extends AgentRunner {
 
   stop(request: AgentRunnerStopRequest): Promise<boolean | undefined> {
     const activeRunId = this.activeRunIds.get(request.threadId);
-    if (!activeRunId || (request.runId !== undefined && request.runId !== activeRunId))
+    if (!activeRunId || (request.runId !== undefined && request.runId !== activeRunId.runId))
       return this.activeRunner.stop(request);
 
     this.stoppedThreadIds.add(request.threadId);
-    return this.activeRunner.stop(request).catch((error: unknown) => {
+    return this.activeRunner.stop(request).then(async (stopped) => {
+      if (!stopped) {
+        this.stoppedThreadIds.delete(request.threadId);
+        return stopped;
+      }
+      const identity = storedThreadIdentity(request.threadId);
+      if (identity && activeRunId.pendingUserMessageId) {
+        await this.store.discardPendingUserMessage(
+          identity.investigationId,
+          identity.threadId,
+          activeRunId.pendingUserMessageId,
+        );
+      }
+      return stopped;
+    }).catch((error: unknown) => {
       this.stoppedThreadIds.delete(request.threadId);
       throw error;
     });
   }
 
   private clearActiveRun(request: AgentRunnerRunRequest): void {
-    if (this.activeRunIds.get(request.threadId) === request.input.runId) {
+    if (this.activeRunIds.get(request.threadId)?.runId === request.input.runId) {
       this.activeRunIds.delete(request.threadId);
       this.stoppedThreadIds.delete(request.threadId);
     }

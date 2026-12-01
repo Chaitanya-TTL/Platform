@@ -8,6 +8,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
     private const string PromptId = "engineering-impact";
     private const string Version2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v2.";
     private const string Version3ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v3.";
+    private const string Version4ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v4.";
 
     public PromptBundle GetRequired(string id, string version)
     {
@@ -18,6 +19,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         {
             "v2" => Version2ResourcePrefix,
             "v3" => Version3ResourcePrefix,
+            "v4" => Version4ResourcePrefix,
             _ => null
         };
         if (!string.Equals(id, PromptId, StringComparison.Ordinal) || resourcePrefix is null)

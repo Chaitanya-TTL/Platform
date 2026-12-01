@@ -1048,6 +1048,55 @@ describe("structured snapshot projection", () => {
     });
   });
 
+  it("binds unversioned exact facts to the accepted snapshot and preserves stock dimensions", async () => {
+    const snapshot = sapSnapshot({
+      kind: "stock-metric",
+      displayName: "Unrestricted stock",
+      sourceFieldName: "value",
+      nativeRecordKind: "stock-metric",
+    });
+    const canonical = ensureInvestigationKnowledgeGraph(snapshot).canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical) || !canonical.knowledgeGraph) {
+      throw new Error("Fixture requires a graph-bound accepted snapshot.");
+    }
+    const graph = canonical.knowledgeGraph;
+    const service = createFactualEvidenceService(async () => snapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: ["sap"],
+        fieldIds: ["sap.stock.unrestricted"],
+        exactIdentifiers: [],
+        reasonCode: "exact-fact",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence).toMatchObject({
+      sourceVersion: String(graph.snapshotRevision),
+      ontologyVersion: graph.ontologyVersion,
+      authorizationDecisionId: "decision-42",
+      requestId: "request-42",
+      traceId: "trace-42",
+    });
+    expect(response.evidence.facts).toHaveLength(1);
+    expect(response.evidence.facts[0]).toMatchObject({
+      fieldId: "sap.stock.unrestricted",
+      exactSourceValue: 0,
+      dimensions: expect.arrayContaining([
+        expect.objectContaining({ label: "Plant", exactValue: "1000" }),
+        expect.objectContaining({ label: "Unit", exactValue: "EA" }),
+      ]),
+      freshness: "current",
+      citationEligible: true,
+      citationIds: expect.arrayContaining([expect.stringMatching(/^source-evidence:/)]),
+    });
+  });
+
   it("rejects fact retrieval when the requested graph snapshot is stale", async () => {
     const service = createFactualEvidenceService(async () => configitSnapshot());
 
@@ -1132,6 +1181,31 @@ describe("structured snapshot projection", () => {
       authorizationDecisionId: "decision-42",
     });
     expect(response.evidence.authoritativeEntityIds).toEqual(["configit-product-model-17"]);
+  });
+
+  it("serves unbound application-context participation from the accepted snapshot", async () => {
+    const enriched = ensureInvestigationKnowledgeGraph(configitSnapshot());
+    const canonical = enriched.canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical) || !canonical.knowledgeGraph) {
+      throw new Error("Fixture requires a graph-bound accepted snapshot.");
+    }
+
+    const service = createFactualEvidenceService(async () => configitSnapshot());
+    const response = await service.retrieveApplicationContext(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: ["configit"],
+        reasonCode: "application-summary",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.sourceVersion).toBe(String(canonical.knowledgeGraph.snapshotRevision));
+    expect(response.evidence.ontologyVersion).toBe(canonical.knowledgeGraph.ontologyVersion);
+    expect(response.evidence.participations).toHaveLength(1);
   });
 
   it("serves broad cross-system facts and application participation from the full accepted snapshot", async () => {

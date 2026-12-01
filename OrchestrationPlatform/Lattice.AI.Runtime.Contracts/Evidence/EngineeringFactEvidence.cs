@@ -166,8 +166,8 @@ public sealed record FactEvidenceQuery(
     string InvestigationId,
     ResolvedEntity? Subject,
     FactEvidencePlan Plan,
-    string SourceVersion,
-    string OntologyVersion,
+    string? SourceVersion,
+    string? OntologyVersion,
     AuthorizationContext Authorization,
     RuntimeRequestContext RequestContext);
 

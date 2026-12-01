@@ -25,8 +25,8 @@ public sealed class FakeApplicationContextRetriever(
         LastResult = result ?? new ApplicationContextRetrievalResult(
             query.InvestigationId,
             1,
-            query.SourceVersion,
-            query.OntologyVersion,
+            query.SourceVersion ?? "source-v1",
+            query.OntologyVersion ?? "ontology-v1",
             query.Authorization.Scope.DecisionId,
             query.RequestContext.RequestId,
             query.RequestContext.TraceId,

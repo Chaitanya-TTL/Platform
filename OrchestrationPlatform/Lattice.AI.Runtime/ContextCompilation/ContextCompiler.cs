@@ -17,6 +17,30 @@ public sealed class ContextCompiler : IContextCompiler
     public ContextCompilationResult Compile(ContextCompilationInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        var narrowInput = CreateNarrowInput(input);
+        if (narrowInput is null)
+        {
+            return CompileFull(input);
+        }
+
+        var narrowResult = CompileFull(narrowInput);
+        if (narrowResult.Disposition == CompilationDisposition.Denied)
+        {
+            return narrowResult;
+        }
+
+        if (HasRequestedNarrowEvidence(narrowResult, input.WorkloadPlan!))
+        {
+            return narrowResult with { NarrowWorkloadSatisfied = true };
+        }
+
+        return CompileFull(input);
+    }
+
+    private ContextCompilationResult CompileFull(ContextCompilationInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(input.RequestContext);
         ArgumentNullException.ThrowIfNull(input.Scope);
         ArgumentNullException.ThrowIfNull(input.Authorization);
@@ -697,6 +721,110 @@ public sealed class ContextCompiler : IContextCompiler
                 : candidateId;
             omittedParticipation.TryAdd(omissionId, reason);
         }
+    }
+
+    private static ContextCompilationInput? CreateNarrowInput(ContextCompilationInput input)
+    {
+        var workload = input.WorkloadPlan;
+        if (workload is null || workload.Categories.Count == 0)
+        {
+            return null;
+        }
+
+        var categories = workload.Categories.ToHashSet();
+        if (categories.Any(category =>
+                category is not (QuestionWorkloadCategory.ExactStructuredFact or
+                    QuestionWorkloadCategory.ApplicationInventory or
+                    QuestionWorkloadCategory.SourcePassage)))
+        {
+            return null;
+        }
+
+        if (categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) &&
+            (workload.FieldIds.Count == 0 || input.FactEvidence?.Facts.Count is not > 0))
+        {
+            return null;
+        }
+
+        if (categories.Contains(QuestionWorkloadCategory.SourcePassage) &&
+            input.SourceEvidence?.Passages.Count is not > 0)
+        {
+            return null;
+        }
+
+        if (categories.Contains(QuestionWorkloadCategory.ApplicationInventory) &&
+            input.ApplicationContext?.Participations.Count is not > 0)
+        {
+            return null;
+        }
+
+        if (workload.ExplicitOnePerApplication && input.FactEvidence?.Facts.Count is not > 0)
+        {
+            return null;
+        }
+
+        return input with
+        {
+            Evidence = input.Evidence with
+            {
+                Relationships = [],
+                Paths = [],
+                Chains = []
+            },
+            SourceEvidence = categories.Contains(QuestionWorkloadCategory.SourcePassage) ||
+                workload.ExplicitOnePerApplication
+                ? input.SourceEvidence
+                : null,
+            FactEvidence = categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) ||
+                workload.ExplicitOnePerApplication
+                ? input.FactEvidence
+                : null,
+            ApplicationContext = categories.Contains(QuestionWorkloadCategory.ApplicationInventory)
+                ? input.ApplicationContext
+                : null
+        };
+    }
+
+    private static bool HasRequestedNarrowEvidence(
+        ContextCompilationResult result,
+        QuestionWorkloadPlan workload)
+    {
+        if (result.Disposition != CompilationDisposition.Ready || result.Package is not { } package)
+        {
+            return false;
+        }
+
+        var requestedFieldIds = workload.FieldIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var requestedApplications = workload.SourceApplications.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var categoriesSatisfied = workload.Categories.All(category => category switch
+        {
+            QuestionWorkloadCategory.ExactStructuredFact => package.EngineeringFacts.Any(fact =>
+                requestedFieldIds.Contains(fact.FieldId) &&
+                (requestedApplications.Count == 0 || requestedApplications.Contains(fact.SourceApplication))),
+            QuestionWorkloadCategory.SourcePassage => package.SourceEvidencePassages.Count > 0,
+            QuestionWorkloadCategory.ApplicationInventory => package.ApplicationParticipation.Count > 0,
+            _ => false
+        });
+        if (!categoriesSatisfied)
+        {
+            return false;
+        }
+
+        if (!workload.ExplicitOnePerApplication)
+        {
+            return true;
+        }
+
+        return requestedApplications.Count > 0 &&
+            requestedApplications.All(application =>
+                package.EngineeringFacts.Any(fact =>
+                    string.Equals(fact.SourceApplication, application, StringComparison.OrdinalIgnoreCase)) &&
+                (!workload.Categories.Contains(QuestionWorkloadCategory.SourcePassage) ||
+                    package.SourceEvidencePassages.Any(passage =>
+                        string.Equals(passage.SourceApplication, application, StringComparison.OrdinalIgnoreCase))) &&
+                (!workload.Categories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
+                    package.ApplicationParticipation.Any(participation =>
+                        string.Equals(participation.SourceApplication, application, StringComparison.OrdinalIgnoreCase))));
     }
 
     private static ContextCompilationResult Denied(

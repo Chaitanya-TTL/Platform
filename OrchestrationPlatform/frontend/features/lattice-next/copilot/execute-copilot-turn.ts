@@ -420,6 +420,9 @@ async function executeCopilotTurnCore(
     return failure(409, "Copilot thread revision changed before this request.");
   const expectedThreadRevision = retryingPendingMessage ? existingThread.threadRevision : requestedThreadRevision;
 
+  if (command.signal?.aborted)
+    throw command.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+
   const stagedThread = await store.appendUserMessage(
     investigationId,
     threadId,

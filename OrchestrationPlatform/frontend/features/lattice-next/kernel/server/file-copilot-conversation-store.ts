@@ -241,6 +241,26 @@ export class FileCopilotConversationStore implements CopilotConversationStore {
     });
   }
 
+  async discardPendingUserMessage(investigationId: InvestigationId, threadId: string, idempotencyKey: string, occurredAt = new Date().toISOString()): Promise<CopilotConversationThread | undefined> {
+    const filePath = this.threadPath(investigationId, threadId);
+    const key = `${investigationId}:${threadId}`;
+    return this.serial(key, async () => {
+      const thread = await readJson<CopilotConversationThread>(filePath);
+      if (!thread || thread.investigationId !== investigationId || thread.threadId !== threadId) return undefined;
+      if (!validSegment(idempotencyKey)) throw new Error("Invalid idempotency key.");
+      const pendingMessage = thread.messages.at(-1);
+      if (pendingMessage?.role !== "user" || pendingMessage.idempotencyKey !== idempotencyKey) return thread;
+      const updated: CopilotConversationThread = {
+        ...thread,
+        threadRevision: thread.threadRevision + 1,
+        updatedAt: occurredAt,
+        messages: thread.messages.slice(0, -1),
+      };
+      await this.writeAtomic(filePath, updated);
+      return updated;
+    });
+  }
+
   async appendTurn(
     investigationId: InvestigationId,
     threadId: string,

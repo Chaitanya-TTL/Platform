@@ -14,6 +14,10 @@ public sealed class AiRuntimeOptions
 
     public int MaxInputTokens { get; set; }
 
+    public int MaxConcurrentAnswerStages { get; set; } = 2;
+
+    public bool EnableRequestBrief { get; set; } = true;
+
     public void Validate()
     {
         if (!Uri.TryCreate(Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -45,6 +49,11 @@ public sealed class AiRuntimeOptions
         if (MaxInputTokens < 1)
         {
             throw new InvalidOperationException("AiRuntime:MaxInputTokens must be greater than zero.");
+        }
+
+        if (MaxConcurrentAnswerStages < 1)
+        {
+            throw new InvalidOperationException("AiRuntime:MaxConcurrentAnswerStages must be greater than zero.");
         }
 
         if (MaxOutputTokens >= MaxInputTokens)

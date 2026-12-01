@@ -35,8 +35,8 @@ public sealed record PlmBrainImpactEvidenceResponse(
 
 public sealed record PlmBrainFactEvidenceRequest(
     FactEvidencePlan Plan,
-    string SourceVersion,
-    string OntologyVersion);
+    string? SourceVersion,
+    string? OntologyVersion);
 
 public sealed record PlmBrainFactEvidenceResponse(
     string ContractVersion,
@@ -44,8 +44,8 @@ public sealed record PlmBrainFactEvidenceResponse(
 
 public sealed record PlmBrainApplicationContextRequest(
     ApplicationContextPlan Plan,
-    string SourceVersion,
-    string OntologyVersion);
+    string? SourceVersion,
+    string? OntologyVersion);
 
 public sealed record PlmBrainApplicationContextResponse(
     string ContractVersion,

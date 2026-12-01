@@ -5,7 +5,11 @@ namespace Lattice.AI.Runtime.QuestionUnderstanding;
 
 internal static class FactFieldNeedResolver
 {
-    private sealed record AliasMatch(int Start, int Length, IReadOnlySet<string> FieldIds);
+    private sealed record AliasMatch(
+        int Start,
+        int Length,
+        IReadOnlySet<string> FieldIds,
+        IReadOnlySet<string> SourceApplications);
 
     private static readonly Regex CrossApplicationIntent = new(
         @"\b(?:cross[- ]application|across\s+(?:applications|systems)|product\s*360|other\s+systems|source\s+systems|(?:which|what)\s+(?:source\s+)?(?:applications?|systems?)|(?:summari[sz]e|overview)\b.*\b(?:investigation|captured|everything))\b",
@@ -35,7 +39,9 @@ internal static class FactFieldNeedResolver
             .SelectMany(FieldAliases)
             .Where(alias => !string.IsNullOrWhiteSpace(alias))
             .Distinct(StringComparer.OrdinalIgnoreCase);
-        var matchesByRange = new Dictionary<(int Start, int Length), HashSet<string>>();
+        var matchesByRange = new Dictionary<
+            (int Start, int Length),
+            (HashSet<string> FieldIds, HashSet<string> SourceApplications)>();
 
         foreach (var alias in aliases)
         {
@@ -48,18 +54,20 @@ internal static class FactFieldNeedResolver
                     .Where(field =>
                         applicationFilter is null ||
                         applicationFilter.Contains(field.SourceApplication))
-                    .Select(field => field.FieldId)
-                    .Distinct(StringComparer.Ordinal)
                     .ToArray();
                 if (matchingFields.Length == 0) continue;
 
                 var range = (match.Index, match.Length);
                 if (!matchesByRange.TryGetValue(range, out var fieldIds))
                 {
-                    fieldIds = new HashSet<string>(StringComparer.Ordinal);
+                    fieldIds = (
+                        new HashSet<string>(StringComparer.Ordinal),
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase));
                     matchesByRange.Add(range, fieldIds);
                 }
-                fieldIds.UnionWith(matchingFields);
+                fieldIds.FieldIds.UnionWith(matchingFields.Select(field => field.FieldId));
+                fieldIds.SourceApplications.UnionWith(
+                    matchingFields.Select(field => field.SourceApplication));
             }
         }
 
@@ -67,17 +75,20 @@ internal static class FactFieldNeedResolver
             .Select(entry => new AliasMatch(
                 entry.Key.Start,
                 entry.Key.Length,
-                entry.Value))
+                entry.Value.FieldIds,
+                entry.Value.SourceApplications))
             .ToArray();
         var mostSpecificMatches = matches
             .Where(match => !matches.Any(other =>
                 other.Length > match.Length &&
                 other.Start <= match.Start &&
                 other.Start + other.Length >= match.Start + match.Length &&
-                other.FieldIds.Count == 1))
+                (other.FieldIds.Count == 1 || other.SourceApplications.Count == 1)))
             .ToArray();
 
-        if (mostSpecificMatches.Any(match => match.FieldIds.Count > 1))
+        if (mostSpecificMatches.Any(match =>
+            match.FieldIds.Count > 1 &&
+            match.SourceApplications.Count > 1))
         {
             return Array.Empty<string>();
         }
@@ -87,7 +98,11 @@ internal static class FactFieldNeedResolver
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         if (resolvedFieldIds.Length > 1 &&
-            !Regex.IsMatch(question, @"(?:,|\band\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            mostSpecificMatches.Length > 1 &&
+            !Regex.IsMatch(
+                question,
+                @"(?:,|\band\b)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             return Array.Empty<string>();
         }

@@ -36,8 +36,8 @@ public interface IPlmBrainClient
     Task<PlmBrainFactEvidenceResponse> RetrieveFactEvidenceAsync(
         string investigationId,
         FactEvidencePlan plan,
-        string sourceVersion,
-        string ontologyVersion,
+        string? sourceVersion,
+        string? ontologyVersion,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken);
@@ -45,8 +45,8 @@ public interface IPlmBrainClient
     Task<PlmBrainApplicationContextResponse> RetrieveApplicationContextAsync(
         string investigationId,
         ApplicationContextPlan plan,
-        string sourceVersion,
-        string ontologyVersion,
+        string? sourceVersion,
+        string? ontologyVersion,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken);
@@ -111,8 +111,8 @@ public sealed class PlmBrainClient(
     public Task<PlmBrainFactEvidenceResponse> RetrieveFactEvidenceAsync(
         string investigationId,
         FactEvidencePlan plan,
-        string sourceVersion,
-        string ontologyVersion,
+        string? sourceVersion,
+        string? ontologyVersion,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken) =>
@@ -126,8 +126,8 @@ public sealed class PlmBrainClient(
     public Task<PlmBrainApplicationContextResponse> RetrieveApplicationContextAsync(
         string investigationId,
         ApplicationContextPlan plan,
-        string sourceVersion,
-        string ontologyVersion,
+        string? sourceVersion,
+        string? ontologyVersion,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken) =>
