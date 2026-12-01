@@ -135,7 +135,7 @@ public sealed class PromptGovernanceTests
         Assert.Equal(
             "1C4FEF7868D4B939D2F44DE952F7B6A3BDFB3D44765F9C394C1C910C7C6C2772",
             EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.system-policy.md"));
-        // The user-owned guidance and task assets have uncommitted workspace edits; accept either version.
+        // Keep both the checked-in baseline and the existing user-owned revision pinned.
         Assert.Contains(
             EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.domain-guidance.md"),
             new[]
