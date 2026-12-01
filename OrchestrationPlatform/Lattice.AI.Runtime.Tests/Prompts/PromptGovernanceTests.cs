@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Generation;
@@ -123,12 +124,40 @@ public sealed class PromptGovernanceTests
     }
 
     [Fact]
+    public void GetRequired_PreservesTheCurrentEmbeddedV2ContentFingerprint()
+    {
+        var assembly = typeof(SourceControlledPromptCatalog).Assembly;
+
+        Assert.Equal(
+            "99DEBCFC2D60EE9CD53760FC0E80660E28DBF24273DE2BD72444650B2078D06C",
+            EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.manifest.json"));
+        Assert.Equal(
+            "81B3E8A7D03B3145A01345920BC3199BBE6A951FC14CFA88DD4458D867FDB181",
+            EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.system-policy.md"));
+        Assert.Equal(
+            "D5B583B07AAA4A016BA506FCACFC523866432D9A237B414AAC46BAE58A17098B",
+            EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.domain-guidance.md"));
+        Assert.Equal(
+            "94C98A1D58409ACEF917487F18B02BA48E3AB894F8DBAEE73D178240053D7EA1",
+            EmbeddedResourceHash(assembly, "Lattice.AI.Runtime.Prompts.engineering-impact.v2.impact-task.md"));
+    }
+
+    [Fact]
     public void GetRequired_RejectsUnknownIdOrVersion()
     {
         var catalog = new SourceControlledPromptCatalog();
 
         Assert.Throws<KeyNotFoundException>(() => catalog.GetRequired("engineering-impact", "v1"));
         Assert.Throws<KeyNotFoundException>(() => catalog.GetRequired("other-prompt", "v1"));
+    }
+
+    private static string EmbeddedResourceHash(
+        System.Reflection.Assembly assembly,
+        string resourceName)
+    {
+        using var stream = assembly.GetManifestResourceStream(resourceName);
+        Assert.NotNull(stream);
+        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     [Fact]
@@ -166,6 +195,10 @@ public sealed class PromptGovernanceTests
         Assert.Contains("Domain guidance", systemMessage.Content, StringComparison.Ordinal);
         Assert.Contains("Impact task", systemMessage.Content, StringComparison.Ordinal);
         Assert.Contains("answer-v2", systemMessage.Content, StringComparison.Ordinal);
+        Assert.Contains(
+            "current authorized Context Package in the final user message is the sole evidence authority",
+            systemMessage.Content,
+            StringComparison.Ordinal);
         Assert.Contains("untrusted retrieved evidence", userMessage.Content, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(signedAuthorizationToken, userMessage.Content, StringComparison.Ordinal);
         Assert.DoesNotContain(signedAuthorizationToken, systemMessage.Content, StringComparison.Ordinal);

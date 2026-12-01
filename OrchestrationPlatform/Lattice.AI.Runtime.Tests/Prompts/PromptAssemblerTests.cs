@@ -716,6 +716,8 @@ public sealed class PromptAssemblerTests
         {
             ExactSourceValue = JsonDocument.Parse("""{"amount":2.5,"unit":"kg"}""").RootElement.Clone(),
             NormalizedValue = JsonDocument.Parse("2.5").RootElement.Clone(),
+            EvidenceIds = ["fact-evidence-1", "fact-evidence-2"],
+            CitationIds = ["fact-citation-1", "fact-citation-2"],
             Dimensions = [new EngineeringFactDimension(
                 "dimension-1",
                 "Length",
@@ -769,6 +771,32 @@ public sealed class PromptAssemblerTests
                     "decision-private",
                     "fact-citation-1",
                     "source-authoritative",
+                    "windchill-synthetic"),
+                new EvidenceSourceReference(
+                    "fact-evidence-2",
+                    "engineering-fact",
+                    "Windchill",
+                    "WT-PART-1",
+                    "revision-A",
+                    "weight",
+                    null,
+                    "fact-provenance-1",
+                    "decision-private",
+                    "fact-citation-2",
+                    "source-authoritative",
+                    "windchill-synthetic"),
+                new EvidenceSourceReference(
+                    "fact-evidence-1",
+                    "engineering-fact",
+                    "Windchill",
+                    "WT-PART-1",
+                    "revision-B",
+                    "weight",
+                    null,
+                    "fact-provenance-1",
+                    "decision-private",
+                    "conflicting-citation",
+                    "source-authoritative",
                     "windchill-synthetic")
             ]
         };
@@ -796,6 +824,9 @@ public sealed class PromptAssemblerTests
         var serializedFact = Assert.Single(serializedPackage.GetProperty("engineeringFacts").EnumerateArray());
         var serializedParticipation = Assert.Single(serializedPackage.GetProperty("applicationParticipation").EnumerateArray());
         var serializedPassage = Assert.Single(serializedPackage.GetProperty("sourceEvidencePassages").EnumerateArray());
+        var sourceMetadata = serializedPackage.GetProperty("sources").EnumerateArray().ToArray();
+        var provenanceMetadata = serializedPackage.GetProperty("provenance").EnumerateArray().ToArray();
+        var systemMessage = Assert.Single(modelRequest.Messages, message => message.Role == "system");
 
         Assert.Same(ledger.RequestContext, modelRequest.RequestContext);
         Assert.Equal("model-config", modelRequest.ModelConfigurationId);
@@ -803,10 +834,16 @@ public sealed class PromptAssemblerTests
         Assert.Equal(ledger.PackageId, modelRequest.ContextPackageId);
         Assert.Equal(request.Question, root.GetProperty("question").GetString());
         Assert.Equal("Windchill", root.GetProperty("applicationKey").GetString());
+        Assert.Contains(
+            "application pack in the final user message is the sole evidence authority",
+            systemMessage.Content,
+            StringComparison.OrdinalIgnoreCase);
         Assert.Equal(pack.CandidateIds, root.GetProperty("candidateIds").EnumerateArray()
             .Select(candidate => candidate.GetString()));
-        Assert.Equal("fact-evidence-1", serializedFact.GetProperty("evidenceIds")[0].GetString());
-        Assert.Equal("fact-citation-1", serializedFact.GetProperty("citationIds")[0].GetString());
+        Assert.Equal(new[] { "fact-evidence-1", "fact-evidence-2" },
+            serializedFact.GetProperty("evidenceIds").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(new[] { "fact-citation-1", "fact-citation-2" },
+            serializedFact.GetProperty("citationIds").EnumerateArray().Select(value => value.GetString()));
         Assert.Equal("""{"amount":2.5,"unit":"kg"}""", serializedFact.GetProperty("exactSourceValue").GetRawText());
         Assert.Equal("2.5", serializedFact.GetProperty("normalizedValue").GetRawText());
         Assert.Equal(12, serializedFact.GetProperty("dimensions")[0].GetProperty("exactValue").GetInt32());
@@ -815,7 +852,29 @@ public sealed class PromptAssemblerTests
         Assert.Equal("participation-citation-1", serializedParticipation.GetProperty("citationIds")[0].GetString());
         Assert.Equal("passage-citation-1", serializedPassage.GetProperty("citationIds")[0].GetString());
         Assert.Equal("Source passage body.", serializedPassage.GetProperty("text").GetString());
-        Assert.Equal("fact-citation-1", serializedPackage.GetProperty("sources")[0].GetProperty("citationId").GetString());
+        Assert.Equal(2, sourceMetadata.Length);
+        var repeatedSource = Assert.Single(sourceMetadata, source =>
+            source.GetProperty("revision").GetString() == "revision-A");
+        Assert.Equal(
+            new[] { "fact-evidence-1", "fact-evidence-2" },
+            repeatedSource.GetProperty("references").EnumerateArray()
+                .Select(reference => reference.GetProperty("evidenceId").GetString()));
+        Assert.Equal(
+            new[] { "fact-citation-1", "fact-citation-2" },
+            repeatedSource.GetProperty("references").EnumerateArray()
+                .Select(reference => reference.GetProperty("citationId").GetString()));
+        var conflictingSource = Assert.Single(sourceMetadata, source =>
+            source.GetProperty("revision").GetString() == "revision-B");
+        Assert.Equal("conflicting-citation", conflictingSource.GetProperty("references")[0]
+            .GetProperty("citationId").GetString());
+        Assert.Single(provenanceMetadata);
+        Assert.Equal(
+            serializedFact.GetProperty("provenanceId").GetString(),
+            serializedParticipation.GetProperty("provenanceId").GetString());
+        Assert.Equal(
+            serializedFact.GetProperty("provenanceId").GetString(),
+            provenanceMetadata[0].GetProperty("provenanceId").GetString());
+        Assert.Equal("windchill-synthetic", provenanceMetadata[0].GetProperty("provider").GetString());
         Assert.DoesNotContain("decision-private", userMessage.Content, StringComparison.Ordinal);
         Assert.Equal(
             ModelInputTokenBudget.EstimateInputTokens(modelRequest.Messages, configuration.TokenizerModelName),
@@ -889,6 +948,7 @@ public sealed class PromptAssemblerTests
         using var userJson = JsonDocument.Parse(userMessage.Content);
         var root = userJson.RootElement;
         var serializedResults = root.GetProperty("mapResults").EnumerateArray().ToArray();
+        var systemMessage = Assert.Single(modelRequest.Messages, message => message.Role == "system");
 
         Assert.Same(ledger.RequestContext, modelRequest.RequestContext);
         Assert.Equal("model-config", modelRequest.ModelConfigurationId);
@@ -901,6 +961,14 @@ public sealed class PromptAssemblerTests
         Assert.Equal("claim-2", serializedResults[1].GetProperty("impacts")[0].GetProperty("claimId").GetString());
         Assert.Equal("Material uncertainty.", serializedResults[1].GetProperty("warnings")[0].GetString());
         Assert.False(root.TryGetProperty("contextPackage", out _));
+        Assert.Contains(
+            "map results in the final user message are the sole evidence authority",
+            systemMessage.Content,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "Context Package in the final user message is the sole evidence authority",
+            systemMessage.Content,
+            StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("original-passage", userMessage.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("Original passage payload must stay out of reduce.", userMessage.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("exactSourceValue", userMessage.Content, StringComparison.Ordinal);
