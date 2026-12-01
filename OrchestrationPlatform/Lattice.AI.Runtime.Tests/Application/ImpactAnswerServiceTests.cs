@@ -367,6 +367,315 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_BroadRequestUsesApprovedLedgerWhenLegacyStagePackingExceedsBudget()
+    {
+        var compiler = new ContextWindowExceededCompiler();
+        var gateway = new MapReduceTrackingModelGateway();
+        var oversizedText = string.Concat(
+            Enumerable.Repeat("Steering source passage segment with retained evidence. ", 800));
+        var oversizedPassage = SourcePassage("SYNTH-PASSAGE-WINDCHILL", oversizedText) with
+        {
+            ParentRecordId = "SYNTH-WINDCHILL-RECORD",
+            SourceApplication = "Windchill",
+            SourceRecordId = "SYNTH-WINDCHILL-RECORD",
+            EvidenceIds = ["SYNTH-WINDCHILL-EVIDENCE"],
+            CitationIds = ["SYNTH-WINDCHILL-CITATION"]
+        };
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: compiler,
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([oversizedPassage]),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.True(
+            compiler.LastResult is not null,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => issue.Code + ": " + issue.Message))}");
+        Assert.Equal(CompilationDisposition.ContextWindowExceeded, compiler.LastResult?.Disposition);
+        Assert.NotNull(compiler.LastResult?.Package);
+        Assert.NotNull(compiler.LastResult?.ApprovedPlan);
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.NotEmpty(gateway.MapRequests);
+        Assert.Single(gateway.ReduceRequests);
+        Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
+        Assert.True(gateway.MapCallCount > 4);
+
+        var mappedSegments = gateway.MapRequests
+            .SelectMany(modelRequest =>
+            {
+                using var payload = JsonDocument.Parse(modelRequest.Messages[^1].Content);
+                return payload.RootElement.GetProperty("contextPackage")
+                    .GetProperty("sourceEvidencePassages")
+                    .EnumerateArray()
+                    .Where(passage =>
+                        passage.GetProperty("parentRecordId").GetString() == "SYNTH-WINDCHILL-RECORD")
+                    .Select(passage => new
+                    {
+                        Index = passage.GetProperty("segmentIndex").GetInt32(),
+                        Count = passage.GetProperty("segmentCount").GetInt32(),
+                        Text = passage.GetProperty("text").GetString()!,
+                        ParentRecordId = passage.GetProperty("parentRecordId").GetString(),
+                        EvidenceIds = passage.GetProperty("evidenceIds")
+                            .EnumerateArray().Select(value => value.GetString()!).ToArray(),
+                        CitationIds = passage.GetProperty("citationIds")
+                            .EnumerateArray().Select(value => value.GetString()!).ToArray()
+                    })
+                    .ToArray();
+            })
+            .OrderBy(segment => segment.Index)
+            .ToArray();
+        Assert.NotEmpty(mappedSegments);
+        Assert.Equal(oversizedText, string.Concat(mappedSegments.Select(segment => segment.Text)));
+        Assert.All(mappedSegments, segment =>
+        {
+            Assert.Equal("SYNTH-WINDCHILL-RECORD", segment.ParentRecordId);
+            Assert.Equal(new[] { "SYNTH-WINDCHILL-EVIDENCE" }, segment.EvidenceIds);
+            Assert.Equal(new[] { "SYNTH-WINDCHILL-CITATION" }, segment.CitationIds);
+            Assert.Equal(mappedSegments.Length, segment.Count);
+        });
+
+        var deniedGateway = new MapReduceTrackingModelGateway();
+        var deniedFixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: new DeniedContextCompiler(),
+            modelGateway: deniedGateway);
+        var deniedResult = await deniedFixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Deny, deniedResult.Disposition);
+        Assert.Empty(deniedGateway.MapRequests);
+        Assert.Empty(deniedGateway.ReduceRequests);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadRequestRunsEveryApplicationPackAndOneReduceCall()
+    {
+        var compiler = new TrackingContextCompiler();
+        var gateway = new MapReduceTrackingModelGateway(
+            delayForApplication: application => application switch
+            {
+                "Codebeamer" => TimeSpan.FromMilliseconds(60),
+                "Configit" => TimeSpan.FromMilliseconds(45),
+                "SAP" => TimeSpan.FromMilliseconds(30),
+                _ => TimeSpan.FromMilliseconds(5)
+            });
+        var configuration = new ModelConfiguration(
+            "model-1", "test", "test-model", "test-deployment", 256, 8192)
+        {
+            MaxConcurrentAnswerStages = 2
+        };
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: compiler,
+            modelConfiguration: configuration,
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Empty(compiler.LastInput!.WorkloadPlan!.Categories);
+        Assert.Equal(
+            new[] { "Codebeamer", "Configit", "SAP", "Windchill" },
+            compiler.LastInput.WorkloadPlan.SourceApplications.Order(StringComparer.Ordinal),
+            StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(4, gateway.MapCallCount);
+        Assert.Single(gateway.ReduceRequests);
+        Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
+        Assert.Equal(gateway.MapCallCount, gateway.MapCallsFinishedWhenReducerStarted);
+        Assert.InRange(gateway.MaximumActiveCalls, 2, configuration.MaxConcurrentAnswerStages);
+        Assert.Equal(
+            new[] { "Codebeamer", "Configit", "SAP", "Windchill" },
+            gateway.MapRequests.Select(GetMapApplicationKey).Order(StringComparer.Ordinal));
+
+        var subjectWideGateway = new MapReduceTrackingModelGateway();
+        var subjectWideFixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: subjectWideGateway);
+        var subjectWideResult = await subjectWideFixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "What impacts are represented across this investigation?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, subjectWideResult.Disposition);
+        Assert.NotEmpty(subjectWideGateway.MapRequests);
+        Assert.Single(subjectWideGateway.ReduceRequests);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadMapInputsCoverEveryApprovedCandidate()
+    {
+        var compiler = new TrackingContextCompiler();
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: compiler,
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var ledger = Assert.IsType<ContextPackage>(compiler.LastResult?.Package);
+        var expectedCandidateIds = new ApplicationAnswerPackBuilder()
+            .Build(ledger)
+            .SelectMany(pack => pack.CandidateIds)
+            .ToHashSet(StringComparer.Ordinal);
+        var mappedCandidateIds = gateway.MapRequests
+            .SelectMany(GetMapCandidateIds)
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.NotEmpty(expectedCandidateIds);
+        Assert.Equal(expectedCandidateIds, mappedCandidateIds);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadReduceReceivesEveryMapCandidateInStableOrder()
+    {
+        var gateway = new MapReduceTrackingModelGateway(
+            delayForApplication: application => application switch
+            {
+                "Codebeamer" => TimeSpan.FromMilliseconds(60),
+                "Configit" => TimeSpan.FromMilliseconds(45),
+                "SAP" => TimeSpan.FromMilliseconds(30),
+                _ => TimeSpan.FromMilliseconds(5)
+            });
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+            {
+                MaxConcurrentAnswerStages = 2
+            },
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var reducer = Assert.Single(gateway.ReduceRequests);
+        using var reducePayload = JsonDocument.Parse(reducer.Messages[^1].Content);
+        var mapSummaries = reducePayload.RootElement.GetProperty("mapResults")
+            .EnumerateArray()
+            .Select(candidate => candidate.GetProperty("summary").GetString())
+            .ToArray();
+        Assert.Equal(
+            new[] { "Codebeamer", "Configit", "SAP", "Windchill" },
+            mapSummaries);
+        Assert.NotEqual(
+            new[] { "Codebeamer", "Configit", "SAP", "Windchill" },
+            gateway.MapCompletionOrder);
+        Assert.Equal(gateway.MapCallCount, gateway.MapCallsFinishedWhenReducerStarted);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadFinalCitationsResolveAgainstOriginalLedger()
+    {
+        var gateway = new MapReduceTrackingModelGateway(
+            reduceContent:
+                """{"schemaVersion":"answer-v2","summary":"The supported impact is cited from the approved ledger.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["evidence-1"],"sourceIds":["provenance-1"]}],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""");
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains(result.Sources, source =>
+            source.CitationId == "citation-1" && source.SourceSystem == "Codebeamer");
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadMapFailureDoesNotReturnPartialAnswer()
+    {
+        var gateway = new MapReduceTrackingModelGateway(failApplication: "Configit");
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+            {
+                MaxConcurrentAnswerStages = 2
+            },
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
+        Assert.Empty(result.Impacts);
+        Assert.Equal(4, gateway.MapCallCount);
+        Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
+        Assert.Empty(gateway.ReduceRequests);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_NarrowRequestKeepsExistingStageCallCountAndPromptVersion()
+    {
+        var compiler = new TrackingContextCompiler(new ContextBudget(800));
+        var fixture = new Fixture(
+            evidence: MultiRelationshipEvidence(30),
+            contextCompiler: compiler,
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 128000),
+            modelContentFactory: CreateStageAnswer);
+
+        var result = await fixture.Service.AnswerAsync(
+            Request(),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var plan = Assert.IsType<ApprovedContextPlan>(compiler.LastResult?.ApprovedPlan);
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(plan.Stages.Count > 1);
+        Assert.Equal(plan.Stages.Count, fixture.Gateway.CallCount);
+        Assert.All(fixture.Gateway.Requests, modelRequest =>
+        {
+            Assert.Equal("engineering-impact", modelRequest.PromptBundleId);
+            Assert.Equal("v2", modelRequest.PromptBundleVersion);
+        });
+    }
+
+    [Fact]
     public async Task AnswerAsync_ProcessesEveryContextStageBeforeReturningTheCombinedAnswer()
     {
         var compiler = new TrackingContextCompiler(new ContextBudget(800));
@@ -2616,6 +2925,29 @@ public sealed class ImpactAnswerServiceTests
         }
     }
 
+    private sealed class DeniedContextCompiler : IContextCompiler
+    {
+        public ContextCompilationResult Compile(ContextCompilationInput input) =>
+            new(null, CompilationDisposition.Denied, ["synthetic evidence approval denial"]);
+    }
+
+    private sealed class ContextWindowExceededCompiler : IContextCompiler
+    {
+        private readonly ContextCompiler _inner = new();
+
+        public ContextCompilationResult? LastResult { get; private set; }
+
+        public ContextCompilationResult Compile(ContextCompilationInput input)
+        {
+            var result = _inner.Compile(input with
+            {
+                Budget = new ContextBudget(100_000, input.Budget.TokenizerModelName)
+            });
+            LastResult = result with { Disposition = CompilationDisposition.ContextWindowExceeded };
+            return LastResult;
+        }
+    }
+
     private sealed class StubPromptCatalog(
         Func<string, string, PromptBundle> getRequired) : IPromptCatalog
     {
@@ -2766,6 +3098,33 @@ public sealed class ImpactAnswerServiceTests
                     Provider: "plm"))
                 .ToArray()
         };
+    }
+
+    private static EvidenceRetrievalResult FourApplicationEvidence()
+    {
+        var evidence = MultiRelationshipEvidence(4);
+        var applications = new[] { "Codebeamer", "Configit", "SAP", "Windchill" };
+        return evidence with
+        {
+            Sources = evidence.Sources
+                .Select((source, index) => source with { SourceSystem = applications[index] })
+                .ToArray()
+        };
+    }
+
+    private static string GetMapApplicationKey(ModelRequest request)
+    {
+        using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+        return payload.RootElement.GetProperty("applicationKey").GetString()!;
+    }
+
+    private static IReadOnlyList<string> GetMapCandidateIds(ModelRequest request)
+    {
+        using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+        return payload.RootElement.GetProperty("candidateIds")
+            .EnumerateArray()
+            .Select(candidateId => candidateId.GetString()!)
+            .ToArray();
     }
 
     private static string CreateStageAnswer(ModelRequest request)
@@ -3239,6 +3598,139 @@ public sealed class ImpactAnswerServiceTests
                 Interlocked.Decrement(ref _activeCallCount);
             }
         }
+
+        private void UpdateMaximumActiveCalls(int activeCalls)
+        {
+            while (true)
+            {
+                var previousMaximum = Volatile.Read(ref _maximumActiveCalls);
+                if (activeCalls <= previousMaximum ||
+                    Interlocked.CompareExchange(ref _maximumActiveCalls, activeCalls, previousMaximum) == previousMaximum)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    private sealed class MapReduceTrackingModelGateway(
+        Func<string, TimeSpan>? delayForApplication = null,
+        string? failApplication = null,
+        string? reduceContent = null) : IModelGateway
+    {
+        private readonly object _sync = new();
+        private readonly List<ModelRequest> _mapRequests = [];
+        private readonly List<ModelRequest> _reduceRequests = [];
+        private readonly List<string> _mapCompletionOrder = [];
+        private int _mapCallCount;
+        private int _mapFinishedCount;
+        private int _activeCallCount;
+        private int _maximumActiveCalls;
+
+        public int MapCallCount => Volatile.Read(ref _mapCallCount);
+        public int MapFinishedCount => Volatile.Read(ref _mapFinishedCount);
+        public int MapCallsFinishedWhenReducerStarted { get; private set; }
+        public int MaximumActiveCalls => Volatile.Read(ref _maximumActiveCalls);
+        public IReadOnlyList<ModelRequest> MapRequests
+        {
+            get
+            {
+                lock (_sync)
+                    return _mapRequests.ToArray();
+            }
+        }
+
+        public IReadOnlyList<ModelRequest> ReduceRequests
+        {
+            get
+            {
+                lock (_sync)
+                    return _reduceRequests.ToArray();
+            }
+        }
+
+        public IReadOnlyList<string> MapCompletionOrder
+        {
+            get
+            {
+                lock (_sync)
+                    return _mapCompletionOrder.ToArray();
+            }
+        }
+
+        public async Task<ModelResponse> GenerateAsync(
+            ModelRequest request,
+            CancellationToken cancellationToken)
+        {
+            if (request.PromptBundleId == "engineering-impact-map")
+            {
+                var application = GetMapApplicationKey(request);
+                Interlocked.Increment(ref _mapCallCount);
+                var activeCalls = Interlocked.Increment(ref _activeCallCount);
+                UpdateMaximumActiveCalls(activeCalls);
+                lock (_sync)
+                    _mapRequests.Add(request);
+
+                try
+                {
+                    var delay = delayForApplication?.Invoke(application) ?? TimeSpan.FromMilliseconds(10);
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    if (string.Equals(application, failApplication, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("synthetic map failure");
+                    }
+
+                    lock (_sync)
+                        _mapCompletionOrder.Add(application);
+                    return new ModelResponse(
+                        request.RequestContext,
+                        CreateMapContent(application),
+                        "test",
+                        "test-model",
+                        null,
+                        10,
+                        10,
+                        delay);
+                }
+                finally
+                {
+                    Interlocked.Increment(ref _mapFinishedCount);
+                    Interlocked.Decrement(ref _activeCallCount);
+                }
+            }
+
+            if (request.PromptBundleId == "engineering-impact-reduce")
+            {
+                lock (_sync)
+                {
+                    _reduceRequests.Add(request);
+                    MapCallsFinishedWhenReducerStarted = MapFinishedCount;
+                }
+                return new ModelResponse(
+                    request.RequestContext,
+                    reduceContent ?? CreateMapContent("reduced"),
+                    "test",
+                    "test-model",
+                    null,
+                    10,
+                    10,
+                    TimeSpan.FromMilliseconds(1));
+            }
+
+            throw new InvalidOperationException($"Unexpected prompt bundle '{request.PromptBundleId}'.");
+        }
+
+        private static string CreateMapContent(string summary) =>
+            JsonSerializer.Serialize(new
+            {
+                schemaVersion = "answer-v2",
+                summary,
+                impacts = Array.Empty<object>(),
+                facts = Array.Empty<object>(),
+                applicationContexts = Array.Empty<object>(),
+                sourceEvidence = Array.Empty<object>(),
+                warnings = Array.Empty<string>()
+            });
 
         private void UpdateMaximumActiveCalls(int activeCalls)
         {

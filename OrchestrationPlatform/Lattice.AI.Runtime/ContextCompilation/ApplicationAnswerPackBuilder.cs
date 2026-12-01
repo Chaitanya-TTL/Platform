@@ -160,43 +160,153 @@ public sealed class ApplicationAnswerPackBuilder
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        var partitions = new List<IReadOnlyList<string>>();
+        var partitions = new List<ApplicationAnswerPack>();
         var current = new List<string>();
 
         foreach (var candidateId in orderedCandidates)
         {
-            current.Add(candidateId);
-            var candidatePack = CreatePartition(pack, current);
+            var candidatePack = CreatePartition(pack, current.Append(candidateId).ToArray(), partitions.Count);
             if (estimateInputTokens(candidatePack) <= maxInputTokens)
             {
+                current.Add(candidateId);
                 continue;
             }
 
-            if (current.Count == 1)
+            if (current.Count > 0)
             {
-                partitions.Add([candidateId]);
+                partitions.Add(CreatePartition(pack, current, partitions.Count));
                 current.Clear();
             }
-            else
+
+            var singleCandidatePack = CreatePartition(pack, [candidateId], partitions.Count);
+            if (estimateInputTokens(singleCandidatePack) <= maxInputTokens)
             {
-                current.RemoveAt(current.Count - 1);
-                partitions.Add(current.ToArray());
-                current = [candidateId];
-                var oversized = CreatePartition(pack, current);
-                if (estimateInputTokens(oversized) > maxInputTokens)
-                {
-                    partitions.Add(current.ToArray());
-                    current.Clear();
-                }
+                current.Add(candidateId);
+                continue;
             }
+
+            var oversizedPassage = pack.Package.SourceEvidencePassages.FirstOrDefault(passage =>
+                string.Equals(candidateId, $"passage:{passage.PassageId}", StringComparison.Ordinal));
+            if (oversizedPassage is null || string.IsNullOrEmpty(oversizedPassage.Text))
+            {
+                partitions.Add(singleCandidatePack);
+                continue;
+            }
+
+            partitions.AddRange(SplitOversizedPassage(
+                pack,
+                candidateId,
+                oversizedPassage,
+                estimateInputTokens,
+                maxInputTokens,
+                partitions.Count));
         }
 
         if (current.Count > 0)
-            partitions.Add(current.ToArray());
+            partitions.Add(CreatePartition(pack, current, partitions.Count));
 
-        return partitions
-            .Select((candidateIds, index) => CreatePartition(pack, candidateIds, index))
-            .ToArray();
+        return partitions;
+    }
+
+    private static IReadOnlyList<ApplicationAnswerPack> SplitOversizedPassage(
+        ApplicationAnswerPack pack,
+        string candidateId,
+        SourceEvidencePassage passage,
+        Func<ApplicationAnswerPack, int> estimateInputTokens,
+        int maxInputTokens,
+        int partitionOffset)
+    {
+        var textSegments = new List<string>();
+        var offset = 0;
+        while (offset < passage.Text.Length)
+        {
+            var remainingLength = passage.Text.Length - offset;
+            var low = 1;
+            var high = remainingLength;
+            var bestFitLength = 0;
+            while (low <= high)
+            {
+                var candidateLength = low + (high - low) / 2;
+                var candidateSegment = passage.Text.Substring(offset, candidateLength);
+                var candidatePack = CreatePassagePartition(
+                    pack,
+                    candidateId,
+                    passage,
+                    candidateSegment,
+                    textSegments.Count,
+                    int.MaxValue,
+                    partitionOffset + textSegments.Count);
+                if (estimateInputTokens(candidatePack) <= maxInputTokens)
+                {
+                    bestFitLength = candidateLength;
+                    low = candidateLength + 1;
+                }
+                else
+                {
+                    high = candidateLength - 1;
+                }
+            }
+
+            if (bestFitLength == 0)
+                return [CreatePartition(pack, [candidateId], partitionOffset)];
+
+            var segmentLength = bestFitLength;
+            textSegments.Add(passage.Text.Substring(offset, segmentLength));
+            offset += segmentLength;
+        }
+
+        while (true)
+        {
+            var segments = textSegments
+                .Select((text, index) => CreatePassagePartition(
+                    pack,
+                    candidateId,
+                    passage,
+                    text,
+                    index,
+                    textSegments.Count,
+                    partitionOffset + index))
+                .ToArray();
+            var oversizedIndex = Array.FindIndex(
+                segments,
+                segment => estimateInputTokens(segment) > maxInputTokens);
+            if (oversizedIndex < 0 ||
+                textSegments[oversizedIndex].Length <= 1)
+            {
+                return segments;
+            }
+
+            var oversizedText = textSegments[oversizedIndex];
+            var splitPoint = oversizedText.Length / 2;
+            textSegments.RemoveAt(oversizedIndex);
+            textSegments.Insert(oversizedIndex, oversizedText[(splitPoint)..]);
+            textSegments.Insert(oversizedIndex, oversizedText[..splitPoint]);
+        }
+    }
+
+    private static ApplicationAnswerPack CreatePassagePartition(
+        ApplicationAnswerPack pack,
+        string candidateId,
+        SourceEvidencePassage passage,
+        string text,
+        int segmentIndex,
+        int segmentCount,
+        int partitionIndex)
+    {
+        var partition = CreatePartition(pack, [candidateId], partitionIndex);
+        var segment = passage with
+        {
+            Text = text,
+            SegmentIndex = segmentIndex,
+            SegmentCount = segmentCount
+        };
+        return partition with
+        {
+            Package = partition.Package with
+            {
+                SourceEvidencePassages = [segment]
+            }
+        };
     }
 
     private static string ResolvedApplicationKey(string? application)

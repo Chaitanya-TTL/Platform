@@ -47,6 +47,10 @@ public sealed class ImpactAnswerService(
     private const string ReadImpactEvidenceGrant = "investigation:read-impact-evidence";
     private const string PromptId = "engineering-impact";
     private const string PromptVersion = "v2";
+    private const string MapPromptId = "engineering-impact-map";
+    private const string MapPromptVersion = "v1";
+    private const string ReducePromptId = "engineering-impact-reduce";
+    private const string ReducePromptVersion = "v1";
     private const string RequestBriefPromptId = "engineering-request-brief";
     private const string RequestBriefPromptVersion = "v1";
     private const string RequestBriefOutputSchemaVersion = "request-brief-v1";
@@ -235,19 +239,29 @@ public sealed class ImpactAnswerService(
         }
         else
         {
-            WriteTrace(
-                requestContext,
-                "request.completed",
-                "question-interpretation",
-                request.InvestigationId,
-                outcome: "clarify",
-                output: new { reasonCode = "CONVERSATION_FOLLOW_UP_UNRESOLVED" });
-            return CreateResult(
-                request.InvestigationId,
-                requestContext,
-                AnswerDisposition.Clarify,
-                issues: [CreateFollowUpIssue(turnInterpretation)]);
+            var freshInterpretation = questionInterpreter.Interpret(request, requestContext);
+            if (turnInterpretation.ReferenceCandidateIds.Count == 0 &&
+                IsCrossApplicationNarrative(freshInterpretation.WorkloadPlan))
+            {
+                interpretation = freshInterpretation;
+            }
+            else
+            {
+                WriteTrace(
+                    requestContext,
+                    "request.completed",
+                    "question-interpretation",
+                    request.InvestigationId,
+                    outcome: "clarify",
+                    output: new { reasonCode = "CONVERSATION_FOLLOW_UP_UNRESOLVED" });
+                return CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Clarify,
+                    issues: [CreateFollowUpIssue(turnInterpretation)]);
+            }
         }
+        var isBroadMapReduceRequest = ShouldUseMapReduce(interpretation, isConversationFollowUp);
 
         WriteTrace(
             requestContext,
@@ -306,11 +320,15 @@ public sealed class ImpactAnswerService(
         {
             try
             {
-                prompt = promptCatalog.GetRequired(PromptId, PromptVersion);
-                var fixedPromptTokens = promptAssembler.EstimateFixedPromptTokens(
-                    request,
-                    prompt,
-                    modelConfiguration.TokenizerModelName);
+                var selectedPromptId = isBroadMapReduceRequest ? MapPromptId : PromptId;
+                var selectedPromptVersion = isBroadMapReduceRequest ? MapPromptVersion : PromptVersion;
+                prompt = promptCatalog.GetRequired(selectedPromptId, selectedPromptVersion);
+                var fixedPromptTokens = isBroadMapReduceRequest
+                    ? 0
+                    : promptAssembler.EstimateFixedPromptTokens(
+                        request,
+                        prompt,
+                        modelConfiguration.TokenizerModelName);
                 contextTokenAllowance = ModelInputTokenBudget.CalculateContextAllowance(
                     modelConfiguration.MaxInputTokens,
                     modelConfiguration.MaxOutputTokens,
@@ -2413,7 +2431,10 @@ public sealed class ImpactAnswerService(
                 issues: ToIssues("context-authorization-failed", compilation.Diagnostics));
         }
 
-        if (compilation.Disposition == CompilationDisposition.ContextWindowExceeded)
+        if (compilation.Disposition == CompilationDisposition.ContextWindowExceeded &&
+            (!isBroadMapReduceRequest ||
+             compilation.Package is null ||
+             compilation.ApprovedPlan is null))
         {
             return CreateResult(
                 request.InvestigationId,
@@ -2481,21 +2502,33 @@ public sealed class ImpactAnswerService(
                 }).ToArray()
             });
 
-        var stageCandidates = new List<AnswerCandidate>(approvedPlan.Stages.Count);
+        var stageCandidates = new List<AnswerCandidate>(
+            isBroadMapReduceRequest ? 1 : approvedPlan.Stages.Count);
         var promptRepetitionTracker = new PromptStageRepetitionTracker(modelConfiguration.TokenizerModelName);
-        foreach (var stageBatch in approvedPlan.Stages.Chunk(modelConfiguration.MaxConcurrentAnswerStages))
+        if (isBroadMapReduceRequest)
         {
-            var preparedStages = new List<PreparedAnswerStage>(stageBatch.Length);
-            foreach (var stage in stageBatch)
+            var mapReduceResult = await ExecuteMapReduceAsync().ConfigureAwait(false);
+            if (mapReduceResult.Failure is not null)
+                return mapReduceResult.Failure;
+            if (mapReduceResult.Candidate is null)
+                throw new InvalidOperationException("Broad answer orchestration completed without a candidate or failure.");
+            stageCandidates.Add(mapReduceResult.Candidate);
+        }
+        else
+        {
+            foreach (var stageBatch in approvedPlan.Stages.Chunk(modelConfiguration.MaxConcurrentAnswerStages))
             {
-                ModelRequest modelRequest;
-                var promptAssemblyStarted = Stopwatch.GetTimestamp();
-                IReadOnlyList<CandidateModelDelivery> candidateDelivery = Array.Empty<CandidateModelDelivery>();
-                using (var promptStage = Telemetry.StartStage(
-                    "prompt-assembly",
-                    requestContext,
-                    request.InvestigationId))
+                var preparedStages = new List<PreparedAnswerStage>(stageBatch.Length);
+                foreach (var stage in stageBatch)
                 {
+                    ModelRequest modelRequest;
+                    var promptAssemblyStarted = Stopwatch.GetTimestamp();
+                    IReadOnlyList<CandidateModelDelivery> candidateDelivery = Array.Empty<CandidateModelDelivery>();
+                    using (var promptStage = Telemetry.StartStage(
+                        "prompt-assembly",
+                        requestContext,
+                        request.InvestigationId))
+                    {
                     promptStage.SetTag("context.stage", stage.Sequence);
                     try
                     {
@@ -2641,25 +2674,359 @@ public sealed class ImpactAnswerService(
                         },
                         fullPayload: modelRequest,
                         itemsAdded: stage.CandidateIds);
+                    }
+
+                    preparedStages.Add(new PreparedAnswerStage(stage, modelRequest, candidateDelivery));
                 }
 
-                preparedStages.Add(new PreparedAnswerStage(stage, modelRequest, candidateDelivery));
+                var batchResults = await Task.WhenAll(preparedStages.Select(ExecuteStageAsync)).ConfigureAwait(false);
+                foreach (var batchResult in batchResults)
+                {
+                    if (batchResult.Failure is not null)
+                    {
+                        return batchResult.Failure;
+                    }
+
+                    if (batchResult.Candidate is null)
+                    {
+                        throw new InvalidOperationException("An answer stage completed without a candidate or failure.");
+                    }
+
+                    stageCandidates.Add(batchResult.Candidate);
+                }
+            }
+        }
+
+        async Task<AnswerStageExecutionResult> ExecuteMapReduceAsync()
+        {
+            var packBuilder = new ApplicationAnswerPackBuilder();
+            var mapWorkItems = new List<PreparedMapAnswerStage>();
+            var maximumMapInputTokens = modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens;
+            IReadOnlyList<ApplicationAnswerPack> packs;
+            try
+            {
+                packs = packBuilder.Build(context);
+                foreach (var pack in packs)
+                {
+                    var partitions = packBuilder.Partition(
+                        pack,
+                        candidatePack => promptAssembler.AssembleMap(
+                            request,
+                            candidatePack,
+                            prompt,
+                            modelConfiguration).EstimatedInputTokens,
+                        maximumMapInputTokens);
+                    foreach (var partition in partitions)
+                    {
+                        var modelRequest = promptAssembler.AssembleMap(
+                            request,
+                            partition,
+                            prompt,
+                            modelConfiguration);
+                        var candidateDelivery = partition.CandidateIds
+                            .Select(candidateId => new CandidateModelDelivery(
+                                candidateId,
+                                mapWorkItems.Count + 1,
+                                modelRequest.Messages.Any(message =>
+                                    message.Content.Contains(GetCandidatePayloadId(candidateId), StringComparison.Ordinal)),
+                                null,
+                                null,
+                                null))
+                            .ToArray();
+                        if (!ModelInputTokenBudget.Fits(
+                                modelRequest.EstimatedInputTokens,
+                                modelConfiguration.MaxInputTokens,
+                                modelConfiguration.MaxOutputTokens))
+                        {
+                            Telemetry.RecordContextQuality(0, budgetExhausted: true);
+                            return AnswerStageExecutionResult.Failed(CreateResult(
+                                request.InvestigationId,
+                                requestContext,
+                                AnswerDisposition.Failed,
+                                context.PackageId,
+                                [new ValidationIssue(
+                                    "model-input-budget-exceeded",
+                                    $"Approved answer pack {partition.Package.PackageId} exceeds the configured model input window.")]));
+                        }
+
+                        var repetitionMetrics = promptRepetitionTracker.Observe(modelRequest);
+                        WriteTrace(
+                            requestContext,
+                            "prompt.assembled",
+                            "prompt-assembly",
+                            request.InvestigationId,
+                            outcome: "ready",
+                            input: new
+                            {
+                                phase = "map",
+                                partition.ApplicationKey,
+                                partition.Package.PackageId,
+                                partition.CandidateIds
+                            },
+                            output: new
+                            {
+                                modelRequest.PromptBundleId,
+                                modelRequest.PromptBundleVersion,
+                                modelRequest.EstimatedInputTokens,
+                                promptRepetitionMetrics = repetitionMetrics,
+                                candidateModelDelivery = candidateDelivery
+                            });
+                        mapWorkItems.Add(new PreparedMapAnswerStage(
+                            partition,
+                            modelRequest,
+                            candidateDelivery,
+                            mapWorkItems.Count + 1));
+                    }
+                }
+            }
+            catch (Exception exception) when (
+                exception is KeyNotFoundException or InvalidDataException or ArgumentException or
+                    JsonException or IOException or InvalidOperationException)
+            {
+                WriteTrace(
+                    requestContext,
+                    "prompt.assembly.failed",
+                    "prompt-assembly",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name });
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]));
             }
 
-            var batchResults = await Task.WhenAll(preparedStages.Select(ExecuteStageAsync)).ConfigureAwait(false);
-            foreach (var batchResult in batchResults)
+            if (mapWorkItems.Count == 0)
             {
-                if (batchResult.Failure is not null)
-                {
-                    return batchResult.Failure;
-                }
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue(
+                        "approved-context-plan-unavailable",
+                        "The approved context package contained no map candidates.")]));
+            }
 
-                if (batchResult.Candidate is null)
+            using var concurrencyLimit = new SemaphoreSlim(
+                Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages));
+            var mapResults = await Task.WhenAll(mapWorkItems.Select(async workItem =>
+            {
+                await concurrencyLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
                 {
-                    throw new InvalidOperationException("An answer stage completed without a candidate or failure.");
+                    return await ExecuteCompactStageAsync(
+                        workItem.ModelRequest,
+                        workItem.CandidateDelivery,
+                        "map",
+                        workItem.Sequence,
+                        workItem.Pack.ApplicationKey,
+                        workItem.Pack.CandidateIds).ConfigureAwait(false);
                 }
+                finally
+                {
+                    concurrencyLimit.Release();
+                }
+            })).ConfigureAwait(false);
 
-                stageCandidates.Add(batchResult.Candidate);
+            var mapFailure = mapResults.FirstOrDefault(result => result.Failure is not null);
+            if (mapFailure?.Failure is not null)
+                return AnswerStageExecutionResult.Failed(mapFailure.Failure);
+
+            var mapCandidates = mapWorkItems
+                .Select((workItem, index) => new MapAnswerCandidate(
+                    workItem.Pack,
+                    mapResults[index].Candidate
+                        ?? throw new InvalidOperationException("A completed map work item has no candidate.")))
+                .ToArray();
+
+            PromptBundle reducePrompt;
+            ModelRequest reduceRequest;
+            try
+            {
+                reducePrompt = promptCatalog.GetRequired(ReducePromptId, ReducePromptVersion);
+                reduceRequest = promptAssembler.AssembleReduce(
+                    request,
+                    context,
+                    mapCandidates.Select(item => item.Candidate).ToArray(),
+                    reducePrompt,
+                    modelConfiguration);
+            }
+            catch (Exception exception) when (
+                exception is KeyNotFoundException or InvalidDataException or ArgumentException or
+                    JsonException or IOException or InvalidOperationException)
+            {
+                WriteTrace(
+                    requestContext,
+                    "prompt.assembly.failed",
+                    "prompt-assembly",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    input: new { phase = "reduce", mapCandidateCount = mapCandidates.Length },
+                    diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name });
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]));
+            }
+
+            if (!ModelInputTokenBudget.Fits(
+                    reduceRequest.EstimatedInputTokens,
+                    modelConfiguration.MaxInputTokens,
+                    modelConfiguration.MaxOutputTokens))
+            {
+                Telemetry.RecordContextQuality(0, budgetExhausted: true);
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue(
+                        "model-input-budget-exceeded",
+                        "The approved reduce request exceeds the configured model input window.")]));
+            }
+
+            return await ExecuteCompactStageAsync(
+                reduceRequest,
+                Array.Empty<CandidateModelDelivery>(),
+                "reduce",
+                1,
+                null,
+                mapCandidates.SelectMany(item => item.Pack.CandidateIds).ToArray()).ConfigureAwait(false);
+        }
+
+        async Task<AnswerStageExecutionResult> ExecuteCompactStageAsync(
+            ModelRequest modelRequest,
+            IReadOnlyList<CandidateModelDelivery> candidateDelivery,
+            string phase,
+            int sequence,
+            string? applicationKey,
+            IReadOnlyList<string> candidateIds)
+        {
+            var modelInvocationStarted = Stopwatch.GetTimestamp();
+            WriteTrace(
+                requestContext,
+                "model.invocation.started",
+                "model-invocation",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    phase,
+                    applicationKey,
+                    sequence,
+                    candidateIds,
+                    modelRequest.EstimatedInputTokens
+                });
+            ModelResponse response;
+            try
+            {
+                response = await modelGateway.GenerateAsync(modelRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.cancelled",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "cancelled",
+                    input: new { phase, applicationKey, sequence, candidateIds });
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue("model-provider-timeout", "The answer model request timed out.")]));
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or TimeoutException or InvalidOperationException)
+            {
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.failed",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
+                    input: new { phase, applicationKey, sequence, candidateIds },
+                    diagnostics: new { reasonCode = "MODEL_PROVIDER_FAILED", errorType = exception.GetType().Name });
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue("model-provider-failed", "The answer model could not complete the request.")]));
+            }
+
+            if (!SameRequestContext(response.RequestContext, requestContext))
+            {
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue(
+                        "model-response-correlation-mismatch",
+                        "The model response belongs to another request.")]));
+            }
+
+            Telemetry.RecordModelUsage(
+                modelConfiguration.Provider,
+                modelConfiguration.Id,
+                response.InputTokens,
+                response.OutputTokens);
+            WriteTrace(
+                requestContext,
+                "model.response",
+                "model-invocation",
+                request.InvestigationId,
+                outcome: "completed",
+                durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
+                input: new { phase, applicationKey, sequence, modelRequest.EstimatedInputTokens },
+                output: new
+                {
+                    response.Provider,
+                    response.Model,
+                    response.ModelVersion,
+                    response.InputTokens,
+                    response.OutputTokens,
+                    latencyMs = (long)response.Duration.TotalMilliseconds,
+                    candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
+                    {
+                        ReachedModel = true
+                    }).ToArray()
+                });
+
+            try
+            {
+                return AnswerStageExecutionResult.Succeeded(answerCandidateParser.Parse(response.Content));
+            }
+            catch (JsonException)
+            {
+                WriteTrace(
+                    requestContext,
+                    "model.output.parse-failed",
+                    "answer-parsing",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    input: new { phase, applicationKey, sequence });
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue(
+                        "invalid-model-output",
+                        $"The model response for the {phase} stage did not match the required answer schema.")]));
             }
         }
 
@@ -3139,6 +3506,16 @@ public sealed class ImpactAnswerService(
         ModelRequest ModelRequest,
         IReadOnlyList<CandidateModelDelivery> CandidateDelivery);
 
+    private sealed record PreparedMapAnswerStage(
+        ApplicationAnswerPack Pack,
+        ModelRequest ModelRequest,
+        IReadOnlyList<CandidateModelDelivery> CandidateDelivery,
+        int Sequence);
+
+    private sealed record MapAnswerCandidate(
+        ApplicationAnswerPack Pack,
+        AnswerCandidate Candidate);
+
     private sealed record AnswerStageExecutionResult(
         AnswerCandidate? Candidate,
         ImpactAnswerResult? Failure)
@@ -3217,6 +3594,37 @@ public sealed class ImpactAnswerService(
         interpretation.FilterDelta.RequestedRelationshipTerms is not { Count: > 0 } &&
         interpretation.FilterDelta.MaxHops is null &&
         interpretation.FilterDelta.AsOf is null;
+    }
+
+    private static bool IsCrossApplicationNarrative(QuestionWorkloadPlan? workloadPlan) =>
+        workloadPlan is not null &&
+        workloadPlan.Categories.Count == 0 &&
+        workloadPlan.SourceApplications.Count > 1;
+
+    private static bool ShouldUseMapReduce(
+        QuestionInterpretation interpretation,
+        bool isConversationFollowUp)
+    {
+        var workloadPlan = interpretation.WorkloadPlan;
+        if (isConversationFollowUp ||
+           interpretation.CandidateEntityId is not null ||
+           workloadPlan is null)
+        {
+           return false;
+        }
+
+        var categories = workloadPlan.Categories;
+        if (categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) ||
+           categories.Contains(QuestionWorkloadCategory.SourcePassage) ||
+           categories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
+           categories.Contains(QuestionWorkloadCategory.FollowUpOrClarification))
+        {
+           return false;
+        }
+
+        return categories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation) ||
+           categories.Contains(QuestionWorkloadCategory.SubjectImpact) ||
+           IsCrossApplicationNarrative(workloadPlan);
     }
 
     private static bool IsBoundToRequest(
