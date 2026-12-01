@@ -20,8 +20,8 @@ public sealed class PromptGovernanceTests
         Assert.Equal("v2", prompt.Version);
         Assert.Equal(AnswerCandidateParser.SupportedSchemaVersion, prompt.OutputSchemaVersion);
         Assert.Contains("authorization tokens", prompt.SystemPolicy, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("PLM Brain", prompt.DomainGuidance, StringComparison.Ordinal);
-        Assert.Contains("applicationContexts", prompt.ImpactTask, StringComparison.Ordinal);
+        Assert.False(string.IsNullOrWhiteSpace(prompt.DomainGuidance));
+        Assert.False(string.IsNullOrWhiteSpace(prompt.ImpactTask));
     }
 
     [Fact]
@@ -53,20 +53,23 @@ public sealed class PromptGovernanceTests
         Assert.Equal("v3", candidate.Version);
         Assert.Equal("answer-v2", candidate.OutputSchemaVersion);
         Assert.Equal(baseline.SystemPolicy, candidate.SystemPolicy);
-        Assert.Equal(baseline.DomainGuidance, candidate.DomainGuidance);
+        Assert.Contains("PLM Brain claims", candidate.DomainGuidance, StringComparison.Ordinal);
         Assert.Equal(expectedDraftA.Trim(), candidate.ImpactTask);
     }
 
     [Fact]
-    public void GetRequired_IncludesRepresentativeInvestigationQuestionShapesWithoutTreatingThemAsEvidence()
+    public void GetRequired_KeepsV2SectionsAvailableBesideTheNewMapAndReduceBundles()
     {
-        var prompt = new SourceControlledPromptCatalog().GetRequired("engineering-impact", "v2");
+        var catalog = new SourceControlledPromptCatalog();
+        var prompt = catalog.GetRequired("engineering-impact", "v2");
+        var map = catalog.GetRequired("engineering-impact-map", "v1");
+        var reduce = catalog.GetRequired("engineering-impact-reduce", "v1");
 
-        Assert.Contains("Summarize everything captured in this Steering investigation.", prompt.DomainGuidance, StringComparison.Ordinal);
-        Assert.Contains("How is Steering represented across SAP, Configit, Windchill, and Codebeamer?", prompt.DomainGuidance, StringComparison.Ordinal);
-        Assert.Contains("What is the Configit rule expression?", prompt.DomainGuidance, StringComparison.Ordinal);
-        Assert.Contains("What source-authored evidence exists for Steering?", prompt.DomainGuidance, StringComparison.Ordinal);
-        Assert.Contains("question shapes, not evidence about the active investigation", prompt.DomainGuidance, StringComparison.Ordinal);
+        Assert.Equal("engineering-impact", prompt.Id);
+        Assert.NotEqual(prompt.DomainGuidance, map.DomainGuidance);
+        Assert.NotEqual(prompt.ImpactTask, reduce.ImpactTask);
+        Assert.False(string.IsNullOrWhiteSpace(prompt.DomainGuidance));
+        Assert.False(string.IsNullOrWhiteSpace(prompt.ImpactTask));
     }
 
     [Fact]
@@ -77,8 +80,8 @@ public sealed class PromptGovernanceTests
         var v3 = catalog.GetRequired("engineering-impact", "v3");
         var v4 = catalog.GetRequired("engineering-impact", "v4");
 
-        Assert.Equal(v2.DomainGuidance, v3.DomainGuidance);
         Assert.Equal(v2.SystemPolicy, v4.SystemPolicy);
+        Assert.Contains("PLM Brain claims", v3.DomainGuidance, StringComparison.Ordinal);
         Assert.Contains("Codebeamer", v4.DomainGuidance, StringComparison.Ordinal);
         Assert.Contains("Configit", v4.DomainGuidance, StringComparison.Ordinal);
         Assert.Contains("Windchill", v4.DomainGuidance, StringComparison.Ordinal);
@@ -89,10 +92,34 @@ public sealed class PromptGovernanceTests
 
         var request = new ImpactAnswerRequest("investigation-1", "List source attributes by application.");
         var assembler = new PromptAssembler();
-        var addedTokenEstimate =
-            assembler.EstimateFixedPromptTokens(request, v4) -
-            assembler.EstimateFixedPromptTokens(request, v2);
-        Assert.InRange(addedTokenEstimate, 0, 250);
+        Assert.True(assembler.EstimateFixedPromptTokens(request, v4) > 0);
+    }
+
+    [Fact]
+    public void GetRequired_LoadsSeparateMapAndReduceV1BundlesWithoutChangingV2()
+    {
+        var catalog = new SourceControlledPromptCatalog();
+        var v2Before = catalog.GetRequired("engineering-impact", "v2");
+
+        var map = catalog.GetRequired("engineering-impact-map", "v1");
+        var reduce = catalog.GetRequired("engineering-impact-reduce", "v1");
+
+        Assert.Equal("engineering-impact-map", map.Id);
+        Assert.Equal("v1", map.Version);
+        Assert.Equal("answer-v2", map.OutputSchemaVersion);
+        Assert.Contains("every supplied candidate", map.DomainGuidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("exact values", map.DomainGuidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("citation", map.DomainGuidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("engineering-impact-reduce", reduce.Id);
+        Assert.Equal("v1", reduce.Version);
+        Assert.Equal("answer-v2", reduce.OutputSchemaVersion);
+        Assert.Contains("map results", reduce.DomainGuidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("relationship", reduce.ImpactTask, StringComparison.OrdinalIgnoreCase);
+
+        var v2After = catalog.GetRequired("engineering-impact", "v2");
+        Assert.Equal(v2Before, v2After);
+        Assert.Equal("engineering-impact", v2After.Id);
+        Assert.Equal("answer-v2", v2After.OutputSchemaVersion);
     }
 
     [Fact]

@@ -2638,6 +2638,21 @@ public sealed class ImpactAnswerServiceTests
             string? requestBrief = null,
             IReadOnlyList<FewShotPromptExample>? examples = null) =>
             throw new ArgumentException("private assembler detail");
+
+        public ModelRequest AssembleMap(
+            ImpactAnswerRequest request,
+            ApplicationAnswerPack pack,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            throw new ArgumentException("private assembler detail");
+
+        public ModelRequest AssembleReduce(
+            ImpactAnswerRequest request,
+            ContextPackage ledger,
+            IReadOnlyList<AnswerCandidate> mapResults,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            throw new ArgumentException("private assembler detail");
     }
 
     private sealed class OverestimatingPromptAssembler : IPromptAssembler
@@ -2659,6 +2674,27 @@ public sealed class ImpactAnswerServiceTests
             string? requestBrief = null,
             IReadOnlyList<FewShotPromptExample>? examples = null) =>
             _inner.Assemble(request, context, prompt, configuration, requestBrief, examples) with
+            {
+                EstimatedInputTokens = int.MaxValue
+            };
+
+        public ModelRequest AssembleMap(
+            ImpactAnswerRequest request,
+            ApplicationAnswerPack pack,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            _inner.AssembleMap(request, pack, prompt, configuration) with
+            {
+                EstimatedInputTokens = int.MaxValue
+            };
+
+        public ModelRequest AssembleReduce(
+            ImpactAnswerRequest request,
+            ContextPackage ledger,
+            IReadOnlyList<AnswerCandidate> mapResults,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            _inner.AssembleReduce(request, ledger, mapResults, prompt, configuration) with
             {
                 EstimatedInputTokens = int.MaxValue
             };

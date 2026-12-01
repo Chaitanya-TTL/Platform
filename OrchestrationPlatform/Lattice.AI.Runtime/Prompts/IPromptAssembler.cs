@@ -1,6 +1,8 @@
+using Lattice.AI.Runtime.Contracts.Answers;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Generation;
 using Lattice.AI.Runtime.Contracts.Requests;
+using Lattice.AI.Runtime.ContextCompilation;
 
 namespace Lattice.AI.Runtime.Prompts;
 
@@ -19,4 +21,17 @@ public interface IPromptAssembler
         ModelConfiguration configuration,
         string? requestBrief = null,
         IReadOnlyList<FewShotPromptExample>? examples = null);
+
+    ModelRequest AssembleMap(
+        ImpactAnswerRequest request,
+        ApplicationAnswerPack pack,
+        PromptBundle prompt,
+        ModelConfiguration configuration);
+
+    ModelRequest AssembleReduce(
+        ImpactAnswerRequest request,
+        ContextPackage ledger,
+        IReadOnlyList<AnswerCandidate> mapResults,
+        PromptBundle prompt,
+        ModelConfiguration configuration);
 }

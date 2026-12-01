@@ -1,0 +1,3 @@
+Answer the current question using the ordered map results only. Produce one coherent answer, preserving exact structured values and the original identifiers and citation linkage supplied by the maps. Include relevant findings from every map result and retain material uncertainty or conflict.
+
+Return exactly one JSON object with answer-v2 fields and shapes: schemaVersion, summary, impacts, facts, applicationContexts, sourceEvidence, warnings. Use no additional fields. Preserve exact values and identifiers in structured arrays. Do not invent facts, citations, or stronger cross-application relationships than the supplied evidence supports.

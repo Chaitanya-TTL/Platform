@@ -1,0 +1,3 @@
+Answer the current question for the supplied application pack. Produce a concise finding while preserving all candidate-backed facts and material caveats needed by the cross-application synthesis. Include exact values and the original fact, claim, candidate, passage, evidence, citation, and source identifiers in their corresponding structured fields. Do not invent relationships or citations.
+
+Return exactly one JSON object with answer-v2 fields and shapes: schemaVersion, summary, impacts, facts, applicationContexts, sourceEvidence, warnings. Use no additional fields. Preserve exact values in facts and all supplied evidence/source IDs. Do not print internal identifiers in the readable summary; retain them in structured fields.

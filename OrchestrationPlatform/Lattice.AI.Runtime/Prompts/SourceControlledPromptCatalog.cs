@@ -6,23 +6,29 @@ namespace Lattice.AI.Runtime.Prompts;
 public sealed class SourceControlledPromptCatalog : IPromptCatalog
 {
     private const string PromptId = "engineering-impact";
+    private const string MapPromptId = "engineering-impact-map";
+    private const string ReducePromptId = "engineering-impact-reduce";
     private const string Version2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v2.";
     private const string Version3ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v3.";
     private const string Version4ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v4.";
+    private const string MapV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.map.v1.";
+    private const string ReduceV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.reduce.v1.";
 
     public PromptBundle GetRequired(string id, string version)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
 
-        var resourcePrefix = version switch
+        var resourcePrefix = (id, version) switch
         {
-            "v2" => Version2ResourcePrefix,
-            "v3" => Version3ResourcePrefix,
-            "v4" => Version4ResourcePrefix,
+            (PromptId, "v2") => Version2ResourcePrefix,
+            (PromptId, "v3") => Version3ResourcePrefix,
+            (PromptId, "v4") => Version4ResourcePrefix,
+            (MapPromptId, "v1") => MapV1ResourcePrefix,
+            (ReducePromptId, "v1") => ReduceV1ResourcePrefix,
             _ => null
         };
-        if (!string.Equals(id, PromptId, StringComparison.Ordinal) || resourcePrefix is null)
+        if (resourcePrefix is null)
         {
             throw new KeyNotFoundException($"Prompt bundle '{id}/{version}' is not available.");
         }
@@ -35,7 +41,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         var manifestVersion = RequiredString(root, "version");
         var outputSchemaVersion = RequiredString(root, "outputSchemaVersion");
 
-        if (!string.Equals(manifestId, PromptId, StringComparison.Ordinal) ||
+        if (!string.Equals(manifestId, id, StringComparison.Ordinal) ||
             !string.Equals(manifestVersion, version, StringComparison.Ordinal))
         {
             throw new InvalidDataException("The embedded prompt manifest does not match its catalog ID and version.");
@@ -57,7 +63,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
         }
 
         return new PromptBundle(
-            PromptId,
+            id,
             version,
             outputSchemaVersion,
             ReadResource(resourcePrefix, "system-policy.md"),

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Lattice.AI.Runtime.Contracts.Answers;
 using Lattice.AI.Runtime.Contracts.Conversation;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Evidence;
@@ -7,6 +8,7 @@ using Lattice.AI.Runtime.Contracts.Generation;
 using Lattice.AI.Runtime.Generation;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
+using Lattice.AI.Runtime.ContextCompilation;
 using Lattice.AI.Runtime.Prompts;
 
 namespace Lattice.AI.Runtime.Tests.Prompts;
@@ -697,6 +699,216 @@ public sealed class PromptAssemblerTests
             changedRevision.RepeatedSourceMetadataCount);
         Assert.True(repeatedStage.RepeatedContentUtf8Bytes > 0);
         Assert.True(repeatedStage.RepeatedProvenanceEstimatedTokens > 0);
+    }
+
+    [Fact]
+    public void AssembleMap_PreservesEveryCandidateAndItsExactValuesAndSourceLinkage()
+    {
+        var claim = new ImpactClaim(
+            "claim-map",
+            "A supported relationship.",
+            ["part-1"],
+            ["relationship-1"],
+            ["claim-evidence-1"],
+            "Source-backed rationale.",
+            0.8);
+        var fact = Fact() with
+        {
+            ExactSourceValue = JsonDocument.Parse("""{"amount":2.5,"unit":"kg"}""").RootElement.Clone(),
+            NormalizedValue = JsonDocument.Parse("2.5").RootElement.Clone(),
+            Dimensions = [new EngineeringFactDimension(
+                "dimension-1",
+                "Length",
+                JsonDocument.Parse("12").RootElement.Clone(),
+                EngineeringFactValueType.Quantity,
+                "mm")]
+        };
+        var participation = Participation();
+        var passage = new SourceEvidencePassage(
+            "passage-map",
+            "record-map",
+            "investigation-1",
+            1,
+            "Windchill",
+            "native-record-map",
+            ["part-1"],
+            "revision-A",
+            "requirements[0].description",
+            "Source passage body.",
+            ["passage-evidence-1"],
+            "provenance-map",
+            "decision-private",
+            "current",
+            "keyword",
+            0.9,
+            "index-v1",
+            "embedding-v1")
+        {
+            CitationIds = ["passage-citation-1"],
+            SnapshotLifecycle = "active",
+            SnapshotCompleteness = "partial",
+            SegmentIndex = 0,
+            SegmentCount = 1
+        };
+        var ledger = ContextPackage([claim]) with
+        {
+            EngineeringFacts = [fact],
+            ApplicationParticipation = [participation],
+            SourceEvidencePassages = [passage],
+            Sources =
+            [
+                new EvidenceSourceReference(
+                    "fact-evidence-1",
+                    "engineering-fact",
+                    "Windchill",
+                    "WT-PART-1",
+                    "revision-A",
+                    "weight",
+                    null,
+                    "fact-provenance-1",
+                    "decision-private",
+                    "fact-citation-1",
+                    "source-authoritative",
+                    "windchill-synthetic")
+            ]
+        };
+        var pack = new ApplicationAnswerPack(
+            "Windchill",
+            ledger,
+            ["claim:claim-map", "fact:fact-1", "application:participation-1", "passage:passage-map"]);
+        var request = new ImpactAnswerRequest("investigation-1", "What evidence supports the part details?");
+        var prompt = new PromptBundle(
+            "engineering-impact-map",
+            "v1",
+            "answer-v2",
+            "Map policy.",
+            "Map domain guidance.",
+            "Map task.");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+        IPromptAssembler assembler = new PromptAssembler();
+
+        var modelRequest = assembler.AssembleMap(request, pack, prompt, configuration);
+
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+        var root = userJson.RootElement;
+        var serializedPackage = root.GetProperty("contextPackage");
+        var serializedFact = Assert.Single(serializedPackage.GetProperty("engineeringFacts").EnumerateArray());
+        var serializedParticipation = Assert.Single(serializedPackage.GetProperty("applicationParticipation").EnumerateArray());
+        var serializedPassage = Assert.Single(serializedPackage.GetProperty("sourceEvidencePassages").EnumerateArray());
+
+        Assert.Same(ledger.RequestContext, modelRequest.RequestContext);
+        Assert.Equal("model-config", modelRequest.ModelConfigurationId);
+        Assert.Equal("answer-v2", modelRequest.OutputSchemaVersion);
+        Assert.Equal(ledger.PackageId, modelRequest.ContextPackageId);
+        Assert.Equal(request.Question, root.GetProperty("question").GetString());
+        Assert.Equal("Windchill", root.GetProperty("applicationKey").GetString());
+        Assert.Equal(pack.CandidateIds, root.GetProperty("candidateIds").EnumerateArray()
+            .Select(candidate => candidate.GetString()));
+        Assert.Equal("fact-evidence-1", serializedFact.GetProperty("evidenceIds")[0].GetString());
+        Assert.Equal("fact-citation-1", serializedFact.GetProperty("citationIds")[0].GetString());
+        Assert.Equal("""{"amount":2.5,"unit":"kg"}""", serializedFact.GetProperty("exactSourceValue").GetRawText());
+        Assert.Equal("2.5", serializedFact.GetProperty("normalizedValue").GetRawText());
+        Assert.Equal(12, serializedFact.GetProperty("dimensions")[0].GetProperty("exactValue").GetInt32());
+        Assert.Equal("kg", serializedFact.GetProperty("unit").GetString());
+        Assert.Equal("claim-evidence-1", serializedPackage.GetProperty("claims")[0].GetProperty("evidenceIds")[0].GetString());
+        Assert.Equal("participation-citation-1", serializedParticipation.GetProperty("citationIds")[0].GetString());
+        Assert.Equal("passage-citation-1", serializedPassage.GetProperty("citationIds")[0].GetString());
+        Assert.Equal("Source passage body.", serializedPassage.GetProperty("text").GetString());
+        Assert.Equal("fact-citation-1", serializedPackage.GetProperty("sources")[0].GetProperty("citationId").GetString());
+        Assert.DoesNotContain("decision-private", userMessage.Content, StringComparison.Ordinal);
+        Assert.Equal(
+            ModelInputTokenBudget.EstimateInputTokens(modelRequest.Messages, configuration.TokenizerModelName),
+            modelRequest.EstimatedInputTokens);
+        Assert.True(modelRequest.EstimatedInputTokens > 0);
+    }
+
+    [Fact]
+    public void AssembleReduce_PreservesMapResultOrderAndDoesNotResendLedgerEvidence()
+    {
+        var ledger = ContextPackage() with
+        {
+            EngineeringFacts = [Fact()],
+            SourceEvidencePassages =
+            [
+                new SourceEvidencePassage(
+                    "original-passage",
+                    "original-record",
+                    "investigation-1",
+                    1,
+                    "Windchill",
+                    "WT-PART-1",
+                    ["part-1"],
+                    "revision-A",
+                    "description",
+                    "Original passage payload must stay out of reduce.",
+                    ["original-evidence"],
+                    "original-provenance",
+                    "decision-private",
+                    "current",
+                    "keyword",
+                    0.7,
+                    null,
+                    null)
+            ]
+        };
+        var firstResult = new AnswerCandidate("First map result.", [], [])
+        {
+            Facts =
+            [
+                new AnswerFactAssertion(
+                    "fact-1",
+                    JsonDocument.Parse("\"2.5\"").RootElement.Clone(),
+                    ["fact-evidence-1"],
+                    ["fact-citation-1"])
+            ]
+        };
+        var secondResult = new AnswerCandidate(
+            "Second map result.",
+            [new AnswerImpact("claim-2", "Supported impact.", ["impact-evidence-2"], ["impact-citation-2"])],
+            ["Material uncertainty."]);
+        var prompt = new PromptBundle(
+            "engineering-impact-reduce",
+            "v1",
+            "answer-v2",
+            "Reduce policy.",
+            "Reduce domain guidance.",
+            "Reduce task.");
+        var request = new ImpactAnswerRequest("investigation-1", "Summarize across applications.");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+        IPromptAssembler assembler = new PromptAssembler();
+
+        var modelRequest = assembler.AssembleReduce(
+            request,
+            ledger,
+            [firstResult, secondResult],
+            prompt,
+            configuration);
+
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+        var root = userJson.RootElement;
+        var serializedResults = root.GetProperty("mapResults").EnumerateArray().ToArray();
+
+        Assert.Same(ledger.RequestContext, modelRequest.RequestContext);
+        Assert.Equal("model-config", modelRequest.ModelConfigurationId);
+        Assert.Equal("answer-v2", modelRequest.OutputSchemaVersion);
+        Assert.Equal(ledger.PackageId, modelRequest.ContextPackageId);
+        Assert.Equal(request.Question, root.GetProperty("question").GetString());
+        Assert.Equal(new[] { "First map result.", "Second map result." },
+            serializedResults.Select(result => result.GetProperty("summary").GetString()));
+        Assert.Equal("2.5", serializedResults[0].GetProperty("facts")[0].GetProperty("exactValue").GetString());
+        Assert.Equal("claim-2", serializedResults[1].GetProperty("impacts")[0].GetProperty("claimId").GetString());
+        Assert.Equal("Material uncertainty.", serializedResults[1].GetProperty("warnings")[0].GetString());
+        Assert.False(root.TryGetProperty("contextPackage", out _));
+        Assert.DoesNotContain("original-passage", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Original passage payload must stay out of reduce.", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("exactSourceValue", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("decision-private", userMessage.Content, StringComparison.Ordinal);
+        Assert.Equal(
+            ModelInputTokenBudget.EstimateInputTokens(modelRequest.Messages, configuration.TokenizerModelName),
+            modelRequest.EstimatedInputTokens);
+        Assert.True(modelRequest.EstimatedInputTokens > 0);
     }
 
     private static PromptBundle PromptBundle(
