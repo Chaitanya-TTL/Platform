@@ -17,6 +17,26 @@ public sealed class WindchillSapRelationshipCatalogProvider
         "WC_SAP_MATERIAL_TYPE_TAXONOMY",
     };
 
+    private static readonly IReadOnlyDictionary<string, string> RequiredEvidenceStatuses =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["WC_SAP_PART_MATERIAL"] = "project-assumption",
+            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "unverified-context",
+            ["WC_SAP_PART_TO_STOCK"] = "source-authoritative",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "non-causal",
+            ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "mapping-required",
+        };
+
+    private static readonly IReadOnlyDictionary<string, string> RequiredJoinStrategies =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["WC_SAP_PART_MATERIAL"] = "validated-mapping-evidence",
+            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "none-context-only",
+            ["WC_SAP_PART_TO_STOCK"] = "explicit-part-to-material-mapping-evidence",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "explicit-change-part-and-part-material-mapping-evidence",
+            ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "governed-taxonomy-mapping",
+        };
+
     public static WindchillSapRelationshipCatalog GetRequired()
     {
         using var stream = typeof(WindchillSapRelationshipCatalogProvider).Assembly
@@ -81,6 +101,35 @@ public sealed class WindchillSapRelationshipCatalogProvider
             {
                 throw new InvalidDataException("Relationship catalog entries must not use graph-edge join strategies.");
             }
+
+            if (!RequiredEvidenceStatuses.TryGetValue(rule.RuleId, out var requiredStatus) ||
+                rule.EvidenceStatus != requiredStatus)
+            {
+                throw new InvalidDataException(
+                    $"Relationship rule '{rule.RuleId}' does not preserve its required evidence status.");
+            }
+
+            if (!RequiredJoinStrategies.TryGetValue(rule.RuleId, out var requiredJoinStrategy) ||
+                rule.JoinStrategy != requiredJoinStrategy)
+            {
+                throw new InvalidDataException(
+                    $"Relationship rule '{rule.RuleId}' does not preserve its required join strategy.");
+            }
+
+            if (rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT" && rule.JoinEligible)
+            {
+                throw new InvalidDataException("Preferred-product context must remain non-join-eligible.");
+            }
+
+            if (rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY")
+            {
+                if (rule.JoinEligible ||
+                    rule.TaxonomyMappingRequired != true)
+                {
+                    throw new InvalidDataException(
+                        "Material-type taxonomy resolution must require a governed mapping and remain non-join-eligible.");
+                }
+            }
         }
 
         if (seen.Count != SupportedRuleIds.Count)
@@ -93,9 +142,15 @@ public sealed class WindchillSapRelationshipCatalogProvider
 
     private static bool ContainsGraphJoinStrategy(string value)
     {
-        return value.Contains("graph", StringComparison.OrdinalIgnoreCase) ||
-               value.Contains("accepted-", StringComparison.OrdinalIgnoreCase) ||
-               value.Contains("traverse", StringComparison.OrdinalIgnoreCase) ||
-               value.Contains("-edge", StringComparison.OrdinalIgnoreCase);
+        var normalized = value
+            .Replace("-", " ", StringComparison.Ordinal)
+            .Replace("_", " ", StringComparison.Ordinal)
+            .ToLowerInvariant();
+
+        return normalized.Contains("graph", StringComparison.Ordinal) ||
+               normalized.Contains("lattice", StringComparison.Ordinal) ||
+               normalized.Contains("accepted", StringComparison.Ordinal) ||
+               normalized.Contains("traverse", StringComparison.Ordinal) ||
+               normalized.Contains("edge", StringComparison.Ordinal);
     }
 }

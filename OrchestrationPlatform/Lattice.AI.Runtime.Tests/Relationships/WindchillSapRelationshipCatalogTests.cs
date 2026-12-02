@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Json;
 using Lattice.AI.Runtime.Relationships;
+using Lattice.AI.Runtime.Contracts.Relationships;
 
 namespace Lattice.AI.Runtime.Tests.Relationships;
 
@@ -48,14 +50,92 @@ public sealed class WindchillSapRelationshipCatalogTests
     {
         var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
         var first = valid.Rules[0];
-        var json = System.Text.Json.JsonSerializer.Serialize(new
+        var json = JsonSerializer.Serialize(new
         {
             version = valid.Version,
             rules = new[] { first, first },
-        }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
 
         Assert.Throws<InvalidDataException>(
             () => WindchillSapRelationshipCatalogProvider.Parse(stream));
+    }
+
+    [Theory]
+    [InlineData("accepted instance edge")]
+    [InlineData("lattice edge")]
+    [InlineData("graph relationship traversal")]
+    public void Parse_RejectsAlternativeGraphEdgeJoinWording(string joinStrategy)
+    {
+        var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rules = valid.Rules.ToArray();
+        rules[0] = rules[0] with { JoinStrategy = joinStrategy };
+        var json = SerializeCatalog(valid with { Rules = rules });
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+
+        Assert.Throws<InvalidDataException>(
+            () => WindchillSapRelationshipCatalogProvider.Parse(stream));
+    }
+
+    [Theory]
+    [InlineData("WC_SAP_PART_MATERIAL", "wrong-status")]
+    [InlineData("WC_SAP_PREFERRED_PRODUCT_CONTEXT", "project-assumption")]
+    [InlineData("WC_SAP_PART_TO_STOCK", "non-causal")]
+    [InlineData("WC_CHANGE_TO_SAP_MOVEMENT", "source-authoritative")]
+    [InlineData("WC_SAP_MATERIAL_TYPE_TAXONOMY", "project-assumption")]
+    public void Parse_RejectsWrongRequiredEvidenceStatus(string ruleId, string evidenceStatus)
+    {
+        var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rules = valid.Rules
+            .Select(rule => rule.RuleId == ruleId
+                ? rule with { EvidenceStatus = evidenceStatus }
+                : rule)
+            .ToArray();
+        var json = SerializeCatalog(valid with { Rules = rules });
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+
+        Assert.Throws<InvalidDataException>(
+            () => WindchillSapRelationshipCatalogProvider.Parse(stream));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void Parse_RejectsMaterialTypeWithoutRequiredTaxonomyMapping(bool? taxonomyMappingRequired)
+    {
+        var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rules = valid.Rules
+            .Select(rule => rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY"
+                ? rule with { TaxonomyMappingRequired = taxonomyMappingRequired }
+                : rule)
+            .ToArray();
+        var json = SerializeCatalog(valid with { Rules = rules });
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+
+        Assert.Throws<InvalidDataException>(
+            () => WindchillSapRelationshipCatalogProvider.Parse(stream));
+    }
+
+    [Fact]
+    public void GetRequired_PreservesPreferredProductAndTaxonomyJoinRestrictions()
+    {
+        var catalog = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var preferred = catalog.Rules.Single(rule =>
+            rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT");
+        var taxonomy = catalog.Rules.Single(rule =>
+            rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY");
+
+        Assert.False(preferred.JoinEligible);
+        Assert.Equal("none-context-only", preferred.JoinStrategy);
+        Assert.False(taxonomy.JoinEligible);
+        Assert.True(taxonomy.TaxonomyMappingRequired);
+        Assert.Equal("governed-taxonomy-mapping", taxonomy.JoinStrategy);
+    }
+
+    private static string SerializeCatalog(WindchillSapRelationshipCatalog catalog)
+    {
+        return JsonSerializer.Serialize(
+            catalog,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 }
