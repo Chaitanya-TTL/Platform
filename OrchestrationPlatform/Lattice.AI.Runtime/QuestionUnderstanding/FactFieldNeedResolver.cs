@@ -56,6 +56,11 @@ internal static class FactFieldNeedResolver
                         applicationFilter.Contains(field.SourceApplication))
                     .ToArray();
                 if (matchingFields.Length == 0) continue;
+                if (matchingFields.Any(field => field.FieldId == "sap.stock.plant") &&
+                    IsPlantDimensionFilter(question, match))
+                {
+                    continue;
+                }
 
                 var range = (match.Index, match.Length);
                 if (!matchesByRange.TryGetValue(range, out var fieldIds))
@@ -149,4 +154,15 @@ internal static class FactFieldNeedResolver
             text,
             $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(phrase)}(?![\p{{L}}\p{{N}}])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsPlantDimensionFilter(string question, Match plantMatch) =>
+        string.Equals(plantMatch.Value, "plant", StringComparison.OrdinalIgnoreCase) &&
+        Regex.IsMatch(
+            question[..plantMatch.Index],
+            @"\bat\s+$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question[(plantMatch.Index + plantMatch.Length)..],
+            @"^\s+\S+",
+            RegexOptions.CultureInvariant);
 }

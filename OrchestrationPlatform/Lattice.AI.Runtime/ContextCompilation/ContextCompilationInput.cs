@@ -1,4 +1,5 @@
 using Lattice.AI.Runtime.Contracts.Authorization;
+using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Evidence;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
@@ -18,4 +19,6 @@ public sealed record ContextCompilationInput(
     ApplicationContextRetrievalResult? ApplicationContext = null)
 {
     public QuestionWorkloadPlan? WorkloadPlan { get; init; }
+    public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
+        Array.Empty<WindchillSapRelationshipMappingEvidence>();
 }

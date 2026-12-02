@@ -89,6 +89,44 @@ public sealed class QuestionPlanningTests
     }
 
     [Fact]
+    public void Interpret_DoesNotTreatPlantFilterAsASecondRequestedStockField()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the blocked stock for SAP material MAT7893 at plant 1001?"),
+            RequestContext());
+
+        Assert.Equal(["sap.stock.blocked"], Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan).FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesPlantWhenItIsTheRequestedOutput()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the plant for SAP material MAT7893?"),
+            RequestContext());
+
+        Assert.Equal(["sap.stock.plant"], Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan).FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesStockAndPlantWhenBothAreExplicitOutputs()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What are the blocked stock and plant for SAP material MAT7893?"),
+            RequestContext());
+
+        Assert.Equal(
+            ["sap.stock.blocked", "sap.stock.plant"],
+            Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan).FieldIds);
+    }
+
+    [Fact]
     public void Interpret_PreservesSameApplicationCandidatesForAmbiguousAlias()
     {
         var result = _interpreter.Interpret(

@@ -671,8 +671,16 @@ public sealed class ContextCompiler : IContextCompiler
             SourceEvidencePassages = Array.AsReadOnly(acceptedPassages.ToArray()),
             EngineeringFacts = Array.AsReadOnly(acceptedFacts.ToArray()),
             ApplicationParticipation = Array.AsReadOnly(acceptedParticipation.ToArray()),
+            RelationshipMappings = Array.AsReadOnly(input.RelationshipMappings.ToArray()),
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
         };
+
+        var relationshipContext = new WindchillSapRelationshipContextBuilder()
+            .Build(input.WorkloadPlan, package);
+        if (relationshipContext is not null)
+        {
+            package = package with { RelationshipContext = relationshipContext };
+        }
 
         var plan = CreateApprovedPlan(
             package,
@@ -1758,7 +1766,7 @@ public sealed class ContextCompiler : IContextCompiler
         IReadOnlyList<SourceEvidencePassage> sourceEvidencePassages,
         SourceEvidenceRetrievalDiagnostics? sourceEvidenceDiagnostics)
     {
-        var material = JsonSerializer.SerializeToUtf8Bytes(new
+        var metadata = new
         {
             input.InvestigationId,
             input.RequestContext.RequestId,
@@ -1774,7 +1782,17 @@ public sealed class ContextCompiler : IContextCompiler
             ApplicationParticipation = applicationParticipation,
             SourceEvidencePassages = sourceEvidencePassages,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
-        });
+        };
+        var material = JsonSerializer.SerializeToUtf8Bytes(metadata);
+        if (input.RelationshipMappings.Count > 0)
+        {
+            material =
+            [
+                .. material,
+                .. JsonSerializer.SerializeToUtf8Bytes(input.RelationshipMappings)
+            ];
+        }
+
         var digest = SHA256.HashData(material);
         return $"context-{Convert.ToHexString(digest.AsSpan(0, 12)).ToLowerInvariant()}";
     }
