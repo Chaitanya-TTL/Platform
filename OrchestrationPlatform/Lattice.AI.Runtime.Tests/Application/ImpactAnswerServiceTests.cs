@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Lattice.AI.Runtime.Application;
 using Lattice.AI.Runtime.ApplicationContext;
@@ -104,6 +105,277 @@ public sealed class ImpactAnswerServiceTests
         var repetition = output.GetProperty("promptRepetitionMetrics");
         Assert.Equal(0, repetition.GetProperty("repeatedEnvelopeCount").GetInt32());
         Assert.Equal(0, repetition.GetProperty("repeatedSourceMetadataCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsMapPhaseCountsTokensAndDurations()
+    {
+        var trace = new RecordingExecutionTrace();
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway,
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var mapEvents = trace.Events
+            .Where(item =>
+                item.Event == "model.response" &&
+                item.Input?.GetProperty("phase").GetString() == "map")
+            .ToArray();
+        Assert.True(
+            gateway.MapCallCount == mapEvents.Length,
+            $"Map calls: {gateway.MapCallCount}; traced map responses: {mapEvents.Length}; phases: {string.Join(" | ", trace.Events.Where(item => item.Event == "model.response").Select(item => item.Input?.ToString()))}");
+        Assert.All(mapEvents, item =>
+        {
+            var input = item.Input!.Value;
+            var output = item.Output!.Value;
+            Assert.False(string.IsNullOrWhiteSpace(input.GetProperty("applicationKey").GetString()));
+            Assert.True(input.GetProperty("candidateCount").GetInt32() > 0);
+            Assert.True(input.GetProperty("estimatedInputTokens").GetInt32() > 0);
+            Assert.True(item.DurationMs > 0);
+            Assert.True(output.GetProperty("inputTokens").GetInt32() >= 0);
+            Assert.True(output.GetProperty("outputTokens").GetInt32() >= 0);
+            Assert.True(output.GetProperty("latencyMs").GetInt64() > 0);
+        });
+
+        var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
+        Assert.True(mapPhase.DurationMs >= 0);
+        Assert.Equal(gateway.MapCallCount, mapPhase.Input!.Value.GetProperty("mapWorkItemCount").GetInt32());
+        Assert.Equal(2, mapPhase.Input.Value.GetProperty("configuredMaxConcurrency").GetInt32());
+        Assert.True(mapPhase.Input.Value.GetProperty("candidateDeliveryCount").GetInt32() > 0);
+        var mapPhaseOutput = mapPhase.Output ??
+            throw new InvalidOperationException("The map phase trace has no output summary.");
+        Assert.True(mapPhaseOutput.GetProperty("estimatedInputTokens").GetInt32() > 0);
+        Assert.False(mapPhase.Input.Value.TryGetProperty("candidateIds", out _));
+        Assert.False(mapPhase.Input.Value.TryGetProperty("applicationKeys", out _));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsCompactMapTokenAndCandidateCounts()
+    {
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: new MapReduceTrackingModelGateway(),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
+        var output = mapPhase.Output!.Value;
+        Assert.True(output.GetProperty("preCompactionEstimatedInputTokens").GetInt64() > 0);
+        Assert.True(output.GetProperty("estimatedInputTokens").GetInt64() > 0);
+        Assert.True(output.GetProperty("compactRowCount").GetInt32() > 0);
+        Assert.True(output.GetProperty("compactReferenceAliasCount").GetInt32() > 0);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsConfiguredConcurrencyAndProviderStatus()
+    {
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 128000)
+            {
+                MaxConcurrentAnswerStages = 4
+            },
+            modelGateway: new StubModelGateway(
+                "{}",
+                new HttpRequestException("synthetic provider throttling", null, HttpStatusCode.TooManyRequests),
+                null,
+                null,
+                null),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
+        var failures = trace.Events
+            .Where(item => item.Event == "model.invocation.failed" &&
+                item.Diagnostics?.GetProperty("reasonCode").GetString() == "MODEL_PROVIDER_FAILED")
+            .ToArray();
+        Assert.NotEmpty(failures);
+        Assert.All(failures, failure => Assert.Equal(
+            HttpStatusCode.TooManyRequests.ToString(),
+            failure.Diagnostics!.Value.GetProperty("providerErrorStatusCode").GetString()));
+        var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
+        Assert.Equal(4, mapPhase.Input!.Value.GetProperty("configuredMaxConcurrency").GetInt32());
+        Assert.InRange(
+            mapPhase.Output!.Value.GetProperty("observedMaxConcurrency").GetInt32(),
+            1,
+            4);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsNoRawEvidenceInCompactMapTraceSummary()
+    {
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: new MapReduceTrackingModelGateway(),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
+        var traceSummary = JsonSerializer.Serialize(mapPhase);
+        Assert.DoesNotContain("SYNTH-", traceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("evidence-", traceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("citation-", traceSummary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsReducePhaseCountsTokensAndDuration()
+    {
+        var trace = new RecordingExecutionTrace();
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway,
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var reduceAssembly = Assert.Single(
+            trace.Events,
+            item => item.Event == "prompt.assembled" &&
+                item.Input?.GetProperty("phase").GetString() == "reduce");
+        Assert.True(reduceAssembly.Output!.Value.GetProperty("estimatedInputTokens").GetInt32() > 0);
+        Assert.Equal(
+            gateway.MapCallCount,
+            reduceAssembly.Input!.Value.GetProperty("mapResultCount").GetInt32());
+
+        var reduceResponse = Assert.Single(
+            trace.Events,
+            item => item.Event == "model.response" &&
+                item.Input?.GetProperty("phase").GetString() == "reduce");
+        Assert.True(reduceResponse.DurationMs >= 0);
+        Assert.True(reduceResponse.Input!.Value.GetProperty("candidateCount").GetInt32() > 0);
+        Assert.True(reduceResponse.Output!.Value.GetProperty("inputTokens").GetInt32() >= 0);
+        Assert.True(reduceResponse.Output.Value.GetProperty("latencyMs").GetInt64() >= 0);
+
+        var reducePhase = Assert.Single(trace.Events, item => item.Event == "reduce.phase.completed");
+        Assert.True(reducePhase.DurationMs >= 0);
+        Assert.Equal(gateway.MapCallCount, reducePhase.Input!.Value.GetProperty("mapResultCount").GetInt32());
+        Assert.Equal("completed", reducePhase.Outcome);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsMapPhaseFailureWithoutCandidateIdentifiers()
+    {
+        var trace = new RecordingExecutionTrace();
+        var gateway = new MapReduceTrackingModelGateway(failApplication: "Configit");
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway,
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
+        var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
+        Assert.Equal("failed", mapPhase.Outcome);
+        Assert.True(mapPhase.Input!.Value.GetProperty("mapWorkItemCount").GetInt32() > 0);
+        Assert.Contains(
+            trace.Events,
+            item => item.Event == "model.invocation.failed" &&
+                item.Outcome == "failed" &&
+                item.Input?.GetProperty("phase").GetString() == "map");
+        Assert.False(mapPhase.Input.Value.TryGetProperty("candidateIds", out _));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_EmitsNoRawEvidenceInMapReduceTraceSummary()
+    {
+        const string candidateId = "SYNTH-PASSAGE-RAW-CANDIDATE";
+        const string evidenceId = "SYNTH-EVIDENCE-RAW-ID";
+        const string citationId = "SYNTH-CITATION-RAW-ID";
+        const string sourceText = "RAW-SOURCE-TEXT-SECRET";
+        const string questionText = "RAW-PROMPT-QUESTION-SECRET";
+        var trace = new RecordingExecutionTrace();
+        var passage = SourcePassage(candidateId, sourceText) with
+        {
+            ParentRecordId = "SYNTH-PARENT-RAW",
+            SourceApplication = "Windchill",
+            SourceRecordId = "SYNTH-SOURCE-RECORD-RAW",
+            ProvenanceId = "SYNTH-PROVENANCE-RAW",
+            EvidenceIds = [evidenceId],
+            CitationIds = [citationId]
+        };
+        var fixture = new Fixture(
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([passage]),
+            modelGateway: new MapReduceTrackingModelGateway(),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"Summarize everything in this investigation. {questionText}"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var mapReduceTraceEvents = trace.Events.Where(item =>
+            item.Event is "map.phase.completed" or "reduce.phase.completed" ||
+            item.Input is { } input &&
+            input.ValueKind == JsonValueKind.Object &&
+            input.TryGetProperty("phase", out var phase) &&
+            phase.GetString() is "map" or "reduce");
+        Assert.All(mapReduceTraceEvents, item =>
+        {
+            Assert.Equal("summary", item.PayloadDetail);
+            Assert.Null(item.FullPayload);
+        });
+        var serializedTrace = JsonSerializer.Serialize(mapReduceTraceEvents);
+        Assert.DoesNotContain(candidateId, serializedTrace, StringComparison.Ordinal);
+        Assert.DoesNotContain(evidenceId, serializedTrace, StringComparison.Ordinal);
+        Assert.DoesNotContain(citationId, serializedTrace, StringComparison.Ordinal);
+        Assert.DoesNotContain(sourceText, serializedTrace, StringComparison.Ordinal);
+        Assert.DoesNotContain(questionText, serializedTrace, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -273,7 +545,10 @@ public sealed class ImpactAnswerServiceTests
             }).ToArray();
         var compiler = new TrackingContextCompiler(new ContextBudget(800));
         var gateway = new MapReduceTrackingModelGateway(
-            reduceContentFactory: CreateSourceEvidenceMapReduceAnswer);
+                reduceContentFactory: _ => CreateSourceEvidenceMapReduceAnswer(
+                    compiler.LastResult!.ApprovedPlan!.Stages
+                        .SelectMany(stage => stage.Package.SourceEvidencePassages)
+                        .ToArray()));
         var fixture = new Fixture(
             contextCompiler: compiler,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(passages),
@@ -301,21 +576,8 @@ public sealed class ImpactAnswerServiceTests
             .SelectMany(stage => stage.Package.SourceEvidencePassages)
             .ToArray();
         Assert.True(plan.Stages.Count > 1);
-        var mappedPassageIds = gateway.MapRequests
-            .SelectMany(request =>
-            {
-                using var payload = JsonDocument.Parse(request.Messages[^1].Content);
-                return payload.RootElement.GetProperty("contextPackage")
-                    .GetProperty("sourceEvidencePassages")
-                    .EnumerateArray()
-                    .Select(passage => passage.GetProperty("passageId").GetString()!)
-                    .ToArray();
-            })
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal);
-        Assert.Equal(
-            stagedPassages.Select(passage => passage.PassageId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
-            mappedPassageIds);
+        var mappedPassages = gateway.MapRequests.SelectMany(GetCompactMapPassages).ToArray();
+        Assert.Equal(stagedPassages.Length, mappedPassages.Sum(passage => passage.PassageAliases.Count));
         Assert.Equal(
             stagedPassages.Select(passage => passage.PassageId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
             result.SourceEvidence.Select(assertion => assertion.PassageId).Order(StringComparer.Ordinal));
@@ -427,38 +689,20 @@ public sealed class ImpactAnswerServiceTests
         Assert.True(gateway.MapCallCount > 4);
 
         var mappedSegments = gateway.MapRequests
-            .SelectMany(modelRequest =>
-            {
-                using var payload = JsonDocument.Parse(modelRequest.Messages[^1].Content);
-                return payload.RootElement.GetProperty("contextPackage")
-                    .GetProperty("sourceEvidencePassages")
-                    .EnumerateArray()
-                    .Where(passage =>
-                        passage.GetProperty("parentRecordId").GetString() == "SYNTH-WINDCHILL-RECORD")
-                    .Select(passage => new
-                    {
-                        Index = passage.GetProperty("segmentIndex").GetInt32(),
-                        Count = passage.GetProperty("segmentCount").GetInt32(),
-                        Text = passage.GetProperty("text").GetString()!,
-                        ParentRecordId = passage.GetProperty("parentRecordId").GetString(),
-                        EvidenceIds = passage.GetProperty("evidenceIds")
-                            .EnumerateArray().Select(value => value.GetString()!).ToArray(),
-                        CitationIds = passage.GetProperty("citationIds")
-                            .EnumerateArray().Select(value => value.GetString()!).ToArray()
-                    })
-                    .ToArray();
-            })
+            .SelectMany(GetCompactMapPassages)
             .OrderBy(segment => segment.Index)
             .ToArray();
         Assert.NotEmpty(mappedSegments);
         Assert.Equal(oversizedText, string.Concat(mappedSegments.Select(segment => segment.Text)));
         Assert.All(mappedSegments, segment =>
         {
-            Assert.Equal("SYNTH-WINDCHILL-RECORD", segment.ParentRecordId);
-            Assert.Equal(new[] { "SYNTH-WINDCHILL-EVIDENCE" }, segment.EvidenceIds);
-            Assert.Equal(new[] { "SYNTH-WINDCHILL-CITATION" }, segment.CitationIds);
+            Assert.StartsWith("sr", segment.ParentRecordAlias, StringComparison.Ordinal);
+            Assert.All(segment.PassageAliases, alias => Assert.StartsWith("pa", alias, StringComparison.Ordinal));
+            Assert.All(segment.EvidenceIds, alias => Assert.StartsWith("ev", alias, StringComparison.Ordinal));
+            Assert.All(segment.CitationIds, alias => Assert.StartsWith("ci", alias, StringComparison.Ordinal));
             Assert.Equal(mappedSegments.Length, segment.Count);
         });
+        Assert.Single(mappedSegments.Select(segment => segment.ParentRecordAlias).Distinct(StringComparer.Ordinal));
 
         var deniedGateway = new MapReduceTrackingModelGateway();
         var deniedFixture = new Fixture(
@@ -559,16 +803,110 @@ public sealed class ImpactAnswerServiceTests
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
         var ledger = Assert.IsType<ContextPackage>(compiler.LastResult?.Package);
-        var expectedCandidateIds = new ApplicationAnswerPackBuilder()
+        var expectedCandidateCount = new ApplicationAnswerPackBuilder()
             .Build(ledger)
-            .SelectMany(pack => pack.CandidateIds)
-            .ToHashSet(StringComparer.Ordinal);
-        var mappedCandidateIds = gateway.MapRequests
+            .Sum(pack => pack.CandidateIds.Count);
+        var mappedCandidateCount = gateway.MapRequests
             .SelectMany(GetMapCandidateIds)
-            .ToHashSet(StringComparer.Ordinal);
+            .Count();
 
-        Assert.NotEmpty(expectedCandidateIds);
-        Assert.Equal(expectedCandidateIds, mappedCandidateIds);
+        Assert.True(expectedCandidateCount > 0);
+        Assert.All(gateway.MapRequests, request =>
+        {
+            using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+            Assert.True(payload.RootElement.TryGetProperty("compactPack", out var compactPack));
+            Assert.Equal("compact-map-v1", compactPack.GetProperty("v").GetString());
+        });
+        Assert.Equal(expectedCandidateCount, mappedCandidateCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_BroadRequestUsesCompactMapInputsAndRestoresOriginalIds()
+    {
+        var compiler = new TrackingContextCompiler();
+        var trace = new RecordingExecutionTrace();
+        var gateway = new MapReduceTrackingModelGateway(
+            reduceContent:
+                """{"schemaVersion":"answer-v2","summary":"The supported impact is cited from the approved ledger.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["evidence-1"],"sourceIds":["provenance-1"]}],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            mapContentFactory: CreateCompactFactMapAnswer);
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: compiler,
+            executionTrace: trace,
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.True(
+            result.Disposition == AnswerDisposition.Answer,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => issue.Message))}; " +
+            $"assembly traces: {string.Join(" | ", trace.Events.Where(item => item.Event == "prompt.assembly.failed").Select(item => item.Diagnostics?.ToString()))}");
+        Assert.NotEmpty(gateway.MapRequests);
+        Assert.All(gateway.MapRequests, request =>
+        {
+            Assert.Equal("v2", request.PromptBundleVersion);
+            using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+            Assert.True(payload.RootElement.TryGetProperty("compactPack", out _));
+        });
+
+        var expectedFactIds = compiler.LastResult!.Package!.EngineeringFacts
+            .Select(fact => fact.FactId)
+            .ToHashSet(StringComparer.Ordinal);
+        var reduceRequest = Assert.Single(gateway.ReduceRequests);
+        using var reducePayload = JsonDocument.Parse(reduceRequest.Messages[^1].Content);
+        var restoredFactIds = reducePayload.RootElement.GetProperty("mapResults")
+            .EnumerateArray()
+            .SelectMany(candidate => candidate.GetProperty("facts").EnumerateArray())
+            .Select(fact => fact.GetProperty("factId").GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(expectedFactIds, restoredFactIds);
+        Assert.Contains(result.Sources, source =>
+            source.CitationId == "citation-1" && source.SourceSystem == "Codebeamer");
+    }
+
+    [Fact]
+    public async Task AnswerAsync_UnknownCompactReferenceDoesNotAddAnswerRejection()
+    {
+        var gateway = new MapReduceTrackingModelGateway(
+            mapContentFactory: _ => JsonSerializer.Serialize(new
+            {
+                schemaVersion = "answer-v2",
+                summary = "Unknown references remain ordinary identifiers.",
+                impacts = new[]
+                {
+                    new
+                    {
+                        claimId = "cl-unknown",
+                        explanation = "Unknown references are not rejected.",
+                        evidenceIds = new[] { "ev-unknown" },
+                        sourceIds = new[] { "sr-unknown" }
+                    }
+                },
+                facts = Array.Empty<object>(),
+                applicationContexts = Array.Empty<object>(),
+                sourceEvidence = Array.Empty<object>(),
+                warnings = Array.Empty<string>()
+            }));
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Single(gateway.ReduceRequests);
+        using var reducePayload = JsonDocument.Parse(gateway.ReduceRequests[0].Messages[^1].Content);
+        Assert.Contains(
+            reducePayload.RootElement.GetProperty("mapResults").EnumerateArray(),
+            candidate => candidate.GetProperty("impacts")[0].GetProperty("claimId").GetString() == "cl-unknown");
     }
 
     [Fact]
@@ -2811,9 +3149,23 @@ public sealed class ImpactAnswerServiceTests
 
     private sealed class RecordingExecutionTrace : ICopilotExecutionTrace
     {
-        public List<CopilotExecutionTraceEvent> Events { get; } = [];
+        private readonly object _sync = new();
+        private readonly List<CopilotExecutionTraceEvent> _events = [];
 
-        public void Write(CopilotExecutionTraceEvent traceEvent) => Events.Add(traceEvent);
+        public IReadOnlyList<CopilotExecutionTraceEvent> Events
+        {
+            get
+            {
+                lock (_sync)
+                    return _events.ToArray();
+            }
+        }
+
+        public void Write(CopilotExecutionTraceEvent traceEvent)
+        {
+            lock (_sync)
+                _events.Add(traceEvent);
+        }
     }
 
     private sealed class OmittingContextCompiler(params string[] reasons) : IContextCompiler
@@ -3008,6 +3360,13 @@ public sealed class ImpactAnswerServiceTests
             ModelConfiguration configuration) =>
             throw new ArgumentException("private assembler detail");
 
+        public ModelRequest AssembleMap(
+            ImpactAnswerRequest request,
+            CompactApplicationAnswerPack pack,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            throw new ArgumentException("private assembler detail");
+
         public ModelRequest AssembleReduce(
             ImpactAnswerRequest request,
             ContextPackage ledger,
@@ -3043,6 +3402,16 @@ public sealed class ImpactAnswerServiceTests
         public ModelRequest AssembleMap(
             ImpactAnswerRequest request,
             ApplicationAnswerPack pack,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            _inner.AssembleMap(request, pack, prompt, configuration) with
+            {
+                EstimatedInputTokens = int.MaxValue
+            };
+
+        public ModelRequest AssembleMap(
+            ImpactAnswerRequest request,
+            CompactApplicationAnswerPack pack,
             PromptBundle prompt,
             ModelConfiguration configuration) =>
             _inner.AssembleMap(request, pack, prompt, configuration) with
@@ -3151,10 +3520,96 @@ public sealed class ImpactAnswerServiceTests
     private static IReadOnlyList<string> GetMapCandidateIds(ModelRequest request)
     {
         using var payload = JsonDocument.Parse(request.Messages[^1].Content);
-        return payload.RootElement.GetProperty("candidateIds")
+        return payload.RootElement.GetProperty("compactPack").GetProperty("ci")
             .EnumerateArray()
             .Select(candidateId => candidateId.GetString()!)
             .ToArray();
+    }
+
+    private static IReadOnlyList<CompactMapPassage> GetCompactMapPassages(ModelRequest request)
+    {
+        using var payload = JsonDocument.Parse(request.Messages[^1].Content);
+        var compactPack = payload.RootElement.GetProperty("compactPack");
+        var fieldCodes = compactPack.GetProperty("k")
+            .EnumerateArray()
+            .Select((field, index) => (Name: field.GetString()!, Code: "$" + ToBase36(index)))
+            .ToDictionary(item => item.Name, item => item.Code, StringComparer.Ordinal);
+
+        return compactPack.GetProperty("pa")
+            .EnumerateArray()
+            .Select(row => new CompactMapPassage(
+                row.GetProperty("i").EnumerateArray().Select(alias => alias.GetString()!).ToArray(),
+                row.GetProperty(fieldCodes["segmentIndex"]).GetInt32(),
+                row.GetProperty(fieldCodes["segmentCount"]).GetInt32(),
+                row.GetProperty(fieldCodes["text"]).GetString()!,
+                row.GetProperty(fieldCodes["parentRecordId"]).GetString()!,
+                row.GetProperty(fieldCodes["evidenceIds"]).EnumerateArray()
+                    .Select(alias => alias.GetString()!).ToArray(),
+                row.GetProperty(fieldCodes["citationIds"]).EnumerateArray()
+                    .Select(alias => alias.GetString()!).ToArray()))
+            .ToArray();
+    }
+
+    private sealed record CompactMapPassage(
+        IReadOnlyList<string> PassageAliases,
+        int Index,
+        int Count,
+        string Text,
+        string ParentRecordAlias,
+        IReadOnlyList<string> EvidenceIds,
+        IReadOnlyList<string> CitationIds);
+
+    private static string CreateCompactFactMapAnswer(ModelRequest request)
+    {
+        using var document = JsonDocument.Parse(request.Messages[^1].Content);
+        var compactPack = document.RootElement.GetProperty("compactPack");
+        var fieldCodes = compactPack.GetProperty("k")
+            .EnumerateArray()
+            .Select((field, index) => (Name: field.GetString()!, Code: "$" + ToBase36(index)))
+            .ToDictionary(item => item.Name, item => item.Code, StringComparer.Ordinal);
+        var facts = new List<object>();
+        foreach (var row in compactPack.GetProperty("fa").EnumerateArray())
+        {
+            var evidenceCode = fieldCodes["evidenceIds"];
+            var evidenceIds = row.TryGetProperty(evidenceCode, out var values)
+                ? values.EnumerateArray().Select(value => value.GetString()!).ToArray()
+                : Array.Empty<string>();
+            foreach (var factAlias in row.GetProperty("i").EnumerateArray().Select(value => value.GetString()!))
+            {
+                facts.Add(new
+                {
+                    factId = factAlias,
+                    exactValue = 2.5,
+                    evidenceIds,
+                    sourceIds = evidenceIds
+                });
+            }
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = "Compact fact references are returned in structured fields.",
+            impacts = Array.Empty<object>(),
+            facts,
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = Array.Empty<string>()
+        });
+    }
+
+    private static string ToBase36(int value)
+    {
+        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        if (value == 0)
+            return "0";
+        var builder = new System.Text.StringBuilder();
+        while (value > 0)
+        {
+            builder.Insert(0, digits[value % digits.Length]);
+            value /= digits.Length;
+        }
+        return builder.ToString();
     }
 
     private static string CreateStageAnswer(ModelRequest request)
@@ -3228,33 +3683,17 @@ public sealed class ImpactAnswerServiceTests
         });
     }
 
-    private static string CreateSourceEvidenceMapReduceAnswer(IReadOnlyList<ModelRequest> mapRequests)
+    private static string CreateSourceEvidenceMapReduceAnswer(
+        IReadOnlyList<SourceEvidencePassage> passages)
     {
-        var sourceEvidence = mapRequests
-            .SelectMany(request =>
+        var sourceEvidence = passages
+            .Select(passage => new
             {
-                using var document = JsonDocument.Parse(request.Messages[^1].Content);
-                return document.RootElement.GetProperty("contextPackage")
-                    .GetProperty("sourceEvidencePassages")
-                    .EnumerateArray()
-                    .Select(passage =>
-                    {
-                        var passageId = passage.GetProperty("passageId").GetString()!;
-                        return new
-                        {
-                            passageId,
-                            explanation = "The source passage provides source-authored context.",
-                            evidenceIds = passage.GetProperty("evidenceIds")
-                                .EnumerateArray()
-                                .Select(evidenceId => evidenceId.GetString()!)
-                                .ToArray(),
-                            sourceIds = new[] { passageId }
-                        };
-                    })
-                    .ToArray();
+                passageId = passage.PassageId,
+                explanation = "The source passage provides source-authored context.",
+                evidenceIds = passage.EvidenceIds,
+                sourceIds = new[] { passage.PassageId }
             })
-            .GroupBy(assertion => assertion.passageId, StringComparer.Ordinal)
-            .Select(group => group.First())
             .ToArray();
 
         return JsonSerializer.Serialize(new
@@ -3688,7 +4127,8 @@ public sealed class ImpactAnswerServiceTests
         Func<string, TimeSpan>? delayForApplication = null,
         string? failApplication = null,
         string? reduceContent = null,
-        Func<IReadOnlyList<ModelRequest>, string>? reduceContentFactory = null) : IModelGateway
+        Func<IReadOnlyList<ModelRequest>, string>? reduceContentFactory = null,
+        Func<ModelRequest, string>? mapContentFactory = null) : IModelGateway
     {
         private readonly object _sync = new();
         private readonly List<ModelRequest> _mapRequests = [];
@@ -3756,7 +4196,7 @@ public sealed class ImpactAnswerServiceTests
                         _mapCompletionOrder.Add(application);
                     return new ModelResponse(
                         request.RequestContext,
-                        CreateMapContent(application),
+                        mapContentFactory?.Invoke(request) ?? CreateMapContent(application),
                         "test",
                         "test-model",
                         null,

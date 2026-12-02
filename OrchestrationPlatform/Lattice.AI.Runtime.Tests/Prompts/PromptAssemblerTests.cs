@@ -702,6 +702,57 @@ public sealed class PromptAssemblerTests
     }
 
     [Fact]
+    public void RepetitionTracker_ObservesCompactMapPayloadsAcrossStages()
+    {
+        var context = ContextPackage() with { EngineeringFacts = [Fact()] };
+        var pack = new ApplicationAnswerPack("Windchill", context, ["fact:fact-1"]);
+        var compactPack = CompactApplicationAnswerPackSerializer.Encode(pack);
+        var request = new ImpactAnswerRequest("investigation-1", "What is the part weight?");
+        var prompt = new SourceControlledPromptCatalog().GetRequired("engineering-impact-map", "v2");
+        var configuration = new ModelConfiguration(
+            "model-config", "azure-openai", "gpt-4o", "deployment", 512, 16_384)
+        {
+            TokenizerModelName = "gpt-4o"
+        };
+        var modelRequest = new PromptAssembler().AssembleMap(
+            request, compactPack, prompt, configuration);
+        var tracker = new PromptStageRepetitionTracker("gpt-4o");
+
+        var firstStage = tracker.Observe(modelRequest);
+        var repeatedStage = tracker.Observe(modelRequest);
+
+        Assert.Equal(0, firstStage.RepeatedContentCount);
+        Assert.True(repeatedStage.RepeatedContentCount > 0);
+        Assert.True(repeatedStage.RepeatedEnvelopeCount > 0);
+        Assert.True(repeatedStage.RepeatedContextMetadataCount > 0);
+        Assert.True(repeatedStage.RepeatedProvenanceCount > 0);
+    }
+
+    [Fact]
+    public void AssembleMap_CompactPayloadUsesSchemaAliasesWithoutOriginalIdCatalog()
+    {
+        var context = ContextPackage() with { EngineeringFacts = [Fact()] };
+        var pack = new ApplicationAnswerPack("Windchill", context, ["fact:fact-1"]);
+        var compactPack = CompactApplicationAnswerPackSerializer.Encode(pack);
+        var request = new ImpactAnswerRequest("investigation-1", "What is the part weight?");
+        var prompt = new SourceControlledPromptCatalog().GetRequired("engineering-impact-map", "v2");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+
+        var modelRequest = new PromptAssembler().AssembleMap(request, compactPack, prompt, configuration);
+
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+        var root = userJson.RootElement;
+        Assert.Equal("engineering-impact-map", modelRequest.PromptBundleId);
+        Assert.Equal("v2", modelRequest.PromptBundleVersion);
+        Assert.Equal("compact-map-v1", root.GetProperty("compactPack").GetProperty("v").GetString());
+        Assert.Equal(compactPack.Payload.GetRawText(), root.GetProperty("compactPack").GetRawText());
+        Assert.DoesNotContain("fact-1", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("fact-evidence-1", userMessage.Content, StringComparison.Ordinal);
+        Assert.True(modelRequest.EstimatedInputTokens > 0);
+    }
+
+    [Fact]
     public void AssembleMap_PreservesEveryCandidateAndItsExactValuesAndSourceLinkage()
     {
         var claim = new ImpactClaim(

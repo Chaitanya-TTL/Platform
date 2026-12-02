@@ -28,6 +28,12 @@ public interface IPromptAssembler
         PromptBundle prompt,
         ModelConfiguration configuration);
 
+    ModelRequest AssembleMap(
+        ImpactAnswerRequest request,
+        CompactApplicationAnswerPack pack,
+        PromptBundle prompt,
+        ModelConfiguration configuration);
+
     ModelRequest AssembleReduce(
         ImpactAnswerRequest request,
         ContextPackage ledger,

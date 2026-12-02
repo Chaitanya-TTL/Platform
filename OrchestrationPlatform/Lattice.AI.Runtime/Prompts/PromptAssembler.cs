@@ -481,6 +481,71 @@ public sealed class PromptAssembler : IPromptAssembler
         return BuildCompactModelRequest(context, prompt, configuration, userContext);
     }
 
+    public ModelRequest AssembleMap(
+        ImpactAnswerRequest request,
+        CompactApplicationAnswerPack pack,
+        PromptBundle prompt,
+        ModelConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(pack);
+        ArgumentNullException.ThrowIfNull(prompt);
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(request.ConversationHistory);
+        ArgumentNullException.ThrowIfNull(pack.CandidateIds);
+        ArgumentNullException.ThrowIfNull(pack.AliasToOriginalId);
+        if (pack.Payload.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("The compact application pack payload must be a JSON object.", nameof(pack));
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Question);
+        ValidatePrompt(prompt, "engineering-impact-map");
+        if (string.IsNullOrWhiteSpace(configuration.Id))
+            throw new ArgumentException("The model configuration ID is required.", nameof(configuration));
+
+        var fieldCodes = GetCompactFieldCodes(pack.Payload);
+        var packageFields = pack.Payload.GetProperty("p");
+        var investigationId = ReadCompactString(packageFields, fieldCodes["investigationId"]);
+        if (string.IsNullOrWhiteSpace(request.InvestigationId) ||
+            !string.Equals(request.InvestigationId, investigationId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The request and compact application pack investigations must match.", nameof(pack));
+        }
+
+        var packageId = ReadCompactString(packageFields, fieldCodes["packageId"]);
+        var compactRequestContext = packageFields.GetProperty(fieldCodes["requestContext"]);
+        var requestContext = new RuntimeRequestContext(
+            ReadCompactString(compactRequestContext, fieldCodes["requestId"]),
+            ReadCompactString(compactRequestContext, fieldCodes["traceId"]),
+            ReadCompactNullableString(compactRequestContext, fieldCodes["parentRequestId"]),
+            ReadCompactNullableString(compactRequestContext, fieldCodes["conversationId"]))
+        {
+            TurnId = ReadCompactNullableString(compactRequestContext, fieldCodes["turnId"]),
+            RouteSource = ReadCompactString(compactRequestContext, fieldCodes["routeSource"]),
+            SnapshotRevision = ReadCompactNullableInt32(compactRequestContext, fieldCodes["snapshotRevision"]),
+            FullPayloadTraceEnabled = compactRequestContext
+                .GetProperty(fieldCodes["fullPayloadTraceEnabled"])
+                .GetBoolean()
+        };
+        var userContext = new
+        {
+            trustNotice = UntrustedContextNotice,
+            question = request.Question,
+            outputSchemaVersion = prompt.OutputSchemaVersion,
+            investigationId,
+            packageId,
+            requestContext = new
+            {
+                requestContext.RequestId,
+                requestContext.TraceId,
+                requestContext.ParentRequestId,
+                requestContext.ConversationId
+            },
+            applicationKey = pack.ApplicationKey,
+            compactPack = pack.Payload
+        };
+
+        return BuildCompactModelRequest(requestContext, packageId, prompt, configuration, userContext);
+    }
+
     public ModelRequest AssembleReduce(
         ImpactAnswerRequest request,
         ContextPackage ledger,
@@ -603,6 +668,19 @@ public sealed class PromptAssembler : IPromptAssembler
         ContextPackage context,
         PromptBundle prompt,
         ModelConfiguration configuration,
+        object userContext) =>
+        BuildCompactModelRequest(
+            context.RequestContext,
+            context.PackageId,
+            prompt,
+            configuration,
+            userContext);
+
+    private static ModelRequest BuildCompactModelRequest(
+        RuntimeRequestContext requestContext,
+        string contextPackageId,
+        PromptBundle prompt,
+        ModelConfiguration configuration,
         object userContext)
     {
         var messages = Array.AsReadOnly(
@@ -612,10 +690,10 @@ public sealed class PromptAssembler : IPromptAssembler
                 new ModelMessage("user", JsonSerializer.Serialize(userContext, ContextJsonOptions))
             });
         return new ModelRequest(
-            context.RequestContext,
+            requestContext,
             prompt.Id,
             prompt.Version,
-            context.PackageId,
+            contextPackageId,
             configuration.Id,
             messages,
             prompt.OutputSchemaVersion)
@@ -624,6 +702,44 @@ public sealed class PromptAssembler : IPromptAssembler
                 messages,
                 configuration.TokenizerModelName)
         };
+    }
+
+    private static IReadOnlyDictionary<string, string> GetCompactFieldCodes(JsonElement payload) =>
+        payload.GetProperty("k")
+            .EnumerateArray()
+            .Select((field, index) => (Name: field.GetString()!, Code: "$" + ToBase36(index)))
+            .ToDictionary(item => item.Name, item => item.Code, StringComparer.Ordinal);
+
+    private static string ReadCompactString(JsonElement value, string fieldCode) =>
+        value.GetProperty(fieldCode).GetString()
+        ?? throw new InvalidDataException($"The compact map envelope field '{fieldCode}' is null.");
+
+    private static string? ReadCompactNullableString(JsonElement value, string fieldCode)
+    {
+        if (!value.TryGetProperty(fieldCode, out var element))
+            return null;
+        return element.ValueKind == JsonValueKind.Null ? null : element.GetString();
+    }
+
+    private static int? ReadCompactNullableInt32(JsonElement value, string fieldCode)
+    {
+        if (!value.TryGetProperty(fieldCode, out var element))
+            return null;
+        return element.ValueKind == JsonValueKind.Null ? null : element.GetInt32();
+    }
+
+    private static string ToBase36(int value)
+    {
+        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        if (value == 0)
+            return "0";
+        var builder = new StringBuilder();
+        while (value > 0)
+        {
+            builder.Insert(0, digits[value % digits.Length]);
+            value /= digits.Length;
+        }
+        return builder.ToString();
     }
 
     private static PromptSizeBreakdown MeasurePromptSize(

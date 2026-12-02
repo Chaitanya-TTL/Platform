@@ -48,7 +48,8 @@ public sealed class ImpactAnswerService(
     private const string PromptId = "engineering-impact";
     private const string PromptVersion = "v2";
     private const string MapPromptId = "engineering-impact-map";
-    private const string MapPromptVersion = "v1";
+    private const string MapBaselinePromptVersion = "v1";
+    private const string MapPromptVersion = "v2";
     private const string ReducePromptId = "engineering-impact-reduce";
     private const string ReducePromptVersion = "v1";
     private const string RequestBriefPromptId = "engineering-request-brief";
@@ -2699,36 +2700,94 @@ public sealed class ImpactAnswerService(
 
         async Task<AnswerStageExecutionResult> ExecuteMapReduceAsync()
         {
+            var mapPhaseStarted = Stopwatch.GetTimestamp();
             var packBuilder = new ApplicationAnswerPackBuilder();
             var mapWorkItems = new List<PreparedMapAnswerStage>();
             var maximumMapInputTokens = modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens;
-            IReadOnlyList<ApplicationAnswerPack> packs;
+            IReadOnlyList<ApplicationAnswerPack> packs = Array.Empty<ApplicationAnswerPack>();
+            long preCompactionEstimatedInputTokens = 0;
+            var observedMaxConcurrency = 0;
+            var activeMapCalls = 0;
+            var mapConcurrencySync = new object();
+
+            void TraceMapPhase(
+                string outcome,
+                IReadOnlyList<AnswerStageExecutionResult>? results)
+            {
+                WriteTrace(
+                    requestContext,
+                    "map.phase.completed",
+                    "answer-map",
+                    request.InvestigationId,
+                    outcome: outcome,
+                    durationMs: (long)Stopwatch.GetElapsedTime(mapPhaseStarted).TotalMilliseconds,
+                    input: new
+                    {
+                        applicationPackCount = packs.Count,
+                        mapWorkItemCount = mapWorkItems.Count,
+                        candidateDeliveryCount = mapWorkItems.Sum(item => item.Pack.CandidateIds.Count),
+                        configuredMaxConcurrency = Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages)
+                    },
+                    output: new
+                    {
+                        mapResultCount = results?.Count(result => result.Candidate is not null) ?? 0,
+                        preCompactionEstimatedInputTokens,
+                        estimatedInputTokens = mapWorkItems.Sum(item =>
+                            (long)item.ModelRequest.EstimatedInputTokens),
+                        compactRowCount = mapWorkItems.Sum(item =>
+                            new[] { "cl", "fa", "ap", "pa", "sr" }
+                                .Sum(arrayName => item.CompactPack.Payload.GetProperty(arrayName).GetArrayLength())),
+                        compactReferenceAliasCount = mapWorkItems.Sum(item =>
+                            item.CompactPack.AliasToOriginalId.Count),
+                        observedMaxConcurrency
+                    });
+            }
+
             try
             {
                 packs = packBuilder.Build(context);
+                var baselineMapPrompt = promptCatalog.GetRequired(
+                    MapPromptId,
+                    MapBaselinePromptVersion);
+                preCompactionEstimatedInputTokens = packs.Sum(pack =>
+                    (long)promptAssembler.AssembleMap(
+                        request,
+                        pack,
+                        baselineMapPrompt,
+                        modelConfiguration).EstimatedInputTokens);
                 foreach (var pack in packs)
                 {
                     var partitions = packBuilder.Partition(
                         pack,
-                        candidatePack => promptAssembler.AssembleMap(
-                            request,
-                            candidatePack,
-                            prompt,
-                            modelConfiguration).EstimatedInputTokens,
+                        candidatePack =>
+                        {
+                            var compactPack = CompactApplicationAnswerPackSerializer.Encode(candidatePack);
+                            return promptAssembler.AssembleMap(
+                                request,
+                                compactPack,
+                                prompt,
+                                modelConfiguration).EstimatedInputTokens;
+                        },
                         maximumMapInputTokens);
                     foreach (var partition in partitions)
                     {
+                        var compactPack = CompactApplicationAnswerPackSerializer.Encode(partition);
                         var modelRequest = promptAssembler.AssembleMap(
                             request,
-                            partition,
+                            compactPack,
                             prompt,
                             modelConfiguration);
+                        var compactCandidateAliases = compactPack.Payload.GetProperty("ci")
+                            .EnumerateArray()
+                            .Select(alias => alias.GetString()!)
+                            .Zip(compactPack.CandidateIds, (alias, candidateId) => (alias, candidateId))
+                            .ToDictionary(item => item.candidateId, item => item.alias, StringComparer.Ordinal);
                         var candidateDelivery = partition.CandidateIds
                             .Select(candidateId => new CandidateModelDelivery(
                                 candidateId,
                                 mapWorkItems.Count + 1,
                                 modelRequest.Messages.Any(message =>
-                                    message.Content.Contains(GetCandidatePayloadId(candidateId), StringComparison.Ordinal)),
+                                    message.Content.Contains(compactCandidateAliases[candidateId], StringComparison.Ordinal)),
                                 null,
                                 null,
                                 null))
@@ -2738,6 +2797,7 @@ public sealed class ImpactAnswerService(
                                 modelConfiguration.MaxInputTokens,
                                 modelConfiguration.MaxOutputTokens))
                         {
+                            TraceMapPhase("not-sent", null);
                             Telemetry.RecordContextQuality(0, budgetExhausted: true);
                             return AnswerStageExecutionResult.Failed(CreateResult(
                                 request.InvestigationId,
@@ -2759,9 +2819,9 @@ public sealed class ImpactAnswerService(
                             input: new
                             {
                                 phase = "map",
-                                partition.ApplicationKey,
-                                partition.Package.PackageId,
-                                partition.CandidateIds
+                                applicationKey = partition.ApplicationKey,
+                                sequence = mapWorkItems.Count + 1,
+                                candidateCount = partition.CandidateIds.Count
                             },
                             output: new
                             {
@@ -2769,10 +2829,11 @@ public sealed class ImpactAnswerService(
                                 modelRequest.PromptBundleVersion,
                                 modelRequest.EstimatedInputTokens,
                                 promptRepetitionMetrics = repetitionMetrics,
-                                candidateModelDelivery = candidateDelivery
+                                renderedCandidateCount = candidateDelivery.Count(delivery => delivery.Rendered)
                             });
                         mapWorkItems.Add(new PreparedMapAnswerStage(
                             partition,
+                            compactPack,
                             modelRequest,
                             candidateDelivery,
                             mapWorkItems.Count + 1));
@@ -2783,6 +2844,7 @@ public sealed class ImpactAnswerService(
                 exception is KeyNotFoundException or InvalidDataException or ArgumentException or
                     JsonException or IOException or InvalidOperationException)
             {
+                TraceMapPhase("failed", null);
                 WriteTrace(
                     requestContext,
                     "prompt.assembly.failed",
@@ -2800,6 +2862,7 @@ public sealed class ImpactAnswerService(
 
             if (mapWorkItems.Count == 0)
             {
+                TraceMapPhase("failed", null);
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2812,28 +2875,55 @@ public sealed class ImpactAnswerService(
 
             using var concurrencyLimit = new SemaphoreSlim(
                 Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages));
-            var mapResults = await Task.WhenAll(mapWorkItems.Select(async workItem =>
+            AnswerStageExecutionResult[] mapResults;
+            try
             {
-                await concurrencyLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
+                mapResults = await Task.WhenAll(mapWorkItems.Select(async workItem =>
                 {
-                    return await ExecuteCompactStageAsync(
-                        workItem.ModelRequest,
-                        workItem.CandidateDelivery,
-                        "map",
-                        workItem.Sequence,
-                        workItem.Pack.ApplicationKey,
-                        workItem.Pack.CandidateIds).ConfigureAwait(false);
-                }
-                finally
-                {
-                    concurrencyLimit.Release();
-                }
-            })).ConfigureAwait(false);
+                    await concurrencyLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    var activeCalls = Interlocked.Increment(ref activeMapCalls);
+                    lock (mapConcurrencySync)
+                    {
+                        observedMaxConcurrency = Math.Max(observedMaxConcurrency, activeCalls);
+                    }
 
+                    try
+                    {
+                        return await ExecuteCompactStageAsync(
+                            workItem.ModelRequest,
+                            workItem.CandidateDelivery,
+                            "map",
+                            workItem.Sequence,
+                            workItem.Pack.ApplicationKey,
+                            workItem.Pack.CandidateIds).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref activeMapCalls);
+                        concurrencyLimit.Release();
+                    }
+                })).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                TraceMapPhase("cancelled", null);
+                throw;
+            }
+
+            mapResults = mapResults
+                .Select((result, index) => result.Candidate is null
+                    ? result
+                    : AnswerStageExecutionResult.Succeeded(
+                        CompactApplicationAnswerPackSerializer.RestoreReferences(
+                            result.Candidate,
+                            mapWorkItems[index].CompactPack)))
+                .ToArray();
             var mapFailure = mapResults.FirstOrDefault(result => result.Failure is not null);
+            TraceMapPhase(mapFailure is null ? "completed" : "failed", mapResults);
             if (mapFailure?.Failure is not null)
+            {
                 return AnswerStageExecutionResult.Failed(mapFailure.Failure);
+            }
 
             var mapCandidates = mapWorkItems
                 .Select((workItem, index) => new MapAnswerCandidate(
@@ -2842,6 +2932,8 @@ public sealed class ImpactAnswerService(
                         ?? throw new InvalidOperationException("A completed map work item has no candidate.")))
                 .ToArray();
 
+            var reducePhaseStarted = Stopwatch.GetTimestamp();
+            var reduceCandidateCount = mapCandidates.Length;
             PromptBundle reducePrompt;
             ModelRequest reduceRequest;
             try
@@ -2866,6 +2958,14 @@ public sealed class ImpactAnswerService(
                     outcome: "failed",
                     input: new { phase = "reduce", mapCandidateCount = mapCandidates.Length },
                     diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name });
+                WriteTrace(
+                    requestContext,
+                    "reduce.phase.completed",
+                    "answer-reduce",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
+                    input: new { mapResultCount = reduceCandidateCount, estimatedInputTokens = (int?)null });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2874,12 +2974,49 @@ public sealed class ImpactAnswerService(
                     [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]));
             }
 
-            if (!ModelInputTokenBudget.Fits(
+            var reduceCandidateIds = mapCandidates
+                .SelectMany(item => item.Pack.CandidateIds)
+                .ToArray();
+            var reduceFits = ModelInputTokenBudget.Fits(
+                reduceRequest.EstimatedInputTokens,
+                modelConfiguration.MaxInputTokens,
+                modelConfiguration.MaxOutputTokens);
+            WriteTrace(
+                requestContext,
+                "prompt.assembled",
+                "prompt-assembly",
+                request.InvestigationId,
+                outcome: reduceFits ? "ready" : "not-sent",
+                input: new
+                {
+                    phase = "reduce",
+                    mapResultCount = reduceCandidateCount,
+                    candidateCount = reduceCandidateIds.Length
+                },
+                output: new
+                {
+                    reduceRequest.PromptBundleId,
+                    reduceRequest.PromptBundleVersion,
                     reduceRequest.EstimatedInputTokens,
-                    modelConfiguration.MaxInputTokens,
-                    modelConfiguration.MaxOutputTokens))
+                    mapResultCount = reduceCandidateCount,
+                    candidateCount = reduceCandidateIds.Length
+                });
+            if (!reduceFits)
             {
                 Telemetry.RecordContextQuality(0, budgetExhausted: true);
+                WriteTrace(
+                    requestContext,
+                    "reduce.phase.completed",
+                    "answer-reduce",
+                    request.InvestigationId,
+                    outcome: "not-sent",
+                    durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
+                    input: new
+                    {
+                        mapResultCount = reduceCandidateCount,
+                        candidateCount = reduceCandidateIds.Length,
+                        reduceRequest.EstimatedInputTokens
+                    });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2890,13 +3027,49 @@ public sealed class ImpactAnswerService(
                         "The approved reduce request exceeds the configured model input window.")]));
             }
 
-            return await ExecuteCompactStageAsync(
-                reduceRequest,
-                Array.Empty<CandidateModelDelivery>(),
-                "reduce",
-                1,
-                null,
-                mapCandidates.SelectMany(item => item.Pack.CandidateIds).ToArray()).ConfigureAwait(false);
+            AnswerStageExecutionResult reduceResult;
+            try
+            {
+                reduceResult = await ExecuteCompactStageAsync(
+                    reduceRequest,
+                    Array.Empty<CandidateModelDelivery>(),
+                    "reduce",
+                    1,
+                    null,
+                    reduceCandidateIds).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                WriteTrace(
+                    requestContext,
+                    "reduce.phase.completed",
+                    "answer-reduce",
+                    request.InvestigationId,
+                    outcome: "cancelled",
+                    durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
+                    input: new
+                    {
+                        mapResultCount = reduceCandidateCount,
+                        candidateCount = reduceCandidateIds.Length,
+                        reduceRequest.EstimatedInputTokens
+                    });
+                throw;
+            }
+            WriteTrace(
+                requestContext,
+                "reduce.phase.completed",
+                "answer-reduce",
+                request.InvestigationId,
+                outcome: reduceResult.Failure is null ? "completed" : "failed",
+                durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
+                input: new
+                {
+                    mapResultCount = reduceCandidateCount,
+                    candidateCount = reduceCandidateIds.Length,
+                    reduceRequest.EstimatedInputTokens
+                },
+                output: new { hasCandidate = reduceResult.Candidate is not null });
+            return reduceResult;
         }
 
         async Task<AnswerStageExecutionResult> ExecuteCompactStageAsync(
@@ -2908,6 +3081,7 @@ public sealed class ImpactAnswerService(
             IReadOnlyList<string> candidateIds)
         {
             var modelInvocationStarted = Stopwatch.GetTimestamp();
+            var candidateCount = candidateIds.Count;
             WriteTrace(
                 requestContext,
                 "model.invocation.started",
@@ -2919,7 +3093,7 @@ public sealed class ImpactAnswerService(
                     phase,
                     applicationKey,
                     sequence,
-                    candidateIds,
+                    candidateCount,
                     modelRequest.EstimatedInputTokens
                 });
             ModelResponse response;
@@ -2935,11 +3109,28 @@ public sealed class ImpactAnswerService(
                     "model-invocation",
                     request.InvestigationId,
                     outcome: "cancelled",
-                    input: new { phase, applicationKey, sequence, candidateIds });
+                    durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
+                    input: new { phase, applicationKey, sequence, candidateCount });
                 throw;
             }
             catch (OperationCanceledException)
             {
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.failed",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "timeout",
+                    durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
+                    input: new
+                    {
+                        phase,
+                        applicationKey,
+                        sequence,
+                        candidateCount,
+                        modelRequest.EstimatedInputTokens
+                    },
+                    diagnostics: new { reasonCode = "MODEL_PROVIDER_TIMEOUT" });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2957,8 +3148,22 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     outcome: "failed",
                     durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
-                    input: new { phase, applicationKey, sequence, candidateIds },
-                    diagnostics: new { reasonCode = "MODEL_PROVIDER_FAILED", errorType = exception.GetType().Name });
+                    input: new
+                    {
+                        phase,
+                        applicationKey,
+                        sequence,
+                        candidateCount,
+                        modelRequest.EstimatedInputTokens
+                    },
+                    diagnostics: new
+                    {
+                        reasonCode = "MODEL_PROVIDER_FAILED",
+                        errorType = exception.GetType().Name,
+                        providerErrorStatusCode = exception is HttpRequestException httpException
+                            ? httpException.StatusCode?.ToString()
+                            : null
+                    });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2969,6 +3174,15 @@ public sealed class ImpactAnswerService(
 
             if (!SameRequestContext(response.RequestContext, requestContext))
             {
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.failed",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
+                    input: new { phase, applicationKey, sequence, candidateCount },
+                    diagnostics: new { reasonCode = "MODEL_RESPONSE_CORRELATION_MISMATCH" });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -2991,7 +3205,14 @@ public sealed class ImpactAnswerService(
                 request.InvestigationId,
                 outcome: "completed",
                 durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
-                input: new { phase, applicationKey, sequence, modelRequest.EstimatedInputTokens },
+                input: new
+                {
+                    phase,
+                    applicationKey,
+                    sequence,
+                    candidateCount,
+                    modelRequest.EstimatedInputTokens
+                },
                 output: new
                 {
                     response.Provider,
@@ -3000,10 +3221,8 @@ public sealed class ImpactAnswerService(
                     response.InputTokens,
                     response.OutputTokens,
                     latencyMs = (long)response.Duration.TotalMilliseconds,
-                    candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                    {
-                        ReachedModel = true
-                    }).ToArray()
+                    renderedCandidateCount = candidateDelivery.Count(delivery => delivery.Rendered),
+                    candidateDeliveryCount = candidateDelivery.Count
                 });
 
             try
@@ -3018,7 +3237,14 @@ public sealed class ImpactAnswerService(
                     "answer-parsing",
                     request.InvestigationId,
                     outcome: "failed",
-                    input: new { phase, applicationKey, sequence });
+                    input: new
+                    {
+                        phase,
+                        applicationKey,
+                        sequence,
+                        candidateCount,
+                        modelRequest.EstimatedInputTokens
+                    });
                 return AnswerStageExecutionResult.Failed(CreateResult(
                     request.InvestigationId,
                     requestContext,
@@ -3508,6 +3734,7 @@ public sealed class ImpactAnswerService(
 
     private sealed record PreparedMapAnswerStage(
         ApplicationAnswerPack Pack,
+        CompactApplicationAnswerPack CompactPack,
         ModelRequest ModelRequest,
         IReadOnlyList<CandidateModelDelivery> CandidateDelivery,
         int Sequence);

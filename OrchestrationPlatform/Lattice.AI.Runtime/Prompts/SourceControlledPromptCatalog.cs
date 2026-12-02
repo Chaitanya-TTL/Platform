@@ -12,6 +12,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
     private const string Version3ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v3.";
     private const string Version4ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v4.";
     private const string MapV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.map.v1.";
+    private const string MapV2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.map.v2.";
     private const string ReduceV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.reduce.v1.";
 
     public PromptBundle GetRequired(string id, string version)
@@ -25,6 +26,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
             (PromptId, "v3") => Version3ResourcePrefix,
             (PromptId, "v4") => Version4ResourcePrefix,
             (MapPromptId, "v1") => MapV1ResourcePrefix,
+            (MapPromptId, "v2") => MapV2ResourcePrefix,
             (ReducePromptId, "v1") => ReduceV1ResourcePrefix,
             _ => null
         };

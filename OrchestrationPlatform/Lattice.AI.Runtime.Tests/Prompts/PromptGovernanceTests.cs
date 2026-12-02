@@ -125,6 +125,25 @@ public sealed class PromptGovernanceTests
     }
 
     [Fact]
+    public void GetRequired_LoadsCompactMapV2BesideV1AndLeavesUserV2Unchanged()
+    {
+        var catalog = new SourceControlledPromptCatalog();
+        var userV2 = catalog.GetRequired("engineering-impact", "v2");
+        var mapV1 = catalog.GetRequired("engineering-impact-map", "v1");
+
+        var mapV2 = catalog.GetRequired("engineering-impact-map", "v2");
+
+        Assert.Equal("engineering-impact-map", mapV2.Id);
+        Assert.Equal("v2", mapV2.Version);
+        Assert.Equal("answer-v2", mapV2.OutputSchemaVersion);
+        Assert.Contains("compact-map-v1", mapV2.DomainGuidance, StringComparison.Ordinal);
+        Assert.NotEqual(mapV1.DomainGuidance, mapV2.DomainGuidance);
+        Assert.Equal("engineering-impact-map", catalog.GetRequired("engineering-impact-map", "v1").Id);
+        Assert.Equal("engineering-impact-reduce", catalog.GetRequired("engineering-impact-reduce", "v1").Id);
+        Assert.Equal(userV2, catalog.GetRequired("engineering-impact", "v2"));
+    }
+
+    [Fact]
     public void GetRequired_PreservesTheCurrentEmbeddedV2ContentFingerprint()
     {
         var assembly = typeof(SourceControlledPromptCatalog).Assembly;
