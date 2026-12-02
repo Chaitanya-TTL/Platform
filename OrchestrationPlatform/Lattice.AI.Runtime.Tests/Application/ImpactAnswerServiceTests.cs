@@ -252,6 +252,28 @@ public sealed class ImpactAnswerServiceTests
         Assert.DoesNotContain("SYNTH-", traceSummary, StringComparison.Ordinal);
         Assert.DoesNotContain("evidence-", traceSummary, StringComparison.Ordinal);
         Assert.DoesNotContain("citation-", traceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("REQ-123 affects P-1.", traceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Summarize everything captured", traceSummary, StringComparison.Ordinal);
+
+        var citationResolution = Assert.Single(
+            trace.Events,
+            item => item.Event == "citation.resolution.completed");
+        var citationOutput = citationResolution.Output!.Value;
+        var requestedCitationCount = citationOutput.GetProperty("requestedCitationCount").GetInt32();
+        var resolvedCitationCount = citationOutput.GetProperty("resolvedCitationCount").GetInt32();
+        var unresolvedCitationCount = citationOutput.GetProperty("unresolvedCitationCount").GetInt32();
+        Assert.Equal(requestedCitationCount, resolvedCitationCount + unresolvedCitationCount);
+        Assert.False(citationOutput.TryGetProperty("requestedCitationIds", out _));
+        Assert.False(citationOutput.TryGetProperty("resolvedCitationIds", out _));
+        Assert.False(citationOutput.TryGetProperty("unresolvedCitationIds", out _));
+
+        var citationTraceSummary = JsonSerializer.Serialize(citationOutput);
+        Assert.DoesNotContain("Summarize everything captured", citationTraceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("SYNTH-", citationTraceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("evidence-", citationTraceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("citation-", citationTraceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("record-", citationTraceSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("provenance-", citationTraceSummary, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -549,10 +571,12 @@ public sealed class ImpactAnswerServiceTests
                     compiler.LastResult!.ApprovedPlan!.Stages
                         .SelectMany(stage => stage.Package.SourceEvidencePassages)
                         .ToArray()));
+        var trace = new RecordingExecutionTrace();
         var fixture = new Fixture(
             contextCompiler: compiler,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(passages),
-            modelGateway: gateway);
+            modelGateway: gateway,
+            executionTrace: trace);
 
         var result = await fixture.Service.AnswerAsync(
             new ImpactAnswerRequest("investigation-1", "Summarize this investigation."),
@@ -585,6 +609,20 @@ public sealed class ImpactAnswerServiceTests
             applications.Order(StringComparer.Ordinal),
             result.Sources.Select(source => source.SourceSystem).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
         Assert.Null(Assert.IsType<TrackingContextCompiler>(fixture.ContextCompiler).LastInput?.Subject);
+        var citationOutput = Assert.Single(
+            trace.Events,
+            item => item.Event == "citation.resolution.completed").Output!.Value;
+        var requestedCitationCount = citationOutput.GetProperty("requestedCitationCount").GetInt32();
+        Assert.True(requestedCitationCount > 0);
+        Assert.Equal(
+            requestedCitationCount,
+            citationOutput.GetProperty("resolvedCitationCount").GetInt32() +
+            citationOutput.GetProperty("unresolvedCitationCount").GetInt32());
+        var citationSummary = JsonSerializer.Serialize(citationOutput);
+        Assert.DoesNotContain("SYNTH-PASSAGE-", citationSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("SYNTH-CITATION-", citationSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("SYNTH-EVIDENCE-", citationSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("SYNTH-NATIVE-", citationSummary, StringComparison.Ordinal);
     }
 
     [Theory]

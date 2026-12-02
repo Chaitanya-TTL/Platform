@@ -3514,12 +3514,11 @@ public sealed class ImpactAnswerService(
             outcome: "completed",
             output: new
             {
-                requestedCitationIds = requestedCitationIds.Order(StringComparer.Ordinal).ToArray(),
-                resolvedCitationIds = resolvedCitationIds.Order(StringComparer.Ordinal).ToArray(),
-                unresolvedCitationIds = requestedCitationIds.Except(resolvedCitationIds, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+                requestedCitationCount = requestedCitationIds.Count,
+                resolvedCitationCount = requestedCitationIds.Count(resolvedCitationIds.Contains),
+                unresolvedCitationCount = requestedCitationIds.Except(resolvedCitationIds, StringComparer.Ordinal).Count(),
                 resolvedSourceCount = finalResult.Sources.Count
-            },
-            fullPayload: finalResult.Sources);
+            });
         WriteTrace(
             requestContext,
             "request.completed",
