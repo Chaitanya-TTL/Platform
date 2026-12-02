@@ -68,6 +68,8 @@
                       LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v2.manifest.json" />
     <EmbeddedResource Include="Prompts\engineering-impact\few-shot\v2\examples.json"
                       LogicalName="Lattice.AI.Runtime.Prompts.engineering-impact.few-shot.v2.examples.json" />
+    <EmbeddedResource Include="..\frontend\features\lattice-next\plm-brain\universal\catalog\windchill-sap-relationship-catalog.json"
+                      LogicalName="Lattice.AI.Runtime.Relationships.windchill-sap-relationship-catalog.json" />
     <InternalsVisibleTo Include="Lattice.AI.Runtime.Tests" />
   </ItemGroup>
 </Project>
