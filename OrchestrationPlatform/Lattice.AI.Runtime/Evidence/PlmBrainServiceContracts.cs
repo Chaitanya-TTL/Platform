@@ -73,4 +73,5 @@ public sealed record PlmBrainSourceEvidenceResponse(
 {
     public string? SnapshotLifecycle { get; init; }
     public string? SnapshotCompleteness { get; init; }
+    public SourceEvidenceQueryDiagnostics? QueryDiagnostics { get; init; }
 }

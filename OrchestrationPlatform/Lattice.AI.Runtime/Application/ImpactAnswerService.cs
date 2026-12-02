@@ -1395,6 +1395,36 @@ public sealed class ImpactAnswerService(
                 });
         }
 
+        var sourceEvidenceDiagnostics = sourceEvidence?.Diagnostics;
+        var conceptFilterApplied = sourceEvidenceDiagnostics?.ConceptFilterApplied ?? false;
+        var matchedPassageCount = sourceEvidenceDiagnostics?.ConceptMatchCount ?? 0;
+        var queryScopedEntityIds = workload?.IsExplicitCrossApplicationTopic == true &&
+            sourceEvidence is not null &&
+            conceptFilterApplied &&
+            matchedPassageCount > 0
+                ? sourceEvidence.Passages
+                    .SelectMany(passage => passage.CanonicalEntityIds)
+                    .Where(entityId => !string.IsNullOrWhiteSpace(entityId))
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray()
+                : [];
+        if (workload?.IsExplicitCrossApplicationTopic == true)
+        {
+            WriteTrace(
+                requestContext,
+                "retrieval.scope-resolved",
+                "query-scoped-retrieval",
+                request.InvestigationId,
+                outcome: queryScopedEntityIds.Length > 0 ? "applied" : "not-applied",
+                output: new
+                {
+                    conceptFilterApplied,
+                    matchedPassageCount,
+                    linkedEntityCount = queryScopedEntityIds.Length
+                });
+        }
+
         if (narrowFactAttempted || narrowWorkloadSatisfied)
         {
             if (!narrowFactAttempted)
@@ -1410,6 +1440,14 @@ public sealed class ImpactAnswerService(
         }
         else if (plannedScope.FactEvidencePlan is { Requested: true } factEvidencePlan)
         {
+            if (queryScopedEntityIds.Length > 0 && factEvidencePlan.LinkedEntityIds.Count == 0)
+            {
+                factEvidencePlan = factEvidencePlan with
+                {
+                    LinkedEntityIds = Array.AsReadOnly(queryScopedEntityIds)
+                };
+            }
+
             var factEvidenceStarted = Stopwatch.GetTimestamp();
             WriteTrace(
                 requestContext,
@@ -1622,6 +1660,14 @@ public sealed class ImpactAnswerService(
         }
         else if (plannedScope.ApplicationContextPlan is { Requested: true } applicationContextPlan)
         {
+            if (queryScopedEntityIds.Length > 0 && applicationContextPlan.LinkedEntityIds.Count == 0)
+            {
+                applicationContextPlan = applicationContextPlan with
+                {
+                    LinkedEntityIds = Array.AsReadOnly(queryScopedEntityIds)
+                };
+            }
+
             var applicationContextStarted = Stopwatch.GetTimestamp();
             WriteTrace(
                 requestContext,

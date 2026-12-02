@@ -69,7 +69,11 @@ public sealed record SourceEvidenceRetrievalResult(
 public sealed record SourceEvidenceRetrievalDiagnostics(
     string SnapshotLifecycle,
     string SnapshotCompleteness,
-    SourceEvidenceProjectionDiagnostics Projection);
+    SourceEvidenceProjectionDiagnostics Projection)
+{
+    public bool ConceptFilterApplied { get; init; }
+    public int ConceptMatchCount { get; init; }
+}
 
 public sealed record SourceEvidenceOperationStatus(
     string Operation,
@@ -117,6 +121,10 @@ public sealed record SourceEvidenceProjectionDiagnostics(
     IReadOnlyDictionary<string, int> ProjectedRecordsBySource,
     IReadOnlyDictionary<string, int> ExcludedByReason,
     IReadOnlyDictionary<string, int> SourceOperationStatusCounts);
+
+public sealed record SourceEvidenceQueryDiagnostics(
+    bool ConceptFilterApplied,
+    int ConceptMatchCount);
 
 public sealed record SourceEvidenceProjectionBatch(
     string SchemaVersion,

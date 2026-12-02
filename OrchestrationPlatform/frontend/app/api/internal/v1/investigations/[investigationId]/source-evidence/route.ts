@@ -212,7 +212,8 @@ export async function POST(request: Request, context: Context) {
     const matchingConceptRecords = scopedRecords.filter((record) =>
       matchesConcepts(record, concepts),
     );
-    const records = concepts.length > 0 && matchingConceptRecords.length > 0
+    const conceptFilterApplied = concepts.length > 0 && matchingConceptRecords.length > 0;
+    const records = conceptFilterApplied
       ? matchingConceptRecords
       : scopedRecords;
     return NextResponse.json({
@@ -226,6 +227,10 @@ export async function POST(request: Request, context: Context) {
       requestId: authorization.requestId,
       traceId: authorization.traceId,
       records,
+      queryDiagnostics: {
+        conceptFilterApplied,
+        conceptMatchCount: conceptFilterApplied ? matchingConceptRecords.length : 0,
+      },
       diagnostics: {
         ...projection.diagnostics,
         returnedRecordCount: records.length,

@@ -103,6 +103,10 @@ public sealed class PlmBrainSourceEvidenceRetriever(IPlmBrainClient client) : IS
                 response.SnapshotLifecycle,
                 response.SnapshotCompleteness,
                 response.Diagnostics)
+            {
+                ConceptFilterApplied = response.QueryDiagnostics?.ConceptFilterApplied ?? false,
+                ConceptMatchCount = response.QueryDiagnostics?.ConceptMatchCount ?? 0
+            }
         };
     }
 }
