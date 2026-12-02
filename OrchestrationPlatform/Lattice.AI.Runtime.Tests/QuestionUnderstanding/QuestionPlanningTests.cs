@@ -147,6 +147,36 @@ public sealed class QuestionPlanningTests
         Assert.Empty(result.WorkloadPlan.FieldIds);
     }
 
+    [Fact]
+    public void Interpret_ExtractsExplicitTopicForCrossApplicationRepresentationQuestion()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            RequestContext());
+
+        Assert.Equal(["Steering"], result.WorkloadPlan.Concepts);
+        Assert.True(result.WorkloadPlan.IsExplicitCrossApplicationTopic);
+        Assert.Contains("sap", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("configit", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("codebeamer", result.WorkloadPlan.SourceApplications);
+    }
+
+    [Fact]
+    public void Interpret_DoesNotExtractTopicForExhaustiveInvestigationSummary()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            RequestContext());
+
+        Assert.False(result.WorkloadPlan.IsExplicitCrossApplicationTopic);
+        Assert.Empty(result.WorkloadPlan.Concepts);
+    }
+
     [Theory]
     [InlineData(
         "What is the unrestricted SAP stock for this material?",

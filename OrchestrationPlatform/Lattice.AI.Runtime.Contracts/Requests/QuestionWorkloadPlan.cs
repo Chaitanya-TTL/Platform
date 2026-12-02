@@ -18,6 +18,8 @@ public sealed record QuestionWorkloadPlan(
     IReadOnlyList<string> TemporalFields,
     bool ExplicitOnePerApplication)
 {
+    public bool IsExplicitCrossApplicationTopic { get; init; }
+
     public bool IsExactStructuredFactOnly =>
         Categories.Count == 1 &&
         Categories[0] == QuestionWorkloadCategory.ExactStructuredFact &&

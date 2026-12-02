@@ -31,6 +31,10 @@ public static class QuestionWorkloadPlanner
         @"\b(?:about|regarding|concerning)\s+(?<concept>[^?!.]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex ExplicitCrossApplicationTopic = new(
+        @"(?:\bhow\s+is\s+|\bwhat\s+is\s+|\b)(?<topic>.+?)\s+(?:is\s+)?represented\s+across\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
     public static QuestionWorkloadPlan Plan(
         string question,
         QuestionInterpretation interpretation,
@@ -126,9 +130,17 @@ public static class QuestionWorkloadPlanner
             .Where(application => !string.IsNullOrWhiteSpace(application))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var concepts = SourcePassageIntent.IsMatch(question)
+        var sourcePassageConcepts = SourcePassageIntent.IsMatch(question);
+        var capturedTopic = string.Empty;
+        var explicitCrossApplicationTopic = !sourcePassageConcepts &&
+            !exhaustive &&
+            requestedApplications.Count >= 2 &&
+            TryExtractExplicitCrossApplicationTopic(question, out capturedTopic);
+        var concepts = sourcePassageConcepts
             ? ExtractConcepts(question)
-            : Array.Empty<string>();
+            : explicitCrossApplicationTopic && !string.IsNullOrWhiteSpace(capturedTopic)
+                ? [capturedTopic]
+                : Array.Empty<string>();
         var temporalFields = fields
             .SelectMany(field => field.TemporalFields)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -140,7 +152,10 @@ public static class QuestionWorkloadPlanner
             Array.AsReadOnly(sourceApplications),
             Array.AsReadOnly(concepts),
             Array.AsReadOnly(temporalFields),
-            OnePerApplicationIntent.IsMatch(question) && requestedApplications.Count > 0);
+            OnePerApplicationIntent.IsMatch(question) && requestedApplications.Count > 0)
+        {
+            IsExplicitCrossApplicationTopic = explicitCrossApplicationTopic
+        };
     }
 
     private static string[] ExtractConcepts(string question)
@@ -150,5 +165,16 @@ public static class QuestionWorkloadPlanner
             ? match.Groups["concept"].Value.Trim()
             : question.Trim().TrimEnd('?', '.', '!');
         return string.IsNullOrWhiteSpace(concept) ? [] : [concept];
+    }
+
+    private static bool TryExtractExplicitCrossApplicationTopic(
+        string question,
+        out string topic)
+    {
+        var match = ExplicitCrossApplicationTopic.Match(question);
+        topic = match.Success
+            ? match.Groups["topic"].Value.Trim()
+            : string.Empty;
+        return !string.IsNullOrWhiteSpace(topic);
     }
 }
