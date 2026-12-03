@@ -12,7 +12,7 @@ public sealed class WindchillSapRelationshipCatalogTests
     {
         var catalog = WindchillSapRelationshipCatalogProvider.GetRequired();
 
-        Assert.Equal("windchill-sap-v1", catalog.Version);
+        Assert.Equal("windchill-sap-v2", catalog.Version);
         Assert.Equal(
             [
                 "WC_SAP_PART_MATERIAL",
@@ -25,17 +25,17 @@ public sealed class WindchillSapRelationshipCatalogTests
         Assert.Equal(
             [
                 "project-assumption",
-                "unverified-context",
+                "project-assumption",
                 "source-authoritative",
-                "non-causal",
+                "causal-inference",
                 "mapping-required",
             ],
             catalog.Rules.Select(rule => rule.EvidenceStatus).ToArray());
     }
 
     [Theory]
-    [InlineData("""{"version":"windchill-sap-v1","rules":[]}""")]
-    [InlineData("""{"version":"windchill-sap-v1","rules":[{"ruleId":"unsupported","relationshipKind":"X","sourceApplication":"windchill","targetApplication":"sap","sourceKinds":["part"],"targetKinds":["material"],"factualFieldIds":["windchill.part.number"],"direction":"windchill-to-sap","path":["windchill-part","sap-material"],"cardinality":"one-to-one","evidenceStatus":"mapping-required","allowedUse":"X","limitations":[],"joinEligible":false,"joinStrategy":"none","provenance":{"title":"SAP-Windchill Relationship Mapping","revision":"Corrected Review Draft - Version 3"}}]}""")]
+    [InlineData("""{"version":"windchill-sap-v2","rules":[]}""")]
+    [InlineData("""{"version":"windchill-sap-v2","rules":[{"ruleId":"unsupported","relationshipKind":"X","sourceApplication":"windchill","targetApplication":"sap","sourceKinds":["part"],"targetKinds":["material"],"factualFieldIds":["windchill.part.number"],"direction":"windchill-to-sap","path":["windchill-part","sap-material"],"cardinality":"one-to-one","evidenceStatus":"mapping-required","allowedUse":"X","limitations":[],"joinEligible":false,"joinStrategy":"none","provenance":{"title":"SAP-Windchill Relationship Mapping","revision":"Corrected Review Draft - Version 3"}}]}""")]
     [InlineData("""{"version":"other","rules":[]}""")]
     public void Parse_RejectsInvalidCatalogs(string json)
     {
@@ -77,9 +77,29 @@ public sealed class WindchillSapRelationshipCatalogTests
             () => WindchillSapRelationshipCatalogProvider.Parse(stream));
     }
 
+    [Fact]
+    public void Parse_AcceptsUpdatedExactThenHighConfidenceFuzzyStrategy()
+    {
+        var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rules = valid.Rules.ToArray();
+        rules[0] = rules[0] with
+        {
+            JoinStrategy =
+                "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+        };
+        var json = SerializeCatalog(valid with { Rules = rules });
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+
+        var catalog = WindchillSapRelationshipCatalogProvider.Parse(stream);
+
+        Assert.Equal(
+            "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            catalog.Rules[0].JoinStrategy);
+    }
+
     [Theory]
     [InlineData("WC_SAP_PART_MATERIAL", "wrong-status")]
-    [InlineData("WC_SAP_PREFERRED_PRODUCT_CONTEXT", "project-assumption")]
+    [InlineData("WC_SAP_PREFERRED_PRODUCT_CONTEXT", "unverified-context")]
     [InlineData("WC_SAP_PART_TO_STOCK", "non-causal")]
     [InlineData("WC_CHANGE_TO_SAP_MOVEMENT", "source-authoritative")]
     [InlineData("WC_SAP_MATERIAL_TYPE_TAXONOMY", "project-assumption")]
@@ -117,16 +137,21 @@ public sealed class WindchillSapRelationshipCatalogTests
     }
 
     [Fact]
-    public void GetRequired_PreservesPreferredProductAndTaxonomyJoinRestrictions()
+    public void GetRequired_AllowsPreferredProductJoinsAndPreservesTaxonomyRestrictions()
     {
         var catalog = WindchillSapRelationshipCatalogProvider.GetRequired();
+        var partMaterial = catalog.Rules.Single(rule =>
+            rule.RuleId == "WC_SAP_PART_MATERIAL");
         var preferred = catalog.Rules.Single(rule =>
             rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT");
         var taxonomy = catalog.Rules.Single(rule =>
             rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY");
 
-        Assert.False(preferred.JoinEligible);
-        Assert.Equal("none-context-only", preferred.JoinStrategy);
+        Assert.Equal(
+            "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            partMaterial.JoinStrategy);
+        Assert.True(preferred.JoinEligible);
+        Assert.Equal("preferred-product-id-equality", preferred.JoinStrategy);
         Assert.False(taxonomy.JoinEligible);
         Assert.True(taxonomy.TaxonomyMappingRequired);
         Assert.Equal("governed-taxonomy-mapping", taxonomy.JoinStrategy);

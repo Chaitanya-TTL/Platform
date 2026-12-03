@@ -21,19 +21,19 @@ public sealed class WindchillSapRelationshipCatalogProvider
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["WC_SAP_PART_MATERIAL"] = "project-assumption",
-            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "unverified-context",
+            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "project-assumption",
             ["WC_SAP_PART_TO_STOCK"] = "source-authoritative",
-            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "non-causal",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "causal-inference",
             ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "mapping-required",
         };
 
     private static readonly IReadOnlyDictionary<string, string> RequiredJoinStrategies =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["WC_SAP_PART_MATERIAL"] = "validated-mapping-evidence",
-            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "none-context-only",
-            ["WC_SAP_PART_TO_STOCK"] = "explicit-part-to-material-mapping-evidence",
-            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "explicit-change-part-and-part-material-mapping-evidence",
+            ["WC_SAP_PART_MATERIAL"] = "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "preferred-product-id-equality",
+            ["WC_SAP_PART_TO_STOCK"] = "cross-application-product-identity-or-preferred-product-id",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "affected-part-product-identity-and-preferred-product-id",
             ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "governed-taxonomy-mapping",
         };
 
@@ -62,7 +62,7 @@ public sealed class WindchillSapRelationshipCatalogProvider
         }
 
         if (catalog is null ||
-            catalog.Version != "windchill-sap-v1" ||
+            catalog.Version != "windchill-sap-v2" ||
             catalog.Rules is null ||
             catalog.Rules.Count != SupportedRuleIds.Count)
         {
@@ -114,11 +114,6 @@ public sealed class WindchillSapRelationshipCatalogProvider
             {
                 throw new InvalidDataException(
                     $"Relationship rule '{rule.RuleId}' does not preserve its required join strategy.");
-            }
-
-            if (rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT" && rule.JoinEligible)
-            {
-                throw new InvalidDataException("Preferred-product context must remain non-join-eligible.");
             }
 
             if (rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY")

@@ -1,4 +1,4 @@
-export const WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION = "windchill-sap-v1";
+export const WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION = "windchill-sap-v2";
 
 export type WindchillSapStableRuleId =
   | "WC_SAP_PART_MATERIAL"
@@ -18,7 +18,7 @@ export type WindchillSapRelationshipRule = {
   readonly direction: "windchill-to-sap";
   readonly path: readonly string[];
   readonly cardinality: string;
-  readonly evidenceStatus: "project-assumption" | "unverified-context" | "source-authoritative" | "non-causal" | "mapping-required";
+  readonly evidenceStatus: "project-assumption" | "unverified-context" | "source-authoritative" | "non-causal" | "causal-inference" | "mapping-required";
   readonly allowedUse: string;
   readonly limitations: readonly string[];
   readonly joinEligible: boolean;

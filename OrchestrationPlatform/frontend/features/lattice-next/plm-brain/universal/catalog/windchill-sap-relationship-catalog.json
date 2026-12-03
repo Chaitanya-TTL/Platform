@@ -1,5 +1,5 @@
 {
-  "version": "windchill-sap-v1",
+  "version": "windchill-sap-v2",
   "rules": [
     {
       "ruleId": "WC_SAP_PART_MATERIAL",
@@ -17,14 +17,15 @@
       "path": ["windchill-part", "sap-material"],
       "cardinality": "one-to-many supported for the resolved pilot",
       "evidenceStatus": "project-assumption",
-      "allowedUse": "Resolve SAP Material targets only through validated explicit non-graph mapping evidence.",
+      "allowedUse": "Treat the Windchill Part and related SAP Material as identity-equivalent product records. Resolve first by exact Part/Material identity keys, exact shared identity values, accepted relationship evidence, or exact shared preferredProductId values; use calibrated high-confidence fuzzy matching over available product identity fields only as a fallback.",
       "limitations": [
-        "The rule-level project assumption does not identify a record-level Part/Material pair.",
-        "Distinct identifier values must not be compared by string equality or fuzzy matching.",
-        "An Lattice graph edge is not accepted as mapping evidence."
+        "System-native identifier formats may differ while representing the same product.",
+        "Preserve every supported SAP Material when the relationship is one-to-many.",
+        "Low-confidence or multiple similarly plausible fuzzy matches remain unresolved/ambiguous.",
+        "Fuzzy matching eligibility requires Task 3 calibration with labeled positives and hard negatives; no numeric threshold is declared here."
       ],
       "joinEligible": true,
-      "joinStrategy": "validated-mapping-evidence",
+      "joinStrategy": "cross-application-product-identity-exact-then-high-confidence-fuzzy",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -44,14 +45,13 @@
       "direction": "windchill-to-sap",
       "path": ["windchill-part-preferred-product-id", "sap-material-preferred-product-id"],
       "cardinality": "source-rule dependent",
-      "evidenceStatus": "unverified-context",
-      "allowedUse": "Provide supporting product context only.",
+      "evidenceStatus": "project-assumption",
+      "allowedUse": "Use a shared preferredProductId to connect Windchill and SAP product records.",
       "limitations": [
-        "Authority and population rules are not verified.",
-        "A shared preferredProductId does not establish a Part-to-Material join."
+        "Preserve every record with the shared value; do not assume uniqueness when the data shows multiple matches."
       ],
-      "joinEligible": false,
-      "joinStrategy": "none-context-only",
+      "joinEligible": true,
+      "joinStrategy": "preferred-product-id-equality",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -95,14 +95,13 @@
       ],
       "cardinality": "one-to-many",
       "evidenceStatus": "source-authoritative",
-      "allowedUse": "Use explicit non-graph Part-to-Material mapping evidence to retrieve SAP-owned stock facts and preserve plant/dimension context.",
+      "allowedUse": "Resolve related SAP Materials through the Part/Material identity relationship and shared preferredProductId where available, then retrieve SAP-owned stock facts and preserve plant/dimension context.",
       "limitations": [
-        "Stock values are SAP-owned and must not be inferred from Windchill.",
-        "The path requires explicit instance-level Part-to-Material mapping evidence.",
-        "No accepted Lattice graph edge or graph traversal is permitted."
+        "Stock values must be grounded in SAP evidence.",
+        "Preserve plant and other stock dimensions."
       ],
       "joinEligible": true,
-      "joinStrategy": "explicit-part-to-material-mapping-evidence",
+      "joinStrategy": "cross-application-product-identity-or-preferred-product-id",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -117,6 +116,7 @@
       "targetKinds": ["material-movement"],
       "factualFieldIds": [
         "windchill.change-notice.affected-parts",
+        "windchill.change-notice.number",
         "sap.material-movement.material-document",
         "sap.material-movement.movement-type",
         "sap.material-movement.posting-date",
@@ -135,15 +135,14 @@
         "sap-material-movement"
       ],
       "cardinality": "one-to-many",
-      "evidenceStatus": "non-causal",
-      "allowedUse": "Use accepted affected-part evidence and explicit non-graph mapping evidence to inspect related SAP movements.",
+      "evidenceStatus": "causal-inference",
+      "allowedUse": "Follow affected parts through the Part/Material identity relationship to SAP movements and infer a likely causal relationship when the connected path and movement evidence support it.",
       "limitations": [
-        "A later posting date or matching description does not establish causation.",
-        "SAP movement facts remain the source-authoritative evidence.",
-        "No accepted Lattice graph edge or graph traversal is permitted."
+        "Present causal conclusions as evidence-backed inferences, not as explicit SAP assertions unless SAP explicitly records causation.",
+        "SAP remains authoritative for movement facts."
       ],
       "joinEligible": true,
-      "joinStrategy": "explicit-change-part-and-part-material-mapping-evidence",
+      "joinStrategy": "affected-part-product-identity-and-preferred-product-id",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"

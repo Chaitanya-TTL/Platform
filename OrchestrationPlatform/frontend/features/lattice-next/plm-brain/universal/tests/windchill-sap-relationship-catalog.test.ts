@@ -39,22 +39,35 @@ describe("Windchill-SAP relationship catalog", () => {
     }
   });
 
-  it("does not define identifier-string equality for the Part-to-Material rule", () => {
+  it("treats the Part and Material as identity-equivalent product records", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_SAP_PART_MATERIAL",
     );
     expect(rule).toBeDefined();
-    expect(rule?.joinStrategy).not.toBe("identifier-string-equality");
-    expect(rule?.joinStrategy).not.toMatch(/identifier.*equality/i);
+    expect(rule?.joinStrategy).toBe(
+      "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+    );
     expect(rule?.joinEligible).toBe(true);
     expect(rule?.relationshipKind).toBe("RELATED_PRODUCT_RECORD");
   });
 
-  it("keeps preferred product context non-join-eligible", () => {
+  it("uses calibrated high-confidence fuzzy matching only as an exact-first fallback", () => {
+    const rule = windchillSapRelationshipCatalog.rules.find(
+      (candidate) => candidate.ruleId === "WC_SAP_PART_MATERIAL",
+    );
+    expect(rule?.allowedUse).toContain("exact");
+    expect(rule?.allowedUse).toContain("calibrated high-confidence fuzzy");
+    expect(rule?.limitations).toContain(
+      "Low-confidence or multiple similarly plausible fuzzy matches remain unresolved/ambiguous.",
+    );
+  });
+
+  it("allows a shared preferredProductId to join product records", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_SAP_PREFERRED_PRODUCT_CONTEXT",
     );
-    expect(rule?.joinEligible).toBe(false);
+    expect(rule?.joinEligible).toBe(true);
+    expect(rule?.joinStrategy).toBe("preferred-product-id-equality");
   });
 
   it("requires a governed taxonomy mapping for material-type resolution", () => {
@@ -65,7 +78,7 @@ describe("Windchill-SAP relationship catalog", () => {
     expect(rule?.joinStrategy).toBe("governed-taxonomy-mapping");
   });
 
-  it("preserves the five rule statuses and explicit mapping join semantics", () => {
+  it("preserves the five rule statuses and approved relationship joins", () => {
     const statuses = Object.fromEntries(
       windchillSapRelationshipCatalog.rules.map((rule) => [
         rule.ruleId,
@@ -74,9 +87,9 @@ describe("Windchill-SAP relationship catalog", () => {
     );
     expect(statuses).toEqual({
       WC_SAP_PART_MATERIAL: "project-assumption",
-      WC_SAP_PREFERRED_PRODUCT_CONTEXT: "unverified-context",
+      WC_SAP_PREFERRED_PRODUCT_CONTEXT: "project-assumption",
       WC_SAP_PART_TO_STOCK: "source-authoritative",
-      WC_CHANGE_TO_SAP_MOVEMENT: "non-causal",
+      WC_CHANGE_TO_SAP_MOVEMENT: "causal-inference",
       WC_SAP_MATERIAL_TYPE_TAXONOMY: "mapping-required",
     });
 
@@ -97,15 +110,11 @@ describe("Windchill-SAP relationship catalog", () => {
     );
 
     expect(partMaterial?.joinStrategy).toBe(
-      "validated-mapping-evidence",
+      "cross-application-product-identity-exact-then-high-confidence-fuzzy",
     );
-    expect(partStock?.joinStrategy).toBe(
-      "explicit-part-to-material-mapping-evidence",
-    );
-    expect(changeMovement?.joinStrategy).toBe(
-      "explicit-change-part-and-part-material-mapping-evidence",
-    );
-    expect(preferredProduct?.joinEligible).toBe(false);
+    expect(partStock?.joinStrategy).toBe("cross-application-product-identity-or-preferred-product-id");
+    expect(changeMovement?.joinStrategy).toBe("affected-part-product-identity-and-preferred-product-id");
+    expect(preferredProduct?.joinEligible).toBe(true);
     expect(materialType?.evidenceStatus).toBe("mapping-required");
   });
 });
