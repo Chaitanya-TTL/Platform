@@ -325,6 +325,15 @@ public sealed class ContextCompiler : IContextCompiler
                         continue;
                     }
 
+                    if (RequiresWindchillSapRelationship(fact, input) &&
+                        !IsFactSupportedByResolvedRelationship(fact, input))
+                    {
+                        OmitFact(
+                            fact.FactId,
+                            "SAP fact was omitted because the requested Windchill/SAP relationship is unresolved or unbound.");
+                        continue;
+                    }
+
                     validFacts.Add(fact);
                 }
 
@@ -648,6 +657,20 @@ public sealed class ContextCompiler : IContextCompiler
                 }))
             .OrderBy(omission => omission.ClaimId, StringComparer.Ordinal)
             .ToArray();
+        var boundRelationshipMappings = GetBoundFactRelationshipMappings(input);
+        var resultMappingIds = input.FactEvidence?.RelationshipMappings
+            .Select(mapping => mapping.MappingId)
+            .ToHashSet(StringComparer.Ordinal) ?? [];
+        var relationshipMappings = input.RelationshipMappings
+            .Where(mapping => !resultMappingIds.Contains(mapping.MappingId))
+            .Concat(boundRelationshipMappings)
+            .GroupBy(mapping => mapping.MappingId, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
+        var relationshipResolution = GetBoundFactRelationshipResolution(input);
+        var relationshipSources = CreateRelationshipMappingSources(
+            boundRelationshipMappings,
+            input.Authorization.DecisionId);
         var package = new ContextPackage(
             input.RequestContext,
             input.InvestigationId,
@@ -658,20 +681,23 @@ public sealed class ContextCompiler : IContextCompiler
                 acceptedFacts,
                 acceptedParticipation,
                 acceptedPassages,
-                sourceEvidenceDiagnostics),
+                sourceEvidenceDiagnostics,
+                relationshipMappings,
+                relationshipResolution),
             SchemaVersion,
             CompilerVersion,
             input.Authorization.DecisionId,
             input.Subject,
             input.Scope,
             acceptedClaims,
-            packageSources,
+            packageSources.Concat(relationshipSources).ToArray(),
             omissions)
         {
             SourceEvidencePassages = Array.AsReadOnly(acceptedPassages.ToArray()),
             EngineeringFacts = Array.AsReadOnly(acceptedFacts.ToArray()),
             ApplicationParticipation = Array.AsReadOnly(acceptedParticipation.ToArray()),
-            RelationshipMappings = Array.AsReadOnly(input.RelationshipMappings.ToArray()),
+            RelationshipMappings = Array.AsReadOnly(relationshipMappings),
+            RelationshipResolution = relationshipResolution,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
         };
 
@@ -1140,6 +1166,181 @@ public sealed class ContextCompiler : IContextCompiler
         if (!string.Equals(result.TraceId, input.RequestContext.TraceId, StringComparison.Ordinal))
             return "trace ID does not match the active trace";
         return null;
+    }
+
+    private static bool RequiresWindchillSapRelationship(
+        EngineeringFactEvidence fact,
+        ContextCompilationInput input) =>
+        string.Equals(fact.SourceApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+        input.WorkloadPlan is { } workload &&
+        workload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
+        workload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase) &&
+        input.RelationshipResolution?.ResolutionState is "resolved" or "unresolved" or "ambiguous" &&
+        workload.FieldIds.Any(fieldId =>
+            fieldId.StartsWith("sap.stock.", StringComparison.Ordinal) ||
+            fieldId.StartsWith("sap.material-movement.", StringComparison.Ordinal) ||
+            fieldId is "sap.material.material-number" or
+                "sap.material.preferred-product-id" or
+                "sap.material.material-type");
+
+    private static bool IsFactSupportedByResolvedRelationship(
+        EngineeringFactEvidence fact,
+        ContextCompilationInput input)
+    {
+        var resolution = GetBoundFactRelationshipResolution(input);
+        if (resolution is null ||
+            !string.Equals(resolution.ResolutionState, "resolved", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return GetBoundFactRelationshipMappings(input).Any(mapping =>
+            string.Equals(mapping.TargetApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(mapping.TargetEntityId, fact.SourceEntityId, StringComparison.Ordinal) &&
+            mapping.EvidenceIds.Count > 0 &&
+            mapping.CitationIds.Count > 0);
+    }
+
+    private static WindchillSapRelationshipResolutionEvidence? GetBoundFactRelationshipResolution(
+        ContextCompilationInput input)
+    {
+        if (input.FactEvidence is not { } result ||
+            GetFactEvidenceResultBindingFailureReason(result, input) is not null ||
+            result.RelationshipResolution is not { } retrievalResolution ||
+            input.RelationshipResolution is not { } resolution ||
+            !string.Equals(
+                resolution.ResolutionState,
+                retrievalResolution.ResolutionState,
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                resolution.CatalogVersion,
+                retrievalResolution.CatalogVersion,
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                resolution.ResolverVersion,
+                retrievalResolution.ResolverVersion,
+                StringComparison.Ordinal) ||
+            !resolution.CandidateEntityIds.SequenceEqual(
+                retrievalResolution.CandidateEntityIds,
+                StringComparer.Ordinal) ||
+            !string.Equals(
+                JsonSerializer.Serialize(resolution.FuzzyCandidates),
+                JsonSerializer.Serialize(retrievalResolution.FuzzyCandidates),
+                StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.ResolutionState is not ("resolved" or "unresolved" or "ambiguous" or "not-applicable"))
+        {
+            return null;
+        }
+
+        return resolution with
+        {
+            CandidateEntityIds = Array.AsReadOnly(
+                resolution.CandidateEntityIds.Where(id => !string.IsNullOrWhiteSpace(id))
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray()),
+            FuzzyCandidates = Array.AsReadOnly(resolution.FuzzyCandidates
+                .Where(candidate =>
+                    !string.IsNullOrWhiteSpace(candidate.SourceEntityId) &&
+                    !string.IsNullOrWhiteSpace(candidate.TargetEntityId) &&
+                    !string.IsNullOrWhiteSpace(candidate.SourceFieldPath) &&
+                    !string.IsNullOrWhiteSpace(candidate.TargetFieldPath) &&
+                    !string.IsNullOrWhiteSpace(candidate.SourceValue) &&
+                    !string.IsNullOrWhiteSpace(candidate.TargetValue) &&
+                    double.IsFinite(candidate.Score) &&
+                    candidate.Score is >= 0 and <= 1 &&
+                    string.Equals(candidate.CatalogVersion, resolution.CatalogVersion, StringComparison.Ordinal) &&
+                    string.Equals(candidate.ResolverVersion, resolution.ResolverVersion, StringComparison.Ordinal))
+                .ToArray())
+        };
+    }
+
+    private static IReadOnlyList<WindchillSapRelationshipMappingEvidence> GetBoundFactRelationshipMappings(
+        ContextCompilationInput input)
+    {
+        if (input.FactEvidence is not { } result ||
+            GetFactEvidenceResultBindingFailureReason(result, input) is not null ||
+            GetBoundFactRelationshipResolution(input) is not { } resolution ||
+            result.RelationshipMappings is null)
+        {
+            return Array.Empty<WindchillSapRelationshipMappingEvidence>();
+        }
+
+        return result.RelationshipMappings
+            .Where(mapping =>
+                !string.IsNullOrWhiteSpace(mapping.MappingId) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceEntityId) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetEntityId) &&
+                string.Equals(mapping.SourceApplication, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(mapping.TargetApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(mapping.ResolutionMethod) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceFieldPath) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetFieldPath) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceValue) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetValue) &&
+                !string.IsNullOrWhiteSpace(mapping.CatalogVersion) &&
+                string.Equals(mapping.CatalogVersion, resolution.CatalogVersion, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(mapping.ResolverVersion) &&
+                string.Equals(mapping.ResolverVersion, resolution.ResolverVersion, StringComparison.Ordinal) &&
+                mapping.Provenance is not null &&
+                mapping.Provenance.Authority == EngineeringFactAuthority.SourceAuthoritative &&
+                mapping.EvidenceIds is { Count: > 0 } &&
+                mapping.CitationIds is { Count: > 0 } &&
+                mapping.SourceEvidenceIds is { Count: > 0 } &&
+                mapping.TargetEvidenceIds is { Count: > 0 } &&
+                mapping.SourceCitationIds is { Count: > 0 } &&
+                mapping.TargetCitationIds is { Count: > 0 } &&
+                mapping.EvidenceIds.All(id => !string.IsNullOrWhiteSpace(id)) &&
+                mapping.CitationIds.All(id => !string.IsNullOrWhiteSpace(id)) &&
+                mapping.SourceEvidenceIds.Concat(mapping.TargetEvidenceIds)
+                    .All(id => mapping.EvidenceIds.Contains(id, StringComparer.Ordinal)) &&
+                mapping.SourceCitationIds.Concat(mapping.TargetCitationIds)
+                    .All(id => mapping.CitationIds.Contains(id, StringComparer.Ordinal)) &&
+                mapping.InvestigationId == result.InvestigationId &&
+                mapping.SnapshotRevision == result.SnapshotRevision &&
+                mapping.SourceVersion == result.SourceVersion &&
+                mapping.OntologyVersion == result.OntologyVersion &&
+                mapping.AuthorizationDecisionId == result.AuthorizationDecisionId &&
+                mapping.RequestId == result.RequestId &&
+                mapping.TraceId == result.TraceId)
+            .ToArray();
+    }
+
+    private static IReadOnlyList<EvidenceSourceReference> CreateRelationshipMappingSources(
+        IReadOnlyList<WindchillSapRelationshipMappingEvidence> mappings,
+        string authorizationDecisionId)
+    {
+        var sources = new List<EvidenceSourceReference>();
+        foreach (var mapping in mappings)
+        {
+            for (var index = 0; index < mapping.EvidenceIds.Count; index++)
+            {
+                var citationId = mapping.CitationIds[index % mapping.CitationIds.Count];
+                sources.Add(new EvidenceSourceReference(
+                    mapping.EvidenceIds[index],
+                    "relationship-mapping",
+                    mapping.SourceApplication,
+                    mapping.SourceEntityId,
+                    mapping.Provenance.NativeRevision,
+                    null,
+                    null,
+                    mapping.MappingId,
+                    authorizationDecisionId,
+                    citationId,
+                    mapping.Provenance.Authority.ToString(),
+                    mapping.Provenance.Provider,
+                    mapping.Provenance.ObservedAt));
+            }
+        }
+
+        return sources
+            .GroupBy(
+                source => $"{source.EvidenceId}\u001f{source.CitationId}",
+                StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
     }
 
     private static HashSet<string>? SelectRequestedFactIds(
@@ -1764,7 +1965,9 @@ public sealed class ContextCompiler : IContextCompiler
         IReadOnlyList<EngineeringFactEvidence> engineeringFacts,
         IReadOnlyList<ApplicationParticipationEvidence> applicationParticipation,
         IReadOnlyList<SourceEvidencePassage> sourceEvidencePassages,
-        SourceEvidenceRetrievalDiagnostics? sourceEvidenceDiagnostics)
+        SourceEvidenceRetrievalDiagnostics? sourceEvidenceDiagnostics,
+        IReadOnlyList<WindchillSapRelationshipMappingEvidence> relationshipMappings,
+        WindchillSapRelationshipResolutionEvidence? relationshipResolution)
     {
         var metadata = new
         {
@@ -1781,18 +1984,11 @@ public sealed class ContextCompiler : IContextCompiler
             EngineeringFacts = engineeringFacts,
             ApplicationParticipation = applicationParticipation,
             SourceEvidencePassages = sourceEvidencePassages,
-            SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
+            SourceEvidenceDiagnostics = sourceEvidenceDiagnostics,
+            RelationshipMappings = relationshipMappings,
+            RelationshipResolution = relationshipResolution
         };
         var material = JsonSerializer.SerializeToUtf8Bytes(metadata);
-        if (input.RelationshipMappings.Count > 0)
-        {
-            material =
-            [
-                .. material,
-                .. JsonSerializer.SerializeToUtf8Bytes(input.RelationshipMappings)
-            ];
-        }
-
         var digest = SHA256.HashData(material);
         return $"context-{Convert.ToHexString(digest.AsSpan(0, 12)).ToLowerInvariant()}";
     }

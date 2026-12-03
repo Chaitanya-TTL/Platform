@@ -43,7 +43,7 @@ public sealed class WindchillSapRelationshipContextBuilder
                 workload.FieldIds.Any(fieldId =>
                     rule.FactualFieldIds.Contains(fieldId, StringComparer.Ordinal)))
             .Select(rule =>
-                BuildRuleContext(rule, context, packageEvidenceIds, packageCitationIds))
+                BuildRuleContext(rule, context, packageEvidenceIds, packageCitationIds, context.RelationshipResolution))
             .ToArray();
 
         return rules.Length == 0
@@ -57,7 +57,8 @@ public sealed class WindchillSapRelationshipContextBuilder
         Lattice.AI.Runtime.Contracts.Relationships.WindchillSapRelationshipRule rule,
         ContextPackage context,
         IReadOnlySet<string> packageEvidenceIds,
-        IReadOnlySet<string> packageCitationIds)
+        IReadOnlySet<string> packageCitationIds,
+        WindchillSapRelationshipResolutionEvidence? resolution)
     {
         var fieldIds = rule.FactualFieldIds.ToHashSet(StringComparer.Ordinal);
         var facts = context.EngineeringFacts
@@ -75,18 +76,23 @@ public sealed class WindchillSapRelationshipContextBuilder
                     packageCitationIds))
                 .ToArray()
             : Array.Empty<WindchillSapRelationshipMappingEvidence>();
-        var status = GetResolutionStatus(rule, mappings);
+        var status = GetResolutionStatus(rule, mappings, resolution);
 
         return new WindchillSapRelationshipRuleContext(
             rule,
             status,
             Array.AsReadOnly(mappings),
-            Array.AsReadOnly(facts));
+            Array.AsReadOnly(facts))
+        {
+            CandidateEntityIds = resolution?.CandidateEntityIds ?? Array.Empty<string>(),
+            FuzzyCandidates = resolution?.FuzzyCandidates ?? Array.Empty<WindchillSapFuzzyCandidateEvidence>()
+        };
     }
 
     private static string GetResolutionStatus(
         Lattice.AI.Runtime.Contracts.Relationships.WindchillSapRelationshipRule rule,
-        IReadOnlyList<WindchillSapRelationshipMappingEvidence> mappings)
+        IReadOnlyList<WindchillSapRelationshipMappingEvidence> mappings,
+        WindchillSapRelationshipResolutionEvidence? resolution)
     {
         if (!rule.JoinEligible)
         {
@@ -98,7 +104,17 @@ public sealed class WindchillSapRelationshipContextBuilder
 
         if (mappings.Count == 0)
         {
-            return "unresolved";
+            return string.Equals(
+                resolution?.ResolutionState,
+                "ambiguous",
+                StringComparison.Ordinal)
+                ? "ambiguous"
+                : "unresolved";
+        }
+
+        if (string.Equals(resolution?.ResolutionState, "ambiguous", StringComparison.Ordinal))
+        {
+            return "ambiguous";
         }
 
         var hasConflictingMappingId = mappings

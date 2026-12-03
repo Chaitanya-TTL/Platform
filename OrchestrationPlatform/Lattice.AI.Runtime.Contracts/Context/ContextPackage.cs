@@ -25,6 +25,7 @@ public sealed record ContextPackage(
         Array.Empty<ApplicationParticipationEvidence>();
     public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
         Array.Empty<WindchillSapRelationshipMappingEvidence>();
+    public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
     public WindchillSapRelationshipContextBlock? RelationshipContext { get; init; }
     public SourceEvidenceRetrievalDiagnostics? SourceEvidenceDiagnostics { get; init; }
 }

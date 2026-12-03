@@ -21,4 +21,5 @@ public sealed record ContextCompilationInput(
     public QuestionWorkloadPlan? WorkloadPlan { get; init; }
     public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
         Array.Empty<WindchillSapRelationshipMappingEvidence>();
+    public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
 }

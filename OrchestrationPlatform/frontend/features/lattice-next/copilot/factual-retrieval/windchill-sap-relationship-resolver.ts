@@ -51,6 +51,10 @@ export type WindchillSapRelationshipMatch = {
   targetValue: string;
   matchMethod: WindchillSapRelationshipMatchMethod;
   fuzzyScore?: number;
+  sourceEvidenceIds: readonly string[];
+  targetEvidenceIds: readonly string[];
+  sourceCitationIds: readonly string[];
+  targetCitationIds: readonly string[];
   evidenceIds: readonly string[];
   citationIds: readonly string[];
 };
@@ -63,6 +67,10 @@ export type WindchillSapFuzzyCandidate = {
   sourceValue: string;
   targetValue: string;
   score: number;
+  sourceEvidenceIds: readonly string[];
+  targetEvidenceIds: readonly string[];
+  sourceCitationIds: readonly string[];
+  targetCitationIds: readonly string[];
   evidenceIds: readonly string[];
   citationIds: readonly string[];
   resolverVersion: string;
@@ -188,12 +196,14 @@ function addIdentityValue(
 ): void {
   const existing = values.find((value) =>
     value.key === candidate.key &&
-    value.path === candidate.path &&
     value.value === candidate.value,
   );
   if (existing) {
     values[values.indexOf(existing)] = {
       ...existing,
+      ...(existing.evidenceIds.length === 0 && candidate.evidenceIds.length > 0
+        ? { path: candidate.path }
+        : {}),
       evidenceIds: unique([...existing.evidenceIds, ...candidate.evidenceIds]),
       citationIds: unique([...existing.citationIds, ...candidate.citationIds]),
     };
@@ -271,7 +281,7 @@ function collectIdentityValues(
       key: definition.key,
       path: fact.sourceFieldName,
       value,
-      evidenceIds: fact.evidenceIds ?? [],
+      evidenceIds: evidenceIdsOf(fact),
       citationIds: fact.citationEligible ? fact.citationIds : [],
     });
     for (const propertyValue of values.filter((candidate) =>
@@ -281,7 +291,7 @@ function collectIdentityValues(
     )) {
       addIdentityValue(values, {
         ...propertyValue,
-        evidenceIds: fact.evidenceIds ?? [],
+        evidenceIds: evidenceIdsOf(fact),
         citationIds: fact.citationEligible ? fact.citationIds : [],
       });
     }
@@ -305,6 +315,14 @@ function scalarValue(value: unknown): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
   const text = String(value);
   return text.trim() ? text : undefined;
+}
+
+function evidenceIdsOf(fact: GenericFactV1): readonly string[] {
+  if (fact.evidenceIds) return fact.evidenceIds;
+  if ("evidence" in fact.provenance) {
+    return fact.provenance.evidence.map((evidence) => evidence.id);
+  }
+  return [];
 }
 
 function mergeIds(
@@ -357,11 +375,35 @@ function normalizedLevenshteinScore(left: string, right: string): number | undef
 function evidenceFor(
   sourceValue: IdentityValue,
   targetValue: IdentityValue,
-): Pick<WindchillSapRelationshipMatch, "evidenceIds" | "citationIds"> {
+): Pick<
+  WindchillSapRelationshipMatch,
+  | "sourceEvidenceIds"
+  | "targetEvidenceIds"
+  | "sourceCitationIds"
+  | "targetCitationIds"
+  | "evidenceIds"
+  | "citationIds"
+> {
   return {
+    sourceEvidenceIds: unique(sourceValue.evidenceIds),
+    targetEvidenceIds: unique(targetValue.evidenceIds),
+    sourceCitationIds: unique(sourceValue.citationIds),
+    targetCitationIds: unique(targetValue.citationIds),
     evidenceIds: mergeIds(sourceValue.evidenceIds, targetValue.evidenceIds),
     citationIds: mergeIds(sourceValue.citationIds, targetValue.citationIds),
   };
+}
+
+function hasSourceAndTargetProof(
+  match: Pick<
+    WindchillSapRelationshipMatch,
+    "sourceEvidenceIds" | "targetEvidenceIds" | "sourceCitationIds" | "targetCitationIds"
+  >,
+): boolean {
+  return match.sourceEvidenceIds.length > 0 &&
+    match.targetEvidenceIds.length > 0 &&
+    match.sourceCitationIds.length > 0 &&
+    match.targetCitationIds.length > 0;
 }
 
 function isValidAcceptedEvidence(
@@ -401,10 +443,7 @@ export function resolveWindchillSapFactScope(
           .some((value) => plan.exactIdentifiers.includes(value.value)),
       )
     : [];
-  const candidateEntityIds = targetEndpoints
-    .map((entity) => entity.id)
-    .sort();
-  const targetIds = new Set(candidateEntityIds);
+  const targetIds = new Set(targetEndpoints.map((entity) => entity.id));
   const selectedSourceIds = new Set(selectedSources.map((entity) => entity.id));
   const matches: WindchillSapRelationshipMatch[] = [];
   const fuzzyCandidates: WindchillSapFuzzyCandidate[] = [];
@@ -420,6 +459,10 @@ export function resolveWindchillSapFactScope(
       sourceValue: evidence.sourceValue,
       targetValue: evidence.targetValue,
       matchMethod: "accepted-evidence",
+      sourceEvidenceIds: unique(evidence.evidenceIds),
+      targetEvidenceIds: unique(evidence.evidenceIds),
+      sourceCitationIds: unique(evidence.citationIds),
+      targetCitationIds: unique(evidence.citationIds),
       evidenceIds: unique(evidence.evidenceIds),
       citationIds: unique(evidence.citationIds),
     });
@@ -463,6 +506,10 @@ export function resolveWindchillSapFactScope(
       } else {
         exactByTarget.set(match.targetEntityId, {
           ...current,
+          sourceEvidenceIds: mergeIds(current.sourceEvidenceIds, match.sourceEvidenceIds),
+          targetEvidenceIds: mergeIds(current.targetEvidenceIds, match.targetEvidenceIds),
+          sourceCitationIds: mergeIds(current.sourceCitationIds, match.sourceCitationIds),
+          targetCitationIds: mergeIds(current.targetCitationIds, match.targetCitationIds),
           evidenceIds: mergeIds(current.evidenceIds, match.evidenceIds),
           citationIds: mergeIds(current.citationIds, match.citationIds),
         });
@@ -501,6 +548,10 @@ export function resolveWindchillSapFactScope(
           } else if (candidate.score === current.score) {
             bestByTarget.set(target.id, {
               ...current,
+              sourceEvidenceIds: mergeIds(current.sourceEvidenceIds, candidate.sourceEvidenceIds),
+              targetEvidenceIds: mergeIds(current.targetEvidenceIds, candidate.targetEvidenceIds),
+              sourceCitationIds: mergeIds(current.sourceCitationIds, candidate.sourceCitationIds),
+              targetCitationIds: mergeIds(current.targetCitationIds, candidate.targetCitationIds),
               evidenceIds: mergeIds(current.evidenceIds, candidate.evidenceIds),
               citationIds: mergeIds(current.citationIds, candidate.citationIds),
             });
@@ -539,12 +590,24 @@ export function resolveWindchillSapFactScope(
       targetValue: leader.targetValue,
       matchMethod: "fuzzy-high-confidence",
       fuzzyScore: leader.score,
+      sourceEvidenceIds: leader.sourceEvidenceIds,
+      targetEvidenceIds: leader.targetEvidenceIds,
+      sourceCitationIds: leader.sourceCitationIds,
+      targetCitationIds: leader.targetCitationIds,
       evidenceIds: leader.evidenceIds,
       citationIds: leader.citationIds,
     });
   }
 
-  const targetEntityIds = [...new Set(matches.map((match) => match.targetEntityId))].sort();
+  const targetEntityIds = [...new Set(
+    matches.filter(hasSourceAndTargetProof).map((match) => match.targetEntityId),
+  )].sort();
+  const candidateEntityIds = [...new Set([
+    ...matches
+      .filter(hasSourceAndTargetProof)
+      .map((match) => match.targetEntityId),
+    ...fuzzyCandidates.map((candidate) => candidate.targetEntityId),
+  ])].sort();
   const resolutionState: WindchillSapFactScopeResolutionState =
     selectedSources.length === 0
       ? "not-applicable"

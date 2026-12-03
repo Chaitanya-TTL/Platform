@@ -106,8 +106,8 @@ describe("resolveWindchillSapFactScope", () => {
     expect(result.matches[0]).toMatchObject({
       sourceEntityId: "windchill:part-1",
       targetEntityId: "sap:material-1",
-      sourceFieldPath: "properties.partNumber",
-      targetFieldPath: "properties.materialNumber",
+      sourceFieldPath: "requirements.part.number",
+      targetFieldPath: "materialNumber",
       sourceValue: "PUMP-100",
       targetValue: "PUMP-100",
       matchMethod: "identity-exact",
@@ -120,6 +120,22 @@ describe("resolveWindchillSapFactScope", () => {
     );
   });
 
+  it("does not authorize an exact identity pair without source and target evidence", () => {
+    const part = entity("windchill:part-1", "windchill", "part", {
+      partNumber: "PUMP-100",
+    });
+    const material = entity("sap:material-1", "sap", "material", {
+      materialNumber: "PUMP-100",
+    });
+
+    const result = resolveWindchillSapFactScope([part, material], [], plan);
+
+    expect(result.matches).toHaveLength(1);
+    expect(result.targetEntityIds).toEqual([]);
+    expect(result.candidateEntityIds).toEqual([]);
+    expect(result.resolutionState).toBe("unresolved");
+  });
+
   it("resolves an exact shared preferredProductId before fuzzy matching", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       preferredProductId: "PRODUCT-77",
@@ -130,20 +146,27 @@ describe("resolveWindchillSapFactScope", () => {
       materialNumber: "M-200",
     });
 
-    const result = resolveWindchillSapFactScope([part, material], [], {
-      ...plan,
-      fuzzyCalibration: {
-        algorithm: "normalized-levenshtein-v1",
-        acceptanceThreshold: 0.99,
-        ambiguityMargin: 0.01,
-        datasetVersion: "calibration-v1",
+    const result = resolveWindchillSapFactScope(
+      [part, material],
+      [
+        fact(part, "windchill.part.preferred-product-id", "preferredProductId", "PRODUCT-77"),
+        fact(material, "sap.material.preferred-product-id", "preferredProductId", "PRODUCT-77"),
+      ],
+      {
+        ...plan,
+        fuzzyCalibration: {
+          algorithm: "normalized-levenshtein-v1",
+          acceptanceThreshold: 0.99,
+          ambiguityMargin: 0.01,
+          datasetVersion: "calibration-v1",
+        },
       },
-    });
+    );
 
     expect(result.targetEntityIds).toEqual(["sap:material-1"]);
     expect(result.matches[0]).toMatchObject({
-      sourceFieldPath: "properties.preferredProductId",
-      targetFieldPath: "properties.preferredProductId",
+      sourceFieldPath: "preferredProductId",
+      targetFieldPath: "preferredProductId",
       matchMethod: "preferred-product-id",
       sourceValue: "PRODUCT-77",
       targetValue: "PRODUCT-77",
@@ -174,8 +197,8 @@ describe("resolveWindchillSapFactScope", () => {
 
     expect(result.targetEntityIds).toEqual(["sap:material-1"]);
     expect(result.matches[0]).toMatchObject({
-      sourceFieldPath: "properties.partNumber",
-      targetFieldPath: "properties.materialNumber",
+      sourceFieldPath: "requirements.part.number",
+      targetFieldPath: "materialNumber",
       sourceValue: "PUMP-1001",
       targetValue: "PUMP-1002",
       matchMethod: "fuzzy-high-confidence",
@@ -265,7 +288,7 @@ describe("resolveWindchillSapFactScope", () => {
 
     const result = resolveWindchillSapFactScope([part, material], [], plan);
 
-    expect(result.candidateEntityIds).toEqual(["sap:material-1"]);
+    expect(result.candidateEntityIds).toEqual([]);
     expect(result.targetEntityIds).toEqual([]);
     expect(result.resolutionState).toBe("unresolved");
   });

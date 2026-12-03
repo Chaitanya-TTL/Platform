@@ -1552,6 +1552,130 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_CarriesBoundRelationshipProofIntoNarrowSapFactCompilation()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var fact = StageFact(
+            "sap-stock-linked-to-part",
+            "SAP",
+            "sap.stock.unrestricted",
+            "12.5",
+            EngineeringFactValueType.Quantity,
+            observedAt) with
+        {
+            SourceEntityId = "MAT-1",
+            CanonicalEntityKind = "stock-metric",
+            SubjectId = "REQ-123",
+            SourceNativeId = "MAT-1",
+            Provenance = new EngineeringFactProvenance(
+                "SAP",
+                "sap-provider",
+                "MAT-1",
+                "A",
+                "execution-sap-stock",
+                "MAT-1",
+                null,
+                observedAt,
+                EngineeringFactAuthority.SourceAuthoritative)
+        };
+        var mapping = new WindchillSapRelationshipMappingEvidence(
+            "windchill-part-req-123-to-mat-1",
+            "WC_SAP_PART_TO_STOCK",
+            "Windchill",
+            "REQ-123",
+            "SAP",
+            "MAT-1",
+            [.. fact.EvidenceIds, "windchill-identity-evidence"],
+            [.. fact.CitationIds, "windchill-identity-citation"],
+            new EngineeringFactProvenance(
+                "Windchill/SAP",
+                "relationship-resolver",
+                "REQ-123",
+                "A",
+                null,
+                null,
+                null,
+                observedAt,
+                EngineeringFactAuthority.SourceAuthoritative))
+        {
+            ResolutionMethod = "identity-exact",
+            SourceFieldPath = "properties.partNumber",
+            TargetFieldPath = "properties.materialNumber",
+            SourceValue = "P-100",
+            TargetValue = "P-100",
+            CatalogVersion = "windchill-sap-v2",
+            ResolverVersion = "windchill-sap-relationship-resolver-v1",
+            SourceEvidenceIds = ["windchill-identity-evidence"],
+            TargetEvidenceIds = fact.EvidenceIds,
+            SourceCitationIds = ["windchill-identity-citation"],
+            TargetCitationIds = fact.CitationIds,
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            SourceVersion = "source-v1",
+            OntologyVersion = "ontology-v1",
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact])
+        {
+            AuthoritativeEntityIds = ["MAT-1"],
+            RelationshipMappings = [mapping],
+            RelationshipResolution = new WindchillSapRelationshipResolutionEvidence(
+                "resolved",
+                ["MAT-1"],
+                [],
+                "windchill-sap-v2",
+                "windchill-sap-relationship-resolver-v1")
+        };
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["Windchill", "SAP"],
+                    ["sap.stock.unrestricted"],
+                    ["WT-PART-1"],
+                    "cross-application-stock"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    ["sap.stock.unrestricted"],
+                    ["Windchill", "SAP"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What SAP unrestricted stock is linked to Windchill Part WT-PART-1?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(Assert.IsType<ContextCompilationResult>(compiler.LastResult).NarrowWorkloadSatisfied);
+        Assert.Equal([mapping], compiler.LastInput!.RelationshipMappings);
+        Assert.Equal("resolved", compiler.LastInput.RelationshipResolution?.ResolutionState);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
     public async Task AnswerAsync_BroadensToGraphAndSourceWhenExactFactRetrievalIsEmpty()
     {
         var fixture = new Fixture(

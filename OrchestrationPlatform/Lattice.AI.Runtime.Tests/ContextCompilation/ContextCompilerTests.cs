@@ -113,6 +113,148 @@ public sealed class ContextCompilerTests
     }
 
     [Fact]
+    public void Compile_IncludesBoundRelationshipProofForNarrowSapFacts()
+    {
+        var fact = SapStockFact("sap-stock") with
+        {
+            EvidenceIds = ["sap-stock-evidence"],
+            CitationIds = ["sap-stock-citation"]
+        };
+        var mapping = RelationshipMapping(
+            "part-1",
+            "MAT-1",
+            ["sap-stock-evidence"],
+            ["sap-stock-citation"]);
+        var relationshipResolution = new WindchillSapRelationshipResolutionEvidence(
+            "resolved",
+            ["MAT-1"],
+            [],
+            "windchill-sap-v2",
+            "windchill-sap-relationship-resolver-v1");
+        var factEvidence = FactEvidence([fact]) with
+        {
+            AuthoritativeEntityIds = ["MAT-1"],
+            RelationshipMappings = [mapping],
+            RelationshipResolution = relationshipResolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: factEvidence) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.unrestricted"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false),
+            RelationshipMappings = [mapping],
+            RelationshipResolution = relationshipResolution
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+        var relationshipContext = Assert.IsType<WindchillSapRelationshipContextBlock>(
+            package.RelationshipContext);
+        var stockRule = Assert.Single(relationshipContext.Rules, rule =>
+            rule.Rule.RuleId == "WC_SAP_PART_TO_STOCK");
+
+        Assert.True(result.NarrowWorkloadSatisfied);
+        Assert.Single(package.EngineeringFacts);
+        Assert.Equal("resolved", stockRule.ResolutionStatus);
+        Assert.Equal("MAT-1", Assert.Single(stockRule.Mappings).TargetEntityId);
+        Assert.Equal("resolved", package.RelationshipResolution?.ResolutionState);
+    }
+
+    [Fact]
+    public void Compile_ExplainsUnresolvedRelationshipWithoutIncludingUnlinkedSapFacts()
+    {
+        var fact = SapStockFact("unlinked-sap-stock");
+        var factEvidence = FactEvidence([fact]) with
+        {
+            AuthoritativeEntityIds = ["MAT-1"],
+            RelationshipResolution = new WindchillSapRelationshipResolutionEvidence(
+                "ambiguous",
+                ["MAT-1", "MAT-2"],
+                [],
+                "windchill-sap-v2",
+                "windchill-sap-relationship-resolver-v1")
+        };
+        var input = Input(
+            Evidence(),
+            factEvidence: factEvidence) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.unrestricted"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false),
+            RelationshipResolution = factEvidence.RelationshipResolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+        var stockRule = Assert.Single(
+            Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext).Rules,
+            rule => rule.Rule.RuleId == "WC_SAP_PART_TO_STOCK");
+
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Equal("ambiguous", stockRule.ResolutionStatus);
+        Assert.Equal(["MAT-1", "MAT-2"], stockRule.CandidateEntityIds);
+        Assert.Empty(stockRule.Mappings);
+    }
+
+    [Fact]
+    public void Compile_RejectsRelationshipMappingWithMismatchedRequestBinding()
+    {
+        var fact = SapStockFact("unbound-sap-stock");
+        var mapping = RelationshipMapping(
+            "part-1",
+            "MAT-1",
+            fact.EvidenceIds,
+            fact.CitationIds) with
+        {
+            RequestId = "other-request"
+        };
+        var resolution = new WindchillSapRelationshipResolutionEvidence(
+            "resolved",
+            ["MAT-1"],
+            [],
+            "windchill-sap-v2",
+            "windchill-sap-relationship-resolver-v1");
+        var factEvidence = FactEvidence([fact]) with
+        {
+            AuthoritativeEntityIds = ["MAT-1"],
+            RelationshipMappings = [mapping],
+            RelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence(),
+            factEvidence: factEvidence) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.unrestricted"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false),
+            RelationshipMappings = [mapping],
+            RelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+        var stockRule = Assert.Single(
+            Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext).Rules,
+            rule => rule.Rule.RuleId == "WC_SAP_PART_TO_STOCK");
+
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Empty(stockRule.Mappings);
+        Assert.Equal("unresolved", stockRule.ResolutionStatus);
+    }
+
+    [Fact]
     public void Compile_FallsBackWhenNarrowFactsDoNotMatchRequestedField()
     {
         var input = Input(
@@ -1218,6 +1360,51 @@ public sealed class ContextCompilerTests
     private static FactEvidenceRetrievalResult FactEvidence(
         IReadOnlyList<EngineeringFactEvidence> facts) =>
         new("investigation-1", 1, "source-v1", "ontology-v1", "decision-1", "request-1", "trace-1", facts);
+
+    private static WindchillSapRelationshipMappingEvidence RelationshipMapping(
+        string sourceEntityId,
+        string targetEntityId,
+        IReadOnlyList<string> evidenceIds,
+        IReadOnlyList<string> citationIds) =>
+        new(
+            "mapping-part-to-material",
+            "WC_SAP_PART_TO_STOCK",
+            "Windchill",
+            sourceEntityId,
+            "SAP",
+            targetEntityId,
+            evidenceIds,
+            citationIds,
+            new EngineeringFactProvenance(
+                "Windchill/SAP",
+                "relationship-resolver",
+                sourceEntityId,
+                "A",
+                null,
+                null,
+                null,
+                DateTimeOffset.Parse("2026-12-02T00:00:00Z"),
+                EngineeringFactAuthority.SourceAuthoritative))
+        {
+            ResolutionMethod = "identity-exact",
+            SourceFieldPath = "properties.partNumber",
+            TargetFieldPath = "properties.materialNumber",
+            SourceValue = "P-100",
+            TargetValue = "P-100",
+            CatalogVersion = "windchill-sap-v2",
+            ResolverVersion = "windchill-sap-relationship-resolver-v1",
+            SourceEvidenceIds = evidenceIds,
+            TargetEvidenceIds = evidenceIds,
+            SourceCitationIds = citationIds,
+            TargetCitationIds = citationIds,
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            SourceVersion = "source-v1",
+            OntologyVersion = "ontology-v1",
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
 
     private static ApplicationContextRetrievalResult ApplicationContext(
         IReadOnlyList<ApplicationParticipationEvidence> participations) =>

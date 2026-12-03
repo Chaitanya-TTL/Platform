@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Lattice.AI.Runtime.Contracts.Authorization;
+using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 
@@ -182,4 +183,7 @@ public sealed record FactEvidenceRetrievalResult(
     IReadOnlyList<EngineeringFactEvidence> Facts)
 {
     public IReadOnlyList<string> AuthoritativeEntityIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
+        Array.Empty<WindchillSapRelationshipMappingEvidence>();
+    public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
 }

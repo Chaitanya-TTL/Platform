@@ -601,8 +601,21 @@ public sealed class ImpactAnswerService(
         ContextCompilationResult? narrowCompilation = null;
         var narrowWorkloadSatisfied = false;
 
-        ContextCompilationInput CreateCompilationInput(EvidenceRetrievalResult graphEvidence) =>
-            new(
+        ContextCompilationInput CreateCompilationInput(EvidenceRetrievalResult graphEvidence)
+        {
+            var relationshipResolution = GetBoundRelationshipResolution(
+                factEvidence,
+                graphEvidence,
+                request.InvestigationId,
+                authorization.Scope.DecisionId,
+                requestContext);
+            var relationshipMappings = GetBoundRelationshipMappings(
+                factEvidence,
+                graphEvidence,
+                request.InvestigationId,
+                authorization.Scope.DecisionId,
+                requestContext);
+            return new ContextCompilationInput(
                 requestContext,
                 request.InvestigationId,
                 subject,
@@ -614,8 +627,11 @@ public sealed class ImpactAnswerService(
                 factEvidence,
                 applicationContext)
             {
-                WorkloadPlan = workload
+                WorkloadPlan = workload,
+                RelationshipMappings = relationshipMappings,
+                RelationshipResolution = relationshipResolution
             };
+        }
 
         void RecordNarrowVersionChanges()
         {
@@ -3919,6 +3935,90 @@ public sealed class ImpactAnswerService(
             StringComparison.Ordinal) &&
         string.Equals(result.RequestId, query.RequestContext.RequestId, StringComparison.Ordinal) &&
         string.Equals(result.TraceId, query.RequestContext.TraceId, StringComparison.Ordinal);
+
+    private static IReadOnlyList<WindchillSapRelationshipMappingEvidence> GetBoundRelationshipMappings(
+        FactEvidenceRetrievalResult? result,
+        EvidenceRetrievalResult graphEvidence,
+        string investigationId,
+        string authorizationDecisionId,
+        RuntimeRequestContext requestContext)
+    {
+        var resolution = GetBoundRelationshipResolution(
+            result,
+            graphEvidence,
+            investigationId,
+            authorizationDecisionId,
+            requestContext);
+        if (result is null || resolution is null)
+        {
+            return Array.Empty<WindchillSapRelationshipMappingEvidence>();
+        }
+
+        return (result.RelationshipMappings ?? Array.Empty<WindchillSapRelationshipMappingEvidence>())
+            .Where(mapping =>
+                mapping.Provenance is not null &&
+                mapping.Provenance.Authority == EngineeringFactAuthority.SourceAuthoritative &&
+                mapping.EvidenceIds is { Count: > 0 } &&
+                mapping.CitationIds is { Count: > 0 } &&
+                mapping.SourceEvidenceIds is { Count: > 0 } &&
+                mapping.TargetEvidenceIds is { Count: > 0 } &&
+                mapping.SourceCitationIds is { Count: > 0 } &&
+                mapping.TargetCitationIds is { Count: > 0 } &&
+                !string.IsNullOrWhiteSpace(mapping.MappingId) &&
+                !string.IsNullOrWhiteSpace(mapping.RuleId) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceEntityId) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetEntityId) &&
+                string.Equals(mapping.SourceApplication, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(mapping.TargetApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(mapping.ResolutionMethod) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceFieldPath) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetFieldPath) &&
+                !string.IsNullOrWhiteSpace(mapping.SourceValue) &&
+                !string.IsNullOrWhiteSpace(mapping.TargetValue) &&
+                string.Equals(mapping.CatalogVersion, resolution.CatalogVersion, StringComparison.Ordinal) &&
+                string.Equals(mapping.ResolverVersion, resolution.ResolverVersion, StringComparison.Ordinal) &&
+                mapping.InvestigationId == result.InvestigationId &&
+                mapping.SnapshotRevision == result.SnapshotRevision &&
+                mapping.SourceVersion == result.SourceVersion &&
+                mapping.OntologyVersion == result.OntologyVersion &&
+                mapping.AuthorizationDecisionId == result.AuthorizationDecisionId &&
+                mapping.RequestId == result.RequestId &&
+                mapping.TraceId == result.TraceId &&
+                mapping.EvidenceIds.All(evidenceId => !string.IsNullOrWhiteSpace(evidenceId)) &&
+                mapping.CitationIds.All(citationId => !string.IsNullOrWhiteSpace(citationId)) &&
+                mapping.SourceEvidenceIds.Concat(mapping.TargetEvidenceIds)
+                    .All(evidenceId => mapping.EvidenceIds.Contains(evidenceId, StringComparer.Ordinal)) &&
+                mapping.SourceCitationIds.Concat(mapping.TargetCitationIds)
+                    .All(citationId => mapping.CitationIds.Contains(citationId, StringComparer.Ordinal)))
+            .ToArray();
+    }
+
+    private static WindchillSapRelationshipResolutionEvidence? GetBoundRelationshipResolution(
+        FactEvidenceRetrievalResult? result,
+        EvidenceRetrievalResult graphEvidence,
+        string investigationId,
+        string authorizationDecisionId,
+        RuntimeRequestContext requestContext)
+    {
+        if (result is null ||
+            result.RelationshipResolution is not { } resolution ||
+            string.IsNullOrWhiteSpace(result.SourceVersion) ||
+            string.IsNullOrWhiteSpace(result.OntologyVersion) ||
+            !string.Equals(result.InvestigationId, investigationId, StringComparison.Ordinal) ||
+            !string.Equals(result.SourceVersion, graphEvidence.SourceVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.OntologyVersion, graphEvidence.OntologyVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.AuthorizationDecisionId, authorizationDecisionId, StringComparison.Ordinal) ||
+            !string.Equals(result.RequestId, requestContext.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(result.TraceId, requestContext.TraceId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.ResolutionState is not ("resolved" or "unresolved" or "ambiguous" or "not-applicable"))
+        {
+            return null;
+        }
+
+        return resolution;
+    }
 
     private static bool IsBoundToRequest(
         ApplicationContextRetrievalResult? result,

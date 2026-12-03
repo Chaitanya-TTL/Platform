@@ -3,6 +3,7 @@ import type {
   EngineeringIntelligenceInvestigationV1,
   EngineeringProvenance,
   IntelligenceEntity,
+  IntelligenceSourceFieldMetadata,
 } from "../../contracts/intelligence-v1";
 import { isEngineeringIntelligenceInvestigationV1 } from "../../contracts/intelligence-v1";
 import {
@@ -499,6 +500,157 @@ function crossSystemSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInv
         entities: canonicalValues.flatMap((value) => value.entities),
         evidence: canonicalValues.flatMap((value) => value.evidence),
         sources: canonicalValues.flatMap((value) => value.sources),
+      },
+    },
+  };
+}
+
+type RelationshipTestField = {
+  name: string;
+  value: unknown;
+  recordKind?: string;
+  dimensions?: readonly {
+    dimensionId: string;
+    label: string;
+    exactValue: string | number;
+    valueType: "identifier" | "number" | "text";
+  }[];
+};
+
+type RelationshipTestEntity = {
+  id: string;
+  source: "windchill" | "sap";
+  kind: string;
+  nativeId: string;
+  fields: readonly RelationshipTestField[];
+};
+
+function windchillSapRelationshipSnapshot(
+  entries: readonly RelationshipTestEntity[],
+): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+  const base = snapshot();
+  const canonicalSnapshot = base.canonical;
+  if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+
+  const evidence = entries.flatMap((entry) => entry.fields.map((field, index) => {
+    const evidenceId = `relationship-evidence:${entry.id}:${index}`;
+    const provenance: EngineeringProvenance = {
+      source: entry.source,
+      provider: `${entry.source}-relationship-fixture`,
+      nativeId: entry.nativeId,
+      artifactReference: entry.id,
+      observedAt: capturedAt,
+      authority: "source-authoritative",
+    };
+    return {
+      id: evidenceId,
+      kind: "source-field" as const,
+      summary: `${entry.id} ${field.name}`,
+      source: entry.source,
+      fieldId: `metadata.${entry.source}.${field.recordKind ?? entry.kind}.${field.name}`,
+      sourceFieldName: field.name,
+      provenance,
+      temporal: { assembledAt, capturedAt, freshness: "current" as const },
+    };
+  }));
+  const entities: IntelligenceEntity[] = entries.map((entry) => {
+    const provenance: EngineeringProvenance = {
+      source: entry.source,
+      provider: `${entry.source}-relationship-fixture`,
+      nativeId: entry.nativeId,
+      artifactReference: entry.id,
+      observedAt: capturedAt,
+      authority: "source-authoritative",
+    };
+    const sourceFieldMetadata: Record<string, IntelligenceSourceFieldMetadata[]> = {};
+    const properties: IntelligenceEntity["properties"] = {};
+    entry.fields.forEach((field, index) => {
+      const evidenceId = `relationship-evidence:${entry.id}:${index}`;
+      const candidate: IntelligenceSourceFieldMetadata = {
+        sourceValue: field.value,
+        sourceFieldName: field.name,
+        ...(field.recordKind ? { nativeRecordKind: field.recordKind } : {}),
+        candidateId: `${entry.id}:${field.name}:${index}`,
+        sourceProvenance: provenance,
+        sourceAuthority: "source-authoritative",
+        observedAt: capturedAt,
+        freshness: "current",
+        citationIds: [`cite:evidence:${encodeURIComponent(evidenceId)}`],
+        ...(field.dimensions
+          ? {
+              sourceScope: {
+                revision: "source-r1",
+                dimensions: field.dimensions,
+              },
+            }
+          : {}),
+      };
+      sourceFieldMetadata[field.name] ??= [];
+      sourceFieldMetadata[field.name].push(candidate);
+      if (["partNumber", "materialNumber", "preferredProductId"].includes(field.name) &&
+          typeof field.value === "string") {
+        properties[field.name] = { type: "text", text: field.value };
+      }
+    });
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      displayName: entry.id,
+      identityQuality: "native",
+      assertion: "fact",
+      properties,
+      sourceFieldMetadata,
+      provenance,
+      temporal: { assembledAt, capturedAt, freshness: "current" },
+    };
+  });
+  const sources = entities.map((entity) => ({
+    entityId: entity.id,
+    source: entity.provenance.source!,
+    status: "available" as const,
+    provenance: entity.provenance,
+  }));
+  const priorExecution = base.executions["codebeamer:gather-intelligence"];
+  const executions = Object.fromEntries([...new Set(entries.map((entry) => entry.source))].map((source) => [
+    `${source}:gather-intelligence`,
+    {
+      ...priorExecution,
+      identity: { ...priorExecution.identity, source },
+    },
+  ]));
+
+  return {
+    ...base,
+    selections: entries.map((entry) => ({
+      source: entry.source,
+      nativeId: entry.nativeId,
+      displayName: entry.id,
+    })),
+    executions,
+    acceptedEvidenceIds: evidence.map((item) => item.id),
+    completeness: {
+      ...base.completeness,
+      requestedSources: [...new Set(entries.map((entry) => entry.source))],
+      successfulSources: [...new Set(entries.map((entry) => entry.source))],
+      partialSources: [],
+    },
+    canonical: {
+      ...canonicalSnapshot,
+      value: {
+        ...canonicalSnapshot.value,
+        knowledgeGraph: undefined,
+        entities,
+        evidence,
+        sources,
+        summary: {
+          ...canonicalSnapshot.value.summary,
+          entityCount: entities.length,
+          relationshipCount: 0,
+          evidenceCount: evidence.length,
+          availableSourceCount: sources.length,
+          partialSourceCount: 0,
+          status: "complete",
+        },
       },
     },
   };
@@ -1329,5 +1481,477 @@ describe("structured snapshot projection", () => {
     );
     expect(applicationResponse.evidence.participations.every((item) =>
       item.evidenceIds.length > 0 && item.citationIds.length > 0)).toBe(true);
+  });
+
+  it("retrieves only evidence-linked SAP stock facts and preserves every plant row", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "OR:wt.part.WTPart:1717121",
+        fields: [{ name: "partNumber", value: "P-100" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-100",
+        fields: [
+          { name: "materialNumber", value: "P-100" },
+          {
+            name: "Blocked stock",
+            value: 12.5,
+            dimensions: [{
+              dimensionId: "plant",
+              label: "Plant",
+              exactValue: "1000",
+              valueType: "identifier",
+            }],
+          },
+          {
+            name: "Blocked stock",
+            value: 7,
+            dimensions: [{
+              dimensionId: "plant",
+              label: "Plant",
+              exactValue: "2000",
+              valueType: "identifier",
+            }],
+          },
+        ],
+      },
+      {
+        id: "sap-material-2",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-101",
+        fields: [
+          { name: "materialNumber", value: "P-100" },
+          {
+            name: "Blocked stock",
+            value: 3,
+            dimensions: [{
+              dimensionId: "plant",
+              label: "Plant",
+              exactValue: "3000",
+              valueType: "identifier",
+            }],
+          },
+        ],
+      },
+      {
+        id: "sap-material-unrelated",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-999",
+        fields: [
+          { name: "materialNumber", value: "UNRELATED" },
+          { name: "Blocked stock", value: 88 },
+        ],
+      },
+    ]);
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["metadata.sap.material.Blocked stock"],
+        exactIdentifiers: ["OR:wt.part.WTPart:1717121"],
+        reasonCode: "cross-application-stock",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId)).toEqual([
+      "sap-material-1",
+      "sap-material-1",
+      "sap-material-2",
+    ]);
+    expect(response.evidence.facts.map((fact) => fact.exactSourceValue)).toEqual([12.5, 7, 3]);
+    expect(response.evidence.facts.flatMap((fact) => fact.dimensions.map((dimension) =>
+      dimension.exactValue))).toEqual(["1000", "2000", "3000"]);
+    expect(response.evidence.relationshipMappings).toHaveLength(2);
+    expect(response.evidence.relationshipMappings[0]).toMatchObject({
+      sourceEntityId: "windchill-part-1",
+      targetEntityId: "sap-material-1",
+      resolutionMethod: "identity-exact",
+    });
+    expect(response.evidence.relationshipResolution).toMatchObject({
+      resolutionState: "resolved",
+      candidateEntityIds: ["sap-material-1", "sap-material-2"],
+    });
+  });
+
+  it("expands the SAP target set through exact shared preferredProductId", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "preferredProductId", value: "PRODUCT-77" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [
+          { name: "preferredProductId", value: "PRODUCT-77" },
+          { name: "Blocked stock", value: 4 },
+        ],
+      },
+      {
+        id: "sap-material-2",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-2",
+        fields: [
+          { name: "preferredProductId", value: "OTHER-PRODUCT" },
+          { name: "Blocked stock", value: 9 },
+        ],
+      },
+    ]);
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-1"],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["metadata.sap.material.Blocked stock"],
+        exactIdentifiers: [],
+        reasonCode: "cross-application-stock",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId)).toEqual(["sap-material-1"]);
+    expect(response.evidence.relationshipMappings[0]).toMatchObject({
+      targetEntityId: "sap-material-1",
+      resolutionMethod: "preferred-product-id",
+    });
+  });
+
+  it("uses a supplied fuzzy calibration for a high-confidence linked Material", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "partNumber", value: "PUMP-1001" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [
+          { name: "materialNumber", value: "PUMP-1002" },
+          { name: "Blocked stock", value: 4 },
+        ],
+      },
+    ]);
+    const service = createFactualEvidenceService(
+      async () => acceptedSnapshot,
+      undefined,
+      {
+        fuzzyCalibration: {
+          algorithm: "normalized-levenshtein-v1",
+          acceptanceThreshold: 0.85,
+          ambiguityMargin: 0.05,
+          datasetVersion: "test-calibration-v1",
+        },
+      },
+    );
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-1"],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["metadata.sap.material.Blocked stock"],
+        exactIdentifiers: [],
+        reasonCode: "cross-application-stock",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts).toHaveLength(1);
+    expect(response.evidence.relationshipMappings[0]).toMatchObject({
+      targetEntityId: "sap-material-1",
+      resolutionMethod: "fuzzy-high-confidence",
+      fuzzyScore: expect.any(Number),
+    });
+    expect(response.evidence.relationshipMappings[0].fuzzyScore).toBeCloseTo(8 / 9);
+  });
+
+  it("does not retrieve SAP facts for unresolved or ambiguous fuzzy candidates", async () => {
+    const lowConfidenceSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "partNumber", value: "MOTOR-17" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [
+          { name: "materialNumber", value: "PUMP-42" },
+          { name: "Blocked stock", value: 4 },
+        ],
+      },
+    ]);
+    const lowService = createFactualEvidenceService(
+      async () => lowConfidenceSnapshot,
+      undefined,
+      {
+        fuzzyCalibration: {
+          algorithm: "normalized-levenshtein-v1",
+          acceptanceThreshold: 0.9,
+          ambiguityMargin: 0.05,
+          datasetVersion: "test-calibration-v1",
+        },
+      },
+    );
+    const plan = {
+      requested: true,
+      linkedEntityIds: ["windchill-part-1"],
+      sourceApplications: ["windchill", "sap"],
+      fieldIds: ["metadata.sap.material.Blocked stock"],
+      exactIdentifiers: [],
+      reasonCode: "cross-application-stock",
+    };
+    const authorization = {
+      decisionId: "decision-42",
+      requestId: "request-42",
+      traceId: "trace-42",
+    };
+    const lowResponse = await lowService.retrieveFacts(
+      String(investigationId),
+      plan,
+      undefined,
+      authorization,
+    );
+
+    expect(lowResponse.evidence.facts).toEqual([]);
+    expect(lowResponse.evidence.relationshipResolution).toMatchObject({
+      resolutionState: "unresolved",
+      candidateEntityIds: ["sap-material-1"],
+    });
+
+    const ambiguousSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "partNumber", value: "BRACKET-100" }],
+      },
+      ...["BRACKET-101", "BRACKET-102"].map((materialNumber, index) => ({
+        id: `sap-material-${index + 1}`,
+        source: "sap" as const,
+        kind: "material",
+        nativeId: `MAT-${index + 1}`,
+        fields: [
+          { name: "materialNumber", value: materialNumber },
+          { name: "Blocked stock", value: index + 1 },
+        ],
+      })),
+    ]);
+    const ambiguousService = createFactualEvidenceService(
+      async () => ambiguousSnapshot,
+      undefined,
+      {
+        fuzzyCalibration: {
+          algorithm: "normalized-levenshtein-v1",
+          acceptanceThreshold: 0.85,
+          ambiguityMargin: 0.02,
+          datasetVersion: "test-calibration-v1",
+        },
+      },
+    );
+    const ambiguousResponse = await ambiguousService.retrieveFacts(
+      String(investigationId),
+      plan,
+      undefined,
+      authorization,
+    );
+
+    expect(ambiguousResponse.evidence.facts).toEqual([]);
+    expect(ambiguousResponse.evidence.relationshipResolution).toMatchObject({
+      resolutionState: "ambiguous",
+      candidateEntityIds: ["sap-material-1", "sap-material-2"],
+    });
+  });
+
+  it("keeps fuzzy matches diagnostic when service calibration is not configured", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "partNumber", value: "PUMP-1001" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [
+          { name: "materialNumber", value: "PUMP-1002" },
+          { name: "Blocked stock", value: 4 },
+        ],
+      },
+    ]);
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-1"],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["metadata.sap.material.Blocked stock"],
+        exactIdentifiers: [],
+        reasonCode: "cross-application-stock",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts).toEqual([]);
+    expect(response.evidence.relationshipResolution).toMatchObject({
+      resolutionState: "unresolved",
+      candidateEntityIds: ["sap-material-1"],
+      fuzzyCandidates: [expect.objectContaining({ targetEntityId: "sap-material-1", score: expect.any(Number) })],
+    });
+  });
+
+  it("infers change-to-movement causality only across affected-part and material evidence", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-change-1",
+        source: "windchill",
+        kind: "change-notice",
+        nativeId: "CN-1",
+        fields: [{ name: "affectedParts", value: ["windchill-part-1"] }],
+      },
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "partNumber", value: "P-100" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [{ name: "materialNumber", value: "P-100" }],
+      },
+      {
+        id: "sap-movement-1",
+        source: "sap",
+        kind: "material-movement",
+        nativeId: "DOC-1",
+        fields: [
+          { name: "materialNumber", value: "P-100" },
+          { name: "quantityDelta", value: "-1 EA", recordKind: "material-movement" },
+        ],
+      },
+      {
+        id: "sap-movement-unrelated",
+        source: "sap",
+        kind: "material-movement",
+        nativeId: "DOC-2",
+        fields: [
+          { name: "materialNumber", value: "M-UNRELATED" },
+          { name: "quantityDelta", value: "-99 EA", recordKind: "material-movement" },
+        ],
+      },
+    ]);
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-change-1"],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["sap.material-movement.quantity-delta"],
+        exactIdentifiers: [],
+        reasonCode: "change-movement-causality",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId)).toEqual(["sap-movement-1"]);
+    expect(response.evidence.relationshipMappings).toContainEqual(expect.objectContaining({
+      ruleId: "WC_CHANGE_TO_SAP_MOVEMENT",
+      sourceEntityId: "windchill-change-1",
+      targetEntityId: "sap-movement-1",
+      resolutionMethod: "causal-inference",
+    }));
+    expect(response.evidence.relationshipMappings[0].evidenceIds.length).toBeGreaterThan(0);
+    expect(response.evidence.relationshipMappings[0].citationIds.length).toBeGreaterThan(0);
+  });
+
+  it("does not equate raw product-view and SAP material-type values", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      {
+        id: "windchill-part-1",
+        source: "windchill",
+        kind: "part",
+        nativeId: "WT-PART-1",
+        fields: [{ name: "productView", value: "FERT" }],
+      },
+      {
+        id: "sap-material-1",
+        source: "sap",
+        kind: "material",
+        nativeId: "MAT-1",
+        fields: [{ name: "materialType", value: "FERT" }],
+      },
+    ]);
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-1"],
+        sourceApplications: ["windchill", "sap"],
+        fieldIds: ["metadata.sap.material.materialType"],
+        exactIdentifiers: [],
+        reasonCode: "material-type-taxonomy",
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts).toEqual([]);
+    expect(response.evidence.relationshipMappings).toEqual([]);
+    expect(response.evidence.relationshipResolution).toMatchObject({
+      resolutionState: "unresolved",
+      candidateEntityIds: [],
+    });
   });
 });
