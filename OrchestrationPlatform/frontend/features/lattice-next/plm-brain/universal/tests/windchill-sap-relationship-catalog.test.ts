@@ -50,6 +50,15 @@ describe("Windchill-SAP relationship catalog", () => {
     expect(rule?.relationshipKind).toBe("RELATED_PRODUCT_RECORD");
   });
 
+  it("stores the canonical shared-product relationship type without its deprecated alias", () => {
+    const relationshipTypes = windchillSapRelationshipCatalog.rules.map(
+      (rule) => rule.relationshipKind,
+    );
+
+    expect(relationshipTypes).toContain("REPRESENTS_SAME_PRODUCT");
+    expect(relationshipTypes).not.toContain("REPRESENTS_SAME_PRODUCT_AS");
+  });
+
   it("keeps preferred product context non-join-eligible", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_SAP_PREFERRED_PRODUCT_CONTEXT",
