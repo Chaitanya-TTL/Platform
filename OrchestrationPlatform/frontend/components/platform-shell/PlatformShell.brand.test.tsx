@@ -34,7 +34,29 @@ describe("PlatformShell brand scope", () => {
     },
   );
 
+  it("uses the scoped muted text token for Lattice secondary text", () => {
+    const markup = renderShell("/lattice");
+
+    expect(markup).toContain(
+      'class="block truncate text-xs text-[var(--lattice-text-muted)]">Orchestration Platform</span>',
+    );
+    expect(markup).toContain(
+      'class="block truncate text-xs text-[var(--lattice-text-muted)]">Spatial enterprise product intelligence</span>',
+    );
+  });
+
   it("does not apply the Lattice brand scope to BOM comparison", () => {
     expect(renderShell("/bom-comparison")).not.toContain("lattice-brand-scope");
+  });
+
+  it("keeps legacy secondary text classes on BOM comparison", () => {
+    const markup = renderShell("/bom-comparison");
+
+    expect(markup).toContain(
+      'class="block truncate text-xs text-slate-500">Orchestration Platform</span>',
+    );
+    expect(markup).toContain(
+      'class="block truncate text-xs text-slate-500">Spatial enterprise product intelligence</span>',
+    );
   });
 });

@@ -27,3 +27,10 @@
 ## Commit boundary
 
 Only the Task 2 brand-specific shell changes, the new route-scope test, and this report are intended for the Task 2 commit. Pre-existing user changes in `PlatformShell.tsx` and other dirty files are excluded.
+
+## Round 1: Dark-mode secondary-text contrast
+
+- Updated the logo subtitle and navigation details to use `text-[var(--lattice-text-muted)]` on Lattice routes and retain `text-slate-500` elsewhere.
+- Added assertions for both rendered elements in both route contexts. Before the fix, the focused test failed on the missing Lattice token while the existing navigation tests and non-Lattice assertions passed.
+- Verification command: `npm test -- components/platform-shell/PlatformShell.brand.test.tsx app/navigation.test.tsx`
+- Verification output: **passed** — 2 test files, 9 tests.

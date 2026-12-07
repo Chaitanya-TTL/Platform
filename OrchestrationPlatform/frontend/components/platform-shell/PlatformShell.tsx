@@ -230,7 +230,13 @@ function NavContent({
               <b className="block truncate text-sm font-semibold">
                 Digital Thread
               </b>
-              <span className="block truncate text-xs text-slate-500">
+              <span
+                className={
+                  latticeRoute
+                    ? "block truncate text-xs text-[var(--lattice-text-muted)]"
+                    : "block truncate text-xs text-slate-500"
+                }
+              >
                 Orchestration Platform
               </span>
             </span>
@@ -277,7 +283,13 @@ function NavContent({
                 {!collapsed ? (
                   <span className="min-w-0">
                     <b className="block text-sm font-semibold">{label}</b>
-                    <span className="block truncate text-xs text-slate-500">
+                    <span
+                      className={
+                        latticeRoute
+                          ? "block truncate text-xs text-[var(--lattice-text-muted)]"
+                          : "block truncate text-xs text-slate-500"
+                      }
+                    >
                       {detail}
                     </span>
                   </span>
