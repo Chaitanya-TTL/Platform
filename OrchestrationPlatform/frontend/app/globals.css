@@ -118,3 +118,9 @@ small { font-size: .75rem; line-height: 1.35; }
   --lattice-border: rgba(255, 255, 255, 0.18);
   --lattice-focus-ring: var(--lattice-color-turquoise);
 }
+
+.lattice-brand-scope [class~="focus-visible:outline"]:focus-visible {
+  outline-style: solid;
+  outline-color: var(--lattice-focus-ring);
+  box-shadow: none;
+}

@@ -470,10 +470,10 @@ function Investigation({
               <button type="button" onClick={() => setCopilotOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 text-sm text-white hover:bg-[var(--lattice-color-steel-grey)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:bg-[var(--lattice-color-white)]">
                 <IconMessageCircle aria-hidden="true" className="h-4 w-4" /> Copilot
               </button>
-              <button type="button" onClick={() => void refreshSavedInvestigation()} disabled={refreshing || archiving} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300">
+              <button type="button" onClick={() => void refreshSavedInvestigation()} disabled={refreshing || archiving} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]">
                 <IconRefresh aria-hidden="true" className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} /> {refreshing ? "Refreshing" : "Refresh sources"}
               </button>
-              <button type="button" onClick={() => void archiveSavedInvestigation()} disabled={archiving || refreshing} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-700 px-3 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300">
+              <button type="button" onClick={() => void archiveSavedInvestigation()} disabled={archiving || refreshing} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-700 px-3 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]">
                 <IconArchive aria-hidden="true" className="h-4 w-4" /> {archiving ? "Archiving" : "Close and archive"}
               </button>
             </div>
