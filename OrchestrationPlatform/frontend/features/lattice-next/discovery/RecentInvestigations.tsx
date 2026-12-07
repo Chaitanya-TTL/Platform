@@ -57,26 +57,26 @@ export function RecentInvestigationsView({
   const isRecent = mode === "recent";
   const sectionClassName = compact
     ? "min-w-0"
-    : "mt-12 border-t border-slate-200 pt-7 dark:border-slate-800";
+    : "mt-12 border-t border-[var(--lattice-border)] pt-6";
   return (
     <section aria-labelledby="recent-investigations-title" className={sectionClassName}>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 id="recent-investigations-title" className={`${compact ? "text-base" : "text-lg"} font-semibold text-slate-900 dark:text-slate-100`}>
+          <h2 id="recent-investigations-title" className={`${compact ? "text-base" : "text-lg"} font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]`}>
             {isRecent ? (compact ? "Recent investigations" : "Pick up where you left off") : "Investigation history"}
           </h2>
-          {isRecent && !compact ? <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Your latest active work, kept brief.</p> : null}
+          {isRecent && !compact ? <p className="mt-1 text-sm text-[var(--lattice-text-muted)]">Your latest active work, kept brief.</p> : null}
         </div>
         {isRecent ? (
-          <Link href="/lattice?view=history" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-cyan-800 hover:text-cyan-950 focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-700 dark:text-cyan-300 dark:hover:text-cyan-100 dark:focus-visible:outline-cyan-300">
+          <Link href="/lattice?view=history" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--lattice-color-electric-blue)] hover:brightness-75 focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--lattice-focus-ring)] dark:text-[var(--lattice-color-turquoise)] dark:hover:brightness-125">
             View all <IconArrowRight aria-hidden="true" className="h-4 w-4" />
           </Link>
         ) : (
-          <div className="inline-flex items-center gap-1 border-b border-slate-300 dark:border-slate-700" role="group" aria-label="Investigation archive filter">
-            <button type="button" aria-pressed={!includeArchived} onClick={() => onIncludeArchivedChange(false)} className={`min-h-11 px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 dark:focus-visible:outline-cyan-300 ${!includeArchived ? "border-b-2 border-cyan-700 text-slate-900 dark:border-cyan-300 dark:text-white" : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"}`}>
+          <div className="inline-flex items-center gap-1 border-b border-[var(--lattice-border)]" role="group" aria-label="Investigation archive filter">
+            <button type="button" aria-pressed={!includeArchived} onClick={() => onIncludeArchivedChange(false)} className={`min-h-11 px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] ${!includeArchived ? "border-b-2 border-[var(--lattice-color-electric-blue)] text-[var(--lattice-color-steel-grey)] dark:border-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-white)]" : "text-[var(--lattice-text-muted)] hover:text-[var(--lattice-color-electric-blue)] dark:hover:text-[var(--lattice-color-turquoise)]"}`}>
               Active
             </button>
-            <button type="button" aria-pressed={includeArchived} onClick={() => onIncludeArchivedChange(true)} className={`min-h-11 px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 dark:focus-visible:outline-cyan-300 ${includeArchived ? "border-b-2 border-cyan-700 text-slate-900 dark:border-cyan-300 dark:text-white" : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"}`}>
+            <button type="button" aria-pressed={includeArchived} onClick={() => onIncludeArchivedChange(true)} className={`min-h-11 px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] ${includeArchived ? "border-b-2 border-[var(--lattice-color-electric-blue)] text-[var(--lattice-color-steel-grey)] dark:border-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-white)]" : "text-[var(--lattice-text-muted)] hover:text-[var(--lattice-color-electric-blue)] dark:hover:text-[var(--lattice-color-turquoise)]"}`}>
               Archived
             </button>
           </div>
@@ -84,25 +84,25 @@ export function RecentInvestigationsView({
       </div>
 
       {error ? <div className="mt-4 flex flex-wrap items-center gap-3 text-sm text-rose-700 dark:text-rose-300"><p role="alert">{error}</p>{onRetry ? <button type="button" onClick={onRetry} className="min-h-10 font-semibold underline underline-offset-4">Try again</button> : null}</div> : null}
-      {loading && !items.length ? <p role="status" className="mt-4 text-sm text-slate-600 dark:text-slate-400">Loading {isRecent ? "recent work" : "investigations"}…</p> : null}
-      {!loading && !items.length ? <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">{isRecent ? "Your next search can start a new investigation." : includeArchived ? "No archived investigations." : "No active investigations yet."}</p> : null}
+      {loading && !items.length ? <p role="status" className="mt-4 text-sm text-[var(--lattice-text-muted)]">Loading {isRecent ? "recent work" : "investigations"}…</p> : null}
+      {!loading && !items.length ? <p className="mt-4 text-sm text-[var(--lattice-text-muted)]">{isRecent ? "Your next search can start a new investigation." : includeArchived ? "No archived investigations." : "No active investigations yet."}</p> : null}
 
       {items.length ? (
-        <ul className="mt-4 divide-y divide-slate-200 dark:divide-slate-800" aria-label={isRecent ? "Recent investigations" : includeArchived ? "Archived investigations" : "Active investigations"}>
+        <ul className="mt-4 divide-y divide-[var(--lattice-border)]" aria-label={isRecent ? "Recent investigations" : includeArchived ? "Archived investigations" : "Active investigations"}>
           {(isRecent ? items.slice(0, 3) : items).map((item) => {
             const id = String(item.investigationId);
             const busy = busyInvestigationId === id;
             const result = refreshResults[id];
             if (isRecent) {
               return (
-                <li key={id} className="group -mx-3 grid gap-3 px-3 py-4 transition-colors duration-150 ease-out hover:bg-slate-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:hover:bg-slate-900/50">
+                <li key={id} className="group -mx-3 grid gap-3 px-3 py-4 transition-colors duration-150 ease-out hover:bg-[var(--lattice-surface-subtle)] sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:hover:bg-white/10">
                   <div className="min-w-0">
-                    <h3 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">{item.subjectLabel}</h3>
-                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    <h3 className="truncate text-base font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">{item.subjectLabel}</h3>
+                    <p className="mt-1 text-sm text-[var(--lattice-text-muted)]">
                       {item.lifecycle} · {item.capturedFreshness.freshness === "current" ? "Current evidence" : `${item.capturedFreshness.freshness} evidence`} · {formatCapturedAge(item.capturedFreshness.capturedAt, now)}
                     </p>
                   </div>
-                  <Link href={investigationOpenHref(id)} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-slate-900 transition-[color,transform] duration-150 ease-out hover:translate-x-0.5 hover:text-cyan-800 focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 active:scale-[0.98] dark:text-slate-100 dark:hover:text-cyan-300 dark:focus-visible:outline-cyan-300">
+                  <Link href={investigationOpenHref(id)} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--lattice-color-steel-grey)] transition-[color,transform] duration-150 ease-out hover:translate-x-0.5 hover:text-[var(--lattice-color-electric-blue)] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] active:scale-[0.98] dark:text-[var(--lattice-color-white)] dark:hover:text-[var(--lattice-color-turquoise)]">
                     Resume <IconArrowUpRight aria-hidden="true" className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </Link>
                 </li>
@@ -112,12 +112,12 @@ export function RecentInvestigationsView({
               <li key={id} className="grid gap-3 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{item.subjectLabel}</h3>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">Revision {item.revision}</span>
+                    <h3 className="truncate text-sm font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">{item.subjectLabel}</h3>
+                    <span className="text-xs text-[var(--lattice-text-muted)]">Revision {item.revision}</span>
                     <span className={`text-xs ${item.archivedAt ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>{item.archivedAt ? "Archived" : item.lifecycle}</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{formatCapturedAge(item.capturedFreshness.capturedAt, now)} · Updated {new Date(item.updatedAt).toLocaleString()}</p>
-                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+                  <p className="mt-1 text-xs text-[var(--lattice-text-muted)]">{formatCapturedAge(item.capturedFreshness.capturedAt, now)} · Updated {new Date(item.updatedAt).toLocaleString()}</p>
+                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[var(--lattice-text-muted)]">
                     {item.sourceStatuses.map((source) => (
                       <span key={source.source}>
                         {source.source}: {source.status}{source.freshness !== "current" ? ` · ${source.freshness} freshness` : ""}
@@ -128,19 +128,19 @@ export function RecentInvestigationsView({
                   {result ? <p role="status" className="mt-2 text-xs text-cyan-800 dark:text-cyan-200">Refresh complete: revision {result.revision}; {result.changedEntityIds.length} changed, {result.addedEntityIds.length} added, {result.removedEntityIds.length} removed.</p> : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Link href={investigationOpenHref(id)} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-cyan-700 px-3 text-sm font-semibold text-white hover:bg-cyan-600 focus-visible:ring-2 focus-visible:ring-cyan-300">
+                  <Link href={investigationOpenHref(id)} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[var(--lattice-color-electric-blue)] px-3 text-sm font-semibold text-[var(--lattice-color-white)] hover:brightness-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:brightness-90">
                     Open <IconArrowUpRight aria-hidden="true" className="h-4 w-4" />
                   </Link>
                   {item.archivedAt ? (
-                    <button type="button" disabled={busy} onClick={() => onRestore(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm text-slate-800 hover:bg-slate-100 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+                    <button type="button" disabled={busy} onClick={() => onRestore(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-steel-grey)] px-3 text-sm text-[var(--lattice-color-steel-grey)] hover:bg-[var(--lattice-surface-subtle)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-white/40 dark:text-[var(--lattice-color-white)]">
                       <IconRestore aria-hidden="true" className="h-4 w-4" /> Restore
                     </button>
                   ) : (
                     <>
-                      <button type="button" disabled={busy} onClick={() => onRefresh(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm text-slate-800 hover:bg-slate-100 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+                      <button type="button" disabled={busy} onClick={() => onRefresh(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-steel-grey)] px-3 text-sm text-[var(--lattice-color-steel-grey)] hover:bg-[var(--lattice-surface-subtle)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-white/40 dark:text-[var(--lattice-color-white)]">
                         <IconRefresh aria-hidden="true" className={`h-4 w-4 ${busy ? "animate-spin motion-reduce:animate-none" : ""}`} /> {busy ? "Refreshing" : "Refresh"}
                       </button>
-                      <button type="button" disabled={busy} onClick={() => onArchive(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                      <button type="button" disabled={busy} onClick={() => onArchive(item)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-steel-grey)] px-3 text-sm text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-white/40 dark:text-[var(--lattice-color-white)]">
                         <IconArchive aria-hidden="true" className="h-4 w-4" /> Archive
                       </button>
                     </>
@@ -151,7 +151,7 @@ export function RecentInvestigationsView({
           })}
         </ul>
       ) : null}
-      {!isRecent ? <Link href="/lattice" className="mt-6 inline-flex min-h-11 items-center text-sm font-semibold text-cyan-800 underline-offset-4 hover:underline dark:text-cyan-300">Back to search</Link> : null}
+      {!isRecent ? <Link href="/lattice" className="mt-6 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--lattice-color-electric-blue)] underline-offset-4 hover:underline dark:text-[var(--lattice-color-turquoise)]">Back to search</Link> : null}
     </section>
   );
 }

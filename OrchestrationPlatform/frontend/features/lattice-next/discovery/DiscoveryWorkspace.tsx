@@ -98,7 +98,7 @@ export function DiscoveryWorkspace({
   };
   if (mode === "history") {
     return (
-      <div className="min-h-[calc(100vh-64px)] bg-background px-4 py-8 text-foreground sm:px-8">
+      <div className="min-h-[calc(100vh-64px)] bg-[var(--lattice-surface)] px-4 py-8 text-[var(--lattice-text)] sm:px-8">
         <section className="mx-auto max-w-5xl">
           <RecentInvestigations mode="history" />
         </section>
@@ -113,33 +113,33 @@ export function DiscoveryWorkspace({
       }}
     >
       <MotionConfig reducedMotion="user">
-      <div className={`min-h-[calc(100vh-64px)] bg-background px-4 py-10 text-foreground sm:px-8 ${selected.length ? "pb-32 lg:pb-10" : ""}`}>
+      <div className={`min-h-[calc(100vh-64px)] bg-[var(--lattice-surface)] px-4 py-10 text-[var(--lattice-text)] sm:px-8 ${selected.length ? "pb-32 lg:pb-10" : ""}`}>
         <section className="mx-auto grid max-w-7xl grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
           <div className="min-w-0">
           <header className="max-w-3xl">
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)] sm:text-3xl">
               Find an engineering product
             </h1>
-            <p className="mt-3 max-w-2xl text-base leading-7 text-slate-600 dark:text-slate-400">
+            <p className="mt-3 max-w-2xl text-base leading-7 text-[var(--lattice-text-muted)]">
               Search products, parts, materials, and requirements across your engineering systems.
             </p>
             <form
-              className="mt-7 flex flex-col gap-3 sm:flex-row"
+              className="mt-6 flex flex-col gap-3 sm:flex-row"
               onSubmit={(event) => {
                 event.preventDefault();
                 void submit();
               }}
             >
               <label className="sr-only" htmlFor="lattice-discovery-query">Search engineering data</label>
-              <div className="flex min-h-14 min-w-0 flex-1 items-center rounded-xl border border-slate-300 bg-white transition-colors duration-150 ease-out hover:border-slate-400 focus-within:border-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:hover:border-slate-500 dark:focus-within:border-slate-400">
-                <IconSearch aria-hidden="true" className="ml-4 h-5 w-5 shrink-0 text-slate-500" />
+              <div className="flex min-h-14 min-w-0 flex-1 items-center rounded-xl border border-[var(--lattice-color-steel-grey)] bg-[var(--lattice-surface)] transition-colors duration-150 ease-out hover:border-[var(--lattice-color-electric-blue)] focus-within:border-[var(--lattice-focus-ring)] dark:border-white/40">
+                <IconSearch aria-hidden="true" className="ml-4 h-5 w-5 shrink-0 text-[var(--lattice-text-muted)]" />
                 <input
                   id="lattice-discovery-query"
                   ref={input}
                   value={state.query}
                   onChange={(event) => dispatch({ type: "query", value: event.target.value })}
                   placeholder="Product, part, material, or requirement"
-                  className="lattice-search-query h-14 min-w-0 flex-1 bg-transparent px-3 text-base text-slate-950 outline-none placeholder:text-slate-500 focus-visible:shadow-none dark:text-white dark:placeholder:text-slate-500"
+                  className="lattice-search-query h-14 min-w-0 flex-1 bg-transparent px-3 text-base text-[var(--lattice-color-steel-grey)] outline-none placeholder:text-[var(--lattice-text-muted)] focus-visible:shadow-none dark:text-[var(--lattice-color-white)]"
                 />
                 {state.query ? (
                   <button
@@ -149,7 +149,7 @@ export function DiscoveryWorkspace({
                       input.current?.focus();
                     }}
                     aria-label="Clear search"
-                    className="mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center text-slate-500 transition-colors duration-150 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-500 dark:hover:text-white dark:focus-visible:outline-slate-400"
+                    className="mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center text-[var(--lattice-text-muted)] transition-colors duration-150 hover:text-[var(--lattice-color-electric-blue)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:hover:text-[var(--lattice-color-turquoise)]"
                   >
                     <IconX aria-hidden="true" className="h-4 w-4" />
                   </button>
@@ -159,7 +159,7 @@ export function DiscoveryWorkspace({
                     type="button"
                     onClick={() => orchestrator.cancel("user")}
                     aria-label="Cancel search"
-                    className="mr-2 inline-flex min-h-11 shrink-0 items-center gap-2 px-3 text-sm font-medium text-slate-600 hover:text-slate-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 dark:text-slate-300 dark:hover:text-white dark:focus-visible:outline-cyan-300"
+                    className="mr-2 inline-flex min-h-11 shrink-0 items-center gap-2 px-3 text-sm font-medium text-[var(--lattice-text-muted)] hover:text-[var(--lattice-color-electric-blue)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:hover:text-[var(--lattice-color-turquoise)]"
                   >
                     <IconPlayerStop aria-hidden="true" className="h-4 w-4" /> Stop
                   </button>
@@ -167,24 +167,24 @@ export function DiscoveryWorkspace({
               </div>
               <button
                 disabled={!state.query.trim() || !state.selectedSources.size || Boolean(state.snapshot?.active)}
-                className="inline-flex min-h-14 shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-800 px-6 text-sm font-semibold text-white transition-[background-color,transform] duration-150 ease-out hover:bg-cyan-900 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100 dark:bg-cyan-300 dark:text-slate-950 dark:hover:bg-cyan-200 dark:focus-visible:outline-cyan-300"
+                className="inline-flex min-h-14 shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--lattice-color-electric-blue)] px-6 text-sm font-semibold text-[var(--lattice-color-white)] transition-[background-color,transform] duration-150 ease-out hover:brightness-90 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100 dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:brightness-90"
               >
                 {state.snapshot?.active ? "Searching" : "Search"}
                 <IconArrowRight aria-hidden="true" className="h-4 w-4" />
               </button>
             </form>
             <fieldset className="mt-6">
-              <legend className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">Search in</legend>
+              <legend className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--lattice-text-muted)]">Search in</legend>
               <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-2">
                 {LATTICE_SOURCES.map((source) => {
                   const included = state.selectedSources.has(source);
                   return (
                     <label
                       key={source}
-                      className={`group flex min-h-14 min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out ${
+                      className={`group flex min-h-14 min-w-0 cursor-pointer items-center gap-3 rounded-xl border px-3 py-3 text-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out ${
                         included
-                          ? "border-slate-400 bg-white text-slate-900 shadow-sm dark:border-slate-500 dark:bg-slate-900 dark:text-slate-100"
-                          : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300 hover:bg-white dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:bg-slate-900"
+                          ? "border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-surface-subtle)] text-[var(--lattice-color-steel-grey)] shadow-sm dark:border-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-white)]"
+                          : "border-[var(--lattice-color-steel-grey)] bg-[var(--lattice-surface)] text-[var(--lattice-text-muted)] hover:border-[var(--lattice-color-electric-blue)] dark:border-white/40 dark:text-[var(--lattice-text-muted)] dark:hover:border-[var(--lattice-color-turquoise)]"
                       } ${state.snapshot?.active ? "cursor-not-allowed opacity-50" : ""}`}
                     >
                       <input
@@ -193,7 +193,7 @@ export function DiscoveryWorkspace({
                         disabled={Boolean(state.snapshot?.active)}
                         onChange={() => dispatch({ type: "toggle-source", source })}
                         aria-label={SOURCE_LABELS[source]}
-                        className="h-4 w-4 shrink-0 accent-cyan-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-600 dark:accent-cyan-300 dark:focus-visible:outline-slate-300"
+                        className="h-4 w-4 shrink-0 accent-[var(--lattice-color-electric-blue)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:accent-[var(--lattice-color-turquoise)]"
                       />
                       {SOURCE_LOGOS[source] ? (
                         <Image
@@ -206,7 +206,7 @@ export function DiscoveryWorkspace({
                       ) : (
                         <span
                           aria-hidden="true"
-                          className="inline-flex h-8 w-10 shrink-0 items-center justify-center rounded-md bg-slate-100 text-xs font-bold tracking-tight text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          className="inline-flex h-8 w-10 shrink-0 items-center justify-center rounded-md bg-[var(--lattice-surface-subtle)] text-xs font-bold tracking-tight text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]"
                         >
                           TC
                         </span>
@@ -221,16 +221,16 @@ export function DiscoveryWorkspace({
 
           {state.snapshot ? (
             <section aria-labelledby="discovery-results-title" className="mt-10">
-              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--lattice-border)] pb-4">
                 <div>
-                  <h2 id="discovery-results-title" className="text-xl font-semibold text-slate-950 dark:text-white">
+                  <h2 id="discovery-results-title" className="text-xl font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">
                     {state.snapshot.active ? "Searching your systems" : `${results.length} ${results.length === 1 ? "record" : "records"} found`}
                   </h2>
-                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  <p className="mt-1 text-sm text-[var(--lattice-text-muted)]">
                     For “{state.snapshot.request.query}”
                   </p>
                 </div>
-                {selected.length ? <p className="text-sm font-medium text-slate-700 dark:text-slate-300" aria-live="polite">{selected.length} selected</p> : null}
+                {selected.length ? <p className="text-sm font-medium text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]" aria-live="polite">{selected.length} selected</p> : null}
               </div>
 
               <DiscoverySourceResults
@@ -260,14 +260,14 @@ export function DiscoveryWorkspace({
           <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start" aria-label="Recent investigations and selected records">
             <RecentInvestigations mode="recent" compact />
             {selected.length ? (
-              <div className="mt-8 hidden border-t border-slate-200 pt-5 dark:border-slate-800 lg:block">
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <div className="mt-8 hidden border-t border-[var(--lattice-border)] pt-5 lg:block">
+                <p className="text-sm font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">
                   {selected.length} {selected.length === 1 ? "record" : "records"} selected
                 </p>
                 <AlertDialog.Trigger
                   disabled={starting}
                   aria-label={`Open investigation with ${selected.length} selected ${selected.length === 1 ? "record" : "records"}`}
-                  className="mt-4 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-cyan-800 px-4 text-sm font-semibold text-white transition-colors hover:bg-cyan-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-cyan-300 dark:text-slate-950 dark:hover:bg-cyan-200 dark:focus-visible:outline-cyan-300"
+                  className="mt-4 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-[var(--lattice-color-electric-blue)] px-4 text-sm font-semibold text-[var(--lattice-color-white)] transition-colors hover:brightness-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:brightness-90"
                 >
                   <IconTopologyStar3 aria-hidden="true" className="h-4 w-4" />
                   Open investigation
@@ -278,15 +278,15 @@ export function DiscoveryWorkspace({
         </section>
       </div>
       {selected.length ? (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] dark:border-slate-800 dark:bg-slate-950 lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--lattice-border)] bg-[var(--lattice-surface)] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] lg:hidden">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <p className="text-sm font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">
               {selected.length} selected
             </p>
             <AlertDialog.Trigger
               disabled={starting}
               aria-label={`Open investigation with ${selected.length} selected ${selected.length === 1 ? "record" : "records"}`}
-              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-cyan-800 px-4 text-sm font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-cyan-300 dark:text-slate-950 dark:focus-visible:outline-cyan-300"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-[var(--lattice-color-electric-blue)] px-4 text-sm font-semibold text-[var(--lattice-color-white)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
             >
               Open investigation <IconArrowRight aria-hidden="true" className="h-4 w-4" />
             </AlertDialog.Trigger>
@@ -294,24 +294,24 @@ export function DiscoveryWorkspace({
         </div>
       ) : null}
       <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-slate-950/60" />
-        <AlertDialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-slate-200 bg-white p-6 text-slate-950 shadow-xl dark:border-slate-700 dark:bg-slate-950 dark:text-white">
+        <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-[rgba(0,0,0,0.6)]" />
+        <AlertDialog.Popup         className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[var(--lattice-color-steel-grey)] bg-[var(--lattice-surface)] p-6 text-[var(--lattice-color-steel-grey)] shadow-xl dark:border-white/40 dark:text-[var(--lattice-color-white)]">
           <AlertDialog.Title className="text-lg font-semibold">
             Open investigation in Lattice?
           </AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
+          <AlertDialog.Description className="mt-2 text-sm leading-6 text-[var(--lattice-text-muted)]">
             Continue with {selected.length} selected {selected.length === 1 ? "record" : "records"}? Lattice will use these source records to create the investigation.
           </AlertDialog.Description>
           {selected.length ? (
-            <ul className="mt-4 divide-y divide-slate-200 text-sm dark:divide-slate-800">
+            <ul className="mt-4 divide-y divide-[var(--lattice-border)] text-sm">
               {selected.slice(0, 4).map((result) => (
                 <li key={result.resultId} className="flex min-w-0 flex-wrap justify-between gap-x-4 gap-y-1 py-2">
                   <span className="min-w-0 break-words font-medium">{result.displayName}</span>
-                  <span className="text-slate-500 dark:text-slate-400">{SOURCE_LABELS[result.source]}</span>
+                  <span className="text-[var(--lattice-text-muted)]">{SOURCE_LABELS[result.source]}</span>
                 </li>
               ))}
               {selected.length > 4 ? (
-                <li className="py-2 text-slate-600 dark:text-slate-400">
+                <li className="py-2 text-[var(--lattice-text-muted)]">
                   And {selected.length - 4} more {selected.length - 4 === 1 ? "record" : "records"}
                 </li>
               ) : null}
@@ -321,7 +321,7 @@ export function DiscoveryWorkspace({
           <div className="mt-6 flex flex-wrap justify-end gap-3">
             <AlertDialog.Close
               disabled={starting}
-              className="inline-flex min-h-11 items-center justify-center rounded-md border border-slate-300 px-4 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900 dark:focus-visible:outline-cyan-300"
+              className="inline-flex min-h-11 items-center justify-center rounded-md border border-[var(--lattice-color-steel-grey)] px-4 text-sm font-medium text-[var(--lattice-color-steel-grey)] hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/40 dark:text-[var(--lattice-color-white)]"
             >
               Cancel
             </AlertDialog.Close>
@@ -329,7 +329,7 @@ export function DiscoveryWorkspace({
               type="button"
               onClick={() => void startInvestigation()}
               disabled={starting}
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-cyan-800 px-4 text-sm font-semibold text-white hover:bg-cyan-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 disabled:cursor-wait disabled:opacity-50 dark:bg-cyan-300 dark:text-slate-950 dark:hover:bg-cyan-200 dark:focus-visible:outline-cyan-300"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-[var(--lattice-color-electric-blue)] px-4 text-sm font-semibold text-[var(--lattice-color-white)] hover:brightness-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-wait disabled:opacity-50 dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:brightness-90"
             >
               {starting ? "Opening Lattice..." : "Continue to Lattice"}
             </button>
@@ -409,7 +409,7 @@ export function DiscoverySourceResults({
           role="tablist"
           aria-label="Search sources"
           aria-orientation="horizontal"
-          className="flex min-w-0 flex-wrap gap-2 border-b border-slate-200 pb-2 dark:border-slate-800"
+          className="flex min-w-0 flex-wrap gap-2 border-b border-[var(--lattice-border)] pb-2"
         >
           {requestedSources.map((requestedSource) => {
             const requestedOutcome =
@@ -438,16 +438,16 @@ export function DiscoverySourceResults({
                 onKeyDown={(event) =>
                   handleTabKeyDown(event, requestedSource)
                 }
-                className={`inline-flex min-h-11 min-w-0 max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border px-3 py-1.5 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 dark:focus-visible:outline-cyan-300 ${
+                className={`inline-flex min-h-11 min-w-0 max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border px-3 py-1.5 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] ${
                   selected
-                    ? "border-cyan-800 bg-cyan-50 text-slate-950 dark:border-cyan-300 dark:bg-cyan-950 dark:text-white"
-                    : "border-slate-300 text-slate-700 hover:border-slate-500 dark:border-slate-700 dark:text-slate-300 dark:hover:border-slate-500"
+                    ? "border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] text-[var(--lattice-color-white)] dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
+                    : "border-[var(--lattice-color-steel-grey)] text-[var(--lattice-color-steel-grey)] hover:border-[var(--lattice-color-electric-blue)] dark:border-white/40 dark:text-[var(--lattice-color-white)] dark:hover:border-[var(--lattice-color-turquoise)]"
                 }`}
               >
                 <span className="break-words font-semibold">
                   {SOURCE_LABELS[requestedSource]}
                 </span>
-                <span className="text-xs text-slate-600 dark:text-slate-400">
+                <span className="text-xs text-current">
                   {resultCount
                     ? `${resultCount} match${resultCount === 1 ? "" : "es"}`
                     : presentation.label}
@@ -464,10 +464,10 @@ export function DiscoverySourceResults({
           role="tabpanel"
           aria-labelledby={`lattice-source-tab-${source}`}
           tabIndex={0}
-          className="min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 dark:focus-visible:outline-cyan-300"
+          className="min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
         >
           <ul
-            className="divide-y divide-slate-200 dark:divide-slate-800"
+            className="divide-y divide-[var(--lattice-border)]"
             aria-label={`${SOURCE_LABELS[source]} search status`}
           >
             <SourceProgress
@@ -484,7 +484,7 @@ export function DiscoverySourceResults({
 
           {results.length ? (
             <ul
-              className="mt-2 divide-y divide-slate-200 dark:divide-slate-800"
+              className="mt-2 divide-y divide-[var(--lattice-border)]"
               aria-label={`${SOURCE_LABELS[source]} search results`}
             >
               <AnimatePresence initial={false}>
@@ -514,7 +514,7 @@ export function DiscoverySourceResults({
               </AnimatePresence>
             </ul>
           ) : !snapshot.active ? (
-            <p className="py-6 text-sm text-slate-600 dark:text-slate-400">
+            <p className="py-6 text-sm text-[var(--lattice-text-muted)]">
               No records are available from {SOURCE_LABELS[source]} for this
               search.
             </p>
@@ -565,12 +565,12 @@ function SourceProgress({
         {showStatus ? (
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{SOURCE_LABELS[source]}</h3>
-              <span className={`text-sm ${state.tone === "warning" ? "text-amber-800 dark:text-amber-300" : state.tone === "active" ? "text-cyan-800 dark:text-cyan-300" : "text-slate-600 dark:text-slate-400"}`}>
+              <h3 className="text-sm font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">{SOURCE_LABELS[source]}</h3>
+              <span className={`text-sm ${state.tone === "warning" ? "text-amber-800 dark:text-amber-300" : state.tone === "active" ? "text-cyan-800 dark:text-cyan-300" : "text-[var(--lattice-text-muted)]"}`}>
                 {state.title}
               </span>
             </div>
-            {state.message ? <p className="mt-1 text-sm leading-5 text-slate-600 dark:text-slate-400">{state.message}</p> : null}
+            {state.message ? <p className="mt-1 text-sm leading-5 text-[var(--lattice-text-muted)]">{state.message}</p> : null}
           </div>
         ) : null}
         <div className="flex shrink-0 flex-wrap items-center gap-3">
@@ -578,7 +578,7 @@ function SourceProgress({
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-cyan-800 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 dark:text-cyan-300 dark:focus-visible:outline-cyan-300"
+            className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-[var(--lattice-color-electric-blue)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:text-[var(--lattice-color-turquoise)]"
           >
             <IconRefresh aria-hidden="true" className="h-4 w-4" />
             {state.actionLabel}
@@ -589,7 +589,7 @@ function SourceProgress({
               type="button"
               onClick={onToggleExpanded}
               aria-expanded={expanded}
-              className="inline-flex min-h-11 items-center gap-2 rounded-md border border-cyan-800 px-4 text-sm font-semibold text-cyan-900 transition-colors hover:bg-cyan-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-700 dark:border-cyan-300 dark:text-cyan-200 dark:hover:bg-cyan-950 dark:focus-visible:outline-cyan-300"
+              className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-electric-blue)] px-4 text-sm font-semibold text-[var(--lattice-color-electric-blue)] transition-colors hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-turquoise)] dark:hover:bg-white/10"
             >
               {expanded ? <IconChevronUp aria-hidden="true" className="h-4 w-4" /> : <IconChevronDown aria-hidden="true" className="h-4 w-4" />}
               {expanded ? "Show fewer results" : `Load ${resultCount - 3} more results`}
@@ -599,8 +599,8 @@ function SourceProgress({
       </div>
       {state.technicalDetail ? (
         <details className="mt-2 text-sm">
-          <summary className="min-h-10 w-fit cursor-pointer py-2 text-slate-600 underline-offset-4 hover:underline dark:text-slate-400">Technical details</summary>
-          <p className="max-w-3xl whitespace-pre-wrap break-words pb-2 text-slate-600 dark:text-slate-400">{state.technicalDetail}</p>
+          <summary className="min-h-10 w-fit cursor-pointer py-2 text-[var(--lattice-text-muted)] underline-offset-4 hover:text-[var(--lattice-color-electric-blue)] hover:underline dark:hover:text-[var(--lattice-color-turquoise)]">Technical details</summary>
+          <p className="max-w-3xl whitespace-pre-wrap break-words pb-2 text-[var(--lattice-text-muted)]">{state.technicalDetail}</p>
         </details>
       ) : null}
     </li>
@@ -621,19 +621,19 @@ function ResultRow({
   const additionalContext = presentAdditionalSourceContext(result);
 
   return (
-    <div className={`py-4 ${selected ? "border-l-2 border-cyan-700 pl-4 dark:border-cyan-300" : "pl-[18px]"}`}>
+    <div className={`py-4 ${selected ? "border-l-2 border-[var(--lattice-color-electric-blue)] pl-4 dark:border-[var(--lattice-color-turquoise)]" : "pl-4"}`}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
-          <span className="block break-words text-base font-semibold text-slate-950 dark:text-slate-100">
+          <span className="block break-words text-base font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">
             {result.displayName}
           </span>
           {identity ? (
-            <span className="mt-1 block break-words text-sm text-slate-600 dark:text-slate-400">
+            <span className="mt-1 block break-words text-sm text-[var(--lattice-text-muted)]">
               {identity}
             </span>
           ) : null}
           {context.length ? (
-            <ul className="mt-1 flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-slate-400">
+            <ul className="mt-1 flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--lattice-text-muted)]">
               {context.map((item) => (
                 <li key={item.label} className="break-words">
                   <span className="font-medium">{item.label}:</span> {item.value}
@@ -643,30 +643,30 @@ function ResultRow({
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-3 sm:pt-1">
-          <span className="text-sm text-slate-600 dark:text-slate-400">{presentMatch(result.matchCategory)}</span>
+          <span className="text-sm text-[var(--lattice-text-muted)]">{presentMatch(result.matchCategory)}</span>
           <button
             type="button"
             onClick={onSelect}
             aria-pressed={selected}
-            className={`min-h-10 min-w-20 px-3 text-sm font-semibold transition-[background-color,color,border-color,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-700 dark:focus-visible:outline-cyan-300 ${selected ? "bg-slate-900 text-white dark:bg-white dark:text-slate-950" : "border border-slate-300 text-slate-800 hover:border-slate-500 dark:border-slate-700 dark:text-slate-200 dark:hover:border-slate-500"}`}
+            className={`min-h-10 min-w-20 px-3 text-sm font-semibold transition-[background-color,color,border-color,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lattice-focus-ring)] ${selected ? "bg-[var(--lattice-color-electric-blue)] text-[var(--lattice-color-white)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]" : "border border-[var(--lattice-color-steel-grey)] text-[var(--lattice-color-steel-grey)] hover:border-[var(--lattice-color-electric-blue)] dark:border-white/40 dark:text-[var(--lattice-color-white)] dark:hover:border-[var(--lattice-color-turquoise)]"}`}
           >
             {selected ? "Selected" : "Select"}
           </button>
         </div>
       </div>
       <details className="mt-2 text-sm">
-        <summary className="min-h-10 w-fit cursor-pointer py-2 text-slate-600 underline-offset-4 hover:underline dark:text-slate-400">Why this match</summary>
-        <div className="max-w-3xl pb-2 text-slate-700 dark:text-slate-300">
+        <summary className="min-h-10 w-fit cursor-pointer py-2 text-[var(--lattice-text-muted)] underline-offset-4 hover:text-[var(--lattice-color-electric-blue)] hover:underline dark:hover:text-[var(--lattice-color-turquoise)]">Why this match</summary>
+        <div className="max-w-3xl pb-2 text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">
           <p>{result.matchReason}</p>
-          {result.description ? <p className="mt-2 text-slate-600 dark:text-slate-400">{result.description}</p> : null}
+          {result.description ? <p className="mt-2 text-[var(--lattice-text-muted)]">{result.description}</p> : null}
         </div>
       </details>
       {additionalContext.length ? (
         <details className="text-sm">
-          <summary className="min-h-10 w-fit cursor-pointer py-2 text-slate-600 underline-offset-4 hover:underline dark:text-slate-400">
+          <summary className="min-h-10 w-fit cursor-pointer py-2 text-[var(--lattice-text-muted)] underline-offset-4 hover:text-[var(--lattice-color-electric-blue)] hover:underline dark:hover:text-[var(--lattice-color-turquoise)]">
             Source details
           </summary>
-          <ul className="flex flex-wrap gap-x-4 gap-y-1 pb-2 text-slate-600 dark:text-slate-400">
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 pb-2 text-[var(--lattice-text-muted)]">
             {additionalContext.map((item) => (
               <li key={item.label} className="break-words">
                 <span className="font-medium">{item.label}:</span> {item.value}

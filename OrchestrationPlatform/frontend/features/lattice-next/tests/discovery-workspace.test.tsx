@@ -100,7 +100,8 @@ describe("discovery workspace", () => {
     expect(html).toMatch(/aria-label="Windchill"[^>]*checked=""/);
     expect(html).toMatch(/aria-label="SAP"[^>]*checked=""/);
     expect(html).toContain("Search in");
-    expect(html).toContain("rounded-xl border border-slate-300");
+    expect(html).toContain('for="lattice-discovery-query"');
+    expect(html).toContain('aria-label="Windchill"');
     expect(html).toContain("Recent investigations");
     expect(html).not.toContain("truncate font-medium");
     expect(html).not.toContain("focus-within:shadow-[0_0_0_3px");
