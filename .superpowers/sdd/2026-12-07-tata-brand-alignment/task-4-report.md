@@ -110,3 +110,38 @@ dark chat text on 5%-White user bubble: 14.19:1
 - No changes were made to logos, `PlatformShell.tsx`, BOM comparison, graph/canvas files or CSS, graph controls, inspectors, or non-Lattice routes.
 - The pre-existing `CopilotKitChatSurface.tsx` user-owned class edit is preserved exactly and was intentionally left unstaged/uncommitted.
 - No dependency or typography changes were made.
+
+## Round 1 follow-up
+
+- Updated only `StateIcon` in `ResolutionProgressPanel.tsx`: queued uses `text-[var(--lattice-text-muted)]`; running uses Electric Blue in light mode and Turquoise in dark mode. Ready/success and failed/error classes and all state behavior are unchanged.
+- No direct progress-panel test exists. No color-constant assertion was added; the requested focused Copilot regression suites were run after the change.
+
+Focused test command, from `OrchestrationPlatform\frontend`:
+
+```text
+npm test -- features/lattice-next/workspace/tests/copilotkit-chat-surface.test.tsx features/lattice-next/workspace/tests/copilot-answer-content.test.tsx
+```
+
+Output:
+
+```text
+copilot-answer-content.test.tsx: 5 tests passed
+copilotkit-chat-surface.test.tsx: 20 passed, 1 failed
+Test Files  1 failed | 1 passed (2)
+     Tests  1 failed | 25 passed (26)
+```
+
+The sole failure remains the pre-existing restored-message assertion: expected `lattice-copilot-message-content flex min-h-0 flex-1 flex-col justify-end`, received the preserved local edit `lattice-copilot-message-content flex flex-col`.
+
+Changed-file lint command:
+
+```text
+npm run lint -- features/lattice-next/components/ResolutionProgressPanel.tsx
+```
+
+Output:
+
+```text
+eslint features/lattice-next/components/ResolutionProgressPanel.tsx
+Exit code 0; no diagnostics.
+```
