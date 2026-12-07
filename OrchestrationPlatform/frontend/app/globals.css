@@ -86,3 +86,35 @@ small { font-size: .75rem; line-height: 1.35; }
 .lattice-action-secondary:hover { border-color:#0891b2; color:#67e8f9; }
 .lattice-dockview { --dv-group-view-background-color:#050914; --dv-tabs-and-actions-container-background-color:#080d18; --dv-activegroup-visiblepanel-tab-background-color:#0f172a; --dv-activegroup-visiblepanel-tab-color:#e2e8f0; --dv-separator-border:#263244; }
 @media (prefers-reduced-motion:reduce) { .lattice-node { transition:none; } }
+
+.lattice-brand-scope {
+  --lattice-color-electric-blue: #0000B3;
+  --lattice-color-turquoise: #12C6B3;
+  --lattice-color-neon-purple: #8468F6;
+  --lattice-color-deep-blue: #001B5B;
+  --lattice-color-steel-grey: #272727;
+  --lattice-color-white: #FFFFFF;
+  --lattice-surface: var(--lattice-color-white);
+  --lattice-surface-subtle: rgba(39, 39, 39, 0.04);
+  --lattice-text: var(--lattice-color-steel-grey);
+  --lattice-text-muted: rgba(39, 39, 39, 0.68);
+  --lattice-border: rgba(39, 39, 39, 0.16);
+  --lattice-focus-ring: var(--lattice-color-electric-blue);
+  --lattice-space-1: 4px;
+  --lattice-space-2: 8px;
+  --lattice-space-3: 12px;
+  --lattice-space-4: 16px;
+  --lattice-space-5: 24px;
+  --lattice-space-6: 32px;
+  --lattice-space-7: 48px;
+  --lattice-space-8: 64px;
+}
+
+.dark .lattice-brand-scope {
+  --lattice-surface: var(--lattice-color-deep-blue);
+  --lattice-surface-subtle: rgba(255, 255, 255, 0.06);
+  --lattice-text: var(--lattice-color-white);
+  --lattice-text-muted: rgba(255, 255, 255, 0.72);
+  --lattice-border: rgba(255, 255, 255, 0.18);
+  --lattice-focus-ring: var(--lattice-color-turquoise);
+}
