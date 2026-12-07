@@ -366,6 +366,23 @@ describe("CopilotKit investigation chat surface", () => {
     expect(assistantMarkup).not.toContain('aria-label="Uncertainties"');
   });
 
+  it("keeps_answer_copy_left_aligned", () => {
+    mocks.messages = [{
+      id: "assistant-1",
+      role: "assistant",
+      content: answer.answer,
+      metadata: { latticeAnswer: answer },
+    }];
+
+    const markup = renderSurface();
+    const answerRule =
+      markup.match(/\.lattice-copilot-chat \.copilot-answer-content \{([^}]*)\}/)?.[1] ?? "";
+
+    expect(markup).toContain(answer.answer);
+    expect(answerRule).toContain("text-align: left;");
+    expect(answerRule).not.toContain("text-align: justify;");
+  });
+
   it("accepts runtime disposition and diagnostic metadata on the existing answer message", () => {
     const runtimeAnswer: CopilotAnswer = {
       ...answer,

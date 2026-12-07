@@ -790,8 +790,7 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
         .lattice-copilot-chat .copilot-answer-content {
           width: 100%;
           max-width: none;
-          text-align: justify;
-          text-justify: inter-word;
+          text-align: left;
         }
         .lattice-copilot-chat .lattice-thought-line {
           width: 100%;
