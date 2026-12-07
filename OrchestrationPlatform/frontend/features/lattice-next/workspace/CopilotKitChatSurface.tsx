@@ -266,10 +266,10 @@ function LatticeWelcomeScreen({
   return (
     <section className="lattice-copilot-welcome mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-6 sm:px-6">
       <div>
-        <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+        <h2 className="text-xl font-semibold tracking-tight text-[var(--lattice-text)]">
           Grounded in this investigation
         </h2>
-        <p className="mt-2 max-w-prose text-sm leading-6 text-slate-600 dark:text-slate-300">
+        <p className="mt-2 max-w-prose text-sm leading-6 text-[var(--lattice-text-muted)]">
           Ask about the selected evidence, source coverage, or a relationship. Answers cite the saved snapshot.
         </p>
       </div>
@@ -340,7 +340,7 @@ function LatticeMessageView(props: CopilotChatMessageViewProps) {
           working={isRunning}
           elapsed={isRunning ? undefined : thoughtDuration}
           color="var(--foreground)"
-          glyphColor="#67e8f9"
+          glyphColor="var(--lattice-color-turquoise)"
           fontSize={14}
           showTimer
           shimmer
@@ -463,7 +463,7 @@ function LatticeChatView(props: ChatViewProps) {
       <div className="flex h-full min-h-0 flex-col">
         {isConnecting ? (
           <div
-            className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-sm text-slate-700 dark:text-slate-200"
+            className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-sm text-[var(--lattice-text-muted)]"
             role="status"
             aria-live="polite"
           >
@@ -545,7 +545,7 @@ export function CopilotKitRetryControl({
     <div className="flex justify-end px-3 py-2">
       <button
         type="button"
-        className="min-h-11 rounded-md border border-cyan-800/60 px-3 py-2 text-sm font-medium text-cyan-800 hover:bg-cyan-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-cyan-800 dark:text-cyan-200 dark:hover:bg-cyan-950/50"
+        className="min-h-11 rounded-md border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--lattice-color-steel-grey)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60 dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:bg-[var(--lattice-color-white)]"
         disabled={!isAgentReady || agent.isRunning}
         onClick={() => {
           if (!isAgentReady || agent.isRunning) return;
@@ -605,7 +605,7 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
 
   return (
     <ChatSurfaceContext.Provider value={context}>
-      <div className="lattice-copilot-chat flex h-full min-h-0 w-full flex-col overflow-hidden bg-white text-slate-900 dark:bg-[#080d18] dark:text-slate-100">
+      <div className="lattice-copilot-chat flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--lattice-surface)] text-[var(--lattice-text)]">
         <CopilotChat
           className="h-full min-h-0 w-full"
           threadId={`${props.investigationId}${THREAD_SEPARATOR}${props.threadId}`}
@@ -630,52 +630,52 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
       <style>{`
         .lattice-copilot-chat [data-copilotkit] {
           --font-sans: var(--font-dm-sans), "DM Sans", sans-serif;
-          --background: #ffffff;
-          --foreground: #0f172a;
-          --card: #ffffff;
-          --card-foreground: #0f172a;
-          --popover: #ffffff;
-          --popover-foreground: #0f172a;
-          --primary: #0e7490;
-          --primary-foreground: #ffffff;
-          --secondary: #f1f5f9;
-          --secondary-foreground: #1e293b;
-          --muted: #f1f5f9;
-          --muted-foreground: #475569;
-          --accent: #ecfeff;
-          --accent-foreground: #164e63;
-          --border: #dbe3ec;
-          --input: #cbd5e1;
-          --ring: #0891b2;
+          --background: var(--lattice-surface);
+          --foreground: var(--lattice-text);
+          --card: var(--lattice-surface);
+          --card-foreground: var(--lattice-text);
+          --popover: var(--lattice-surface);
+          --popover-foreground: var(--lattice-text);
+          --primary: var(--lattice-color-electric-blue);
+          --primary-foreground: var(--lattice-color-white);
+          --secondary: var(--lattice-surface-subtle);
+          --secondary-foreground: var(--lattice-text);
+          --muted: var(--lattice-surface-subtle);
+          --muted-foreground: var(--lattice-text-muted);
+          --accent: var(--lattice-surface-subtle);
+          --accent-foreground: var(--lattice-text);
+          --border: var(--lattice-border);
+          --input: var(--lattice-border);
+          --ring: var(--lattice-focus-ring);
           --destructive: #b91c1c;
           --destructive-foreground: #ffffff;
           --radius: 0.5rem;
-          color: #0f172a;
+          color: var(--lattice-text);
         }
         .dark .lattice-copilot-chat [data-copilotkit] {
-          --background: #080d18;
-          --foreground: #e5e7eb;
-          --card: #0f172a;
-          --card-foreground: #f8fafc;
-          --popover: #0f172a;
-          --popover-foreground: #f8fafc;
-          --primary: #22d3ee;
-          --primary-foreground: #042f35;
-          --secondary: #0f172a;
-          --secondary-foreground: #e2e8f0;
-          --muted: #0f172a;
-          --muted-foreground: #cbd5e1;
-          --accent: #123044;
-          --accent-foreground: #e6fbff;
-          --border: #26384a;
-          --input: #334155;
-          --ring: #22d3ee;
+          --background: var(--lattice-color-deep-blue);
+          --foreground: var(--lattice-color-white);
+          --card: var(--lattice-color-deep-blue);
+          --card-foreground: var(--lattice-color-white);
+          --popover: var(--lattice-color-deep-blue);
+          --popover-foreground: var(--lattice-color-white);
+          --primary: var(--lattice-color-turquoise);
+          --primary-foreground: var(--lattice-color-deep-blue);
+          --secondary: var(--lattice-surface-subtle);
+          --secondary-foreground: var(--lattice-color-white);
+          --muted: var(--lattice-surface-subtle);
+          --muted-foreground: var(--lattice-text-muted);
+          --accent: var(--lattice-surface-subtle);
+          --accent-foreground: var(--lattice-color-white);
+          --border: var(--lattice-border);
+          --input: var(--lattice-border);
+          --ring: var(--lattice-focus-ring);
           --destructive: #ef4444;
           --destructive-foreground: #ffffff;
-          color: #e5e7eb;
+          color: var(--lattice-color-white);
         }
         .lattice-copilot-chat [data-copilotkit] :focus-visible {
-          outline: 2px solid #06b6d4;
+          outline: 2px solid var(--lattice-focus-ring);
           outline-offset: 2px;
         }
         .lattice-copilot-chat [data-copilotkit] button {
@@ -689,18 +689,19 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
           transition: border-color 180ms ease-out, box-shadow 180ms ease-out;
         }
         .lattice-copilot-chat [data-copilotkit] .copilotKitInput:focus-within {
-          border-color: #64748b;
-          box-shadow: 0 0 0 3px rgb(100 116 139 / 0.16);
+          border-color: var(--lattice-focus-ring);
+          outline: 2px solid var(--lattice-focus-ring);
+          outline-offset: 2px;
         }
         .lattice-copilot-chat [data-testid="copilot-chat-input"] > div[data-layout="compact"] {
           grid-template-columns: 0 minmax(0, 1fr) auto;
-          gap: 0.4rem;
-          padding: 0.5rem 0.5rem 0.5rem 0.85rem;
+          gap: 0.5rem;
+          padding: 0.5rem 0.5rem 0.5rem 1rem;
         }
         .lattice-copilot-chat [data-copilotkit] .copilotKitInput [data-testid="copilot-chat-textarea"] {
           min-height: 3rem;
           color: var(--foreground);
-          padding-block: 0.7rem;
+          padding-block: 0.75rem;
           line-height: 1.5;
         }
         .lattice-copilot-chat [data-copilotkit] .copilotKitInput [data-testid="copilot-chat-textarea"]:focus-visible {
@@ -741,7 +742,7 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
           flex: 1 0 auto;
           flex-direction: column;
           align-items: stretch;
-          padding-top: 1.25rem;
+          padding-top: 1rem;
         }
         .lattice-copilot-chat [data-testid="copilot-chat"] [data-testid="copilot-scroll-content"] > div:has(> .lattice-copilot-message-content) {
           display: flex;

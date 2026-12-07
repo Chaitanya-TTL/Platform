@@ -75,7 +75,7 @@ function CopilotAnswerContentBody({
         return (
           <button
             type="button"
-            className="inline rounded-sm font-medium text-cyan-800 underline decoration-cyan-700/60 underline-offset-4 transition-colors duration-150 ease-out hover:text-cyan-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-600 dark:text-cyan-200 dark:decoration-cyan-300/60 dark:hover:text-cyan-100 dark:focus-visible:outline-cyan-300"
+            className="inline rounded-sm font-medium text-[var(--lattice-color-electric-blue)] underline decoration-[var(--lattice-color-electric-blue)] underline-offset-4 transition-colors duration-150 ease-out hover:text-[var(--lattice-color-steel-grey)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:text-[var(--lattice-color-turquoise)] dark:decoration-[var(--lattice-color-turquoise)] dark:hover:text-[var(--lattice-color-white)]"
             aria-label={`Open ${citation.kind} reference: ${citation.label}`}
             onClick={() => onCitationSelect({ ...answerContext, citation })}
           >
@@ -92,7 +92,7 @@ function CopilotAnswerContentBody({
     },
   };
   return (
-    <div className="copilot-answer-content w-full max-w-none break-words text-[15px] leading-7 text-slate-800 dark:text-slate-100 [&_.copilotKitMarkdown]:leading-7 [&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-5 [&_p]:my-3 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-5 [&_strong]:font-semibold">
+    <div className="copilot-answer-content w-full max-w-none break-words text-[15px] leading-7 text-[var(--lattice-text)] [&_.copilotKitMarkdown]:leading-7 [&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-5 [&_p]:my-3 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-5 [&_strong]:font-semibold">
       <CopilotChatAssistantMessage.MarkdownRenderer
         content={formatAnswerCitations(content, answerContext?.answer.citations ?? [])}
         components={components}

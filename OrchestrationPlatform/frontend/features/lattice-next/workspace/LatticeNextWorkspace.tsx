@@ -164,7 +164,7 @@ export function LatticeNextWorkspace() {
     return <Investigation handoffId={serverRestored.handoff.handoffId} investigationId={serverRestored.investigationId} initialRevision={serverRestored.revision} snapshot={serverRestored.snapshot} handoff={serverRestored.handoff} canonical={serverRestored.canonical} onStartNew={startNewInvestigation} />;
   }
   if (serverRestorePending) {
-    return <main className="flex min-h-[calc(100vh-64px)] items-center justify-center bg-slate-950 text-sm text-slate-400">Restoring durable investigation...</main>;
+    return <main className="lattice-brand-scope flex min-h-[calc(100vh-64px)] items-center justify-center bg-[var(--lattice-surface)] text-sm text-[var(--lattice-text-muted)]">Restoring durable investigation...</main>;
   }
   if (handoffId) {
     return handoff?.ok ? (
@@ -224,16 +224,16 @@ export function LatticeNextWorkspace() {
 
 function Restored({ canonical }: { canonical: CanonicalInvestigation }) {
   return (
-    <main className="flex min-h-[calc(100vh-64px)] items-center justify-center bg-slate-950 p-6 text-white">
-      <section className="max-w-lg rounded-xl border border-slate-800 bg-slate-900 p-7 text-center">
+    <main className="lattice-brand-scope flex min-h-[calc(100vh-64px)] items-center justify-center bg-[var(--lattice-surface)] p-6 text-[var(--lattice-text)]">
+      <section className="max-w-lg rounded-xl border border-[var(--lattice-border)] bg-[var(--lattice-surface-subtle)] p-7 text-center">
         <h1 className="text-xl font-semibold">{canonical.rootContext.label}</h1>
-        <p className="mt-2 text-sm text-slate-400">
+        <p className="mt-2 text-sm text-[var(--lattice-text-muted)]">
           The investigation metadata was restored. Reopen from a contextual
           source or start a new investigation to refresh source structures.
         </p>
         <Link
           href="/lattice"
-          className="mt-5 inline-flex rounded-lg bg-cyan-600 px-4 py-2 text-sm font-semibold"
+          className="mt-5 inline-flex rounded-lg bg-[var(--lattice-color-electric-blue)] px-4 py-2 text-sm font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
         >
           New investigation
         </Link>
@@ -467,7 +467,7 @@ function Investigation({
               {refreshSummary ? <p role="status" className="mt-1 text-xs text-cyan-200">Refresh: {refreshSummary.changedEntityIds.length} changed, {refreshSummary.addedEntityIds.length} added, {refreshSummary.removedEntityIds.length} removed.</p> : null}
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setCopilotOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-cyan-500/30 px-3 text-sm text-cyan-100 hover:bg-cyan-500/10 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300">
+              <button type="button" onClick={() => setCopilotOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 text-sm text-white hover:bg-[var(--lattice-color-steel-grey)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:bg-[var(--lattice-color-white)]">
                 <IconMessageCircle aria-hidden="true" className="h-4 w-4" /> Copilot
               </button>
               <button type="button" onClick={() => void refreshSavedInvestigation()} disabled={refreshing || archiving} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-cyan-300">
@@ -723,23 +723,23 @@ function Investigation({
 
 function Recovery({ message }: { message: string }) {
   return (
-    <main className="flex min-h-[calc(100vh-64px)] items-center justify-center bg-slate-950 p-6 text-white">
-      <section className="max-w-md rounded-xl border border-amber-500/25 bg-slate-900 p-7 text-center">
-        <IconAlertTriangle className="mx-auto h-7 w-7 text-amber-400" />
+    <main className="lattice-brand-scope flex min-h-[calc(100vh-64px)] items-center justify-center bg-[var(--lattice-surface)] p-6 text-[var(--lattice-text)]">
+      <section className="max-w-md rounded-xl border border-amber-600/25 bg-[var(--lattice-surface-subtle)] p-7 text-center dark:border-amber-500/25">
+        <IconAlertTriangle className="mx-auto h-7 w-7 text-amber-700 dark:text-amber-400" />
         <h1 className="mt-4 text-lg font-semibold">
           Contextual launch unavailable
         </h1>
-        <p className="mt-2 text-sm text-slate-400">{message}</p>
+        <p className="mt-2 text-sm text-[var(--lattice-text-muted)]">{message}</p>
         <div className="mt-5 flex justify-center gap-2">
           <Link
             href="/lattice"
-            className="rounded-lg bg-cyan-600 px-4 py-2 text-sm font-semibold"
+            className="rounded-lg bg-[var(--lattice-color-electric-blue)] px-4 py-2 text-sm font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
           >
             Open Discovery Mode
           </Link>
           <Link
             href="/bom-comparison"
-            className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-semibold"
+            className="rounded-lg border border-[var(--lattice-border)] px-4 py-2 text-sm font-semibold text-[var(--lattice-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
           >
             BOM Comparison
           </Link>

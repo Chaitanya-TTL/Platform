@@ -315,7 +315,7 @@ function InvestigationCopilotPanelContent({
   const canExploreRelationships = citations.some((citation) => parseNavigableCitationId(citation));
 
   const panel = (
-    <div className="fixed inset-0 z-[400]">
+    <div className="lattice-brand-scope fixed inset-0 z-[400]">
       <button
         type="button"
         aria-label="Close investigation copilot"
@@ -324,7 +324,7 @@ function InvestigationCopilotPanelContent({
       />
       <aside
         ref={panelRef}
-        className={`absolute inset-y-0 right-0 flex w-full flex-col border-l border-slate-700 bg-[#08111d] text-slate-100 shadow-2xl ${
+        className={`absolute inset-y-0 right-0 flex w-full flex-col border-l border-[var(--lattice-border)] bg-[var(--lattice-surface)] text-[var(--lattice-text)] shadow-2xl ${
           contextExpanded ? "md:w-[min(96vw,1180px)]" : "md:w-[min(96vw,1040px)]"
         }`}
         aria-label="Investigation copilot"
@@ -340,12 +340,12 @@ function InvestigationCopilotPanelContent({
         data-selected-cited-graph-node-ids={selectedCitedGraph?.projection.nodes.map((node) => node.id).join(",")}
         data-selected-citation-id={selectedCitation?.citationId}
       >
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--lattice-border)] px-4 py-3">
         <div>
           <h2 id="investigation-copilot-title" className="text-base font-semibold tracking-tight">
             Investigation copilot
           </h2>
-          <p className="mt-0.5 text-sm text-slate-300">
+          <p className="mt-1 text-sm text-[var(--lattice-text-muted)]">
             Revision <span className="tabular-nums">{snapshotRevision}</span>
             {isArchived ? " · Archived, read only" : ""}
           </p>
@@ -355,14 +355,14 @@ function InvestigationCopilotPanelContent({
           type="button"
           onClick={onClose}
           aria-label="Close copilot"
-          className="inline-flex h-11 w-11 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[var(--lattice-text-muted)] transition-colors hover:bg-[var(--lattice-surface-subtle)] hover:text-[var(--lattice-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
         >
           <IconX aria-hidden="true" className="h-5 w-5" />
         </button>
       </header>
 
       {isArchived ? (
-        <p className="border-b border-slate-800 px-4 py-2 text-xs text-amber-200">
+        <p className="border-b border-[var(--lattice-border)] px-4 py-2 text-xs text-amber-700 dark:text-amber-200">
           Restore this investigation before sending messages.
         </p>
       ) : null}
@@ -378,31 +378,31 @@ function InvestigationCopilotPanelContent({
           aria-label="Conversations in this investigation"
           aria-hidden={!historyOpen}
           inert={!historyOpen}
-          className={`hidden min-h-0 min-w-0 flex-col overflow-hidden border-r border-slate-800 transition-opacity duration-200 ease-out motion-reduce:transition-none md:flex ${
+          className={`hidden min-h-0 min-w-0 flex-col overflow-hidden border-r border-[var(--lattice-border)] transition-opacity duration-200 ease-out motion-reduce:transition-none md:flex ${
             historyOpen ? "md:opacity-100" : "md:opacity-0"
           }`}
         >
           <div className="flex min-h-0 w-[220px] flex-1 flex-col overflow-y-auto p-3">
-            <h3 className="px-2 pb-3 pt-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-400">
+            <h3 className="px-2 pb-3 pt-1 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--lattice-text-muted)]">
               This investigation
             </h3>
             {loadingThreads ? (
-              <p role="status" className="px-2 py-3 text-sm text-slate-300">
+              <p role="status" className="px-2 py-3 text-sm text-[var(--lattice-text-muted)]">
                 Restoring saved conversations…
               </p>
             ) : null}
             {!loadingThreads && !threads.length && !activeThreadId ? (
-              <p className="px-2 py-3 text-sm leading-6 text-slate-400">No conversations yet.</p>
+              <p className="px-2 py-3 text-sm leading-6 text-[var(--lattice-text-muted)]">No conversations yet.</p>
             ) : null}
             {activeThreadId && !activeThreadIsSaved ? (
               <button
                 type="button"
                 aria-current="page"
                 onClick={() => setPhoneMode("conversation")}
-                className="mb-1 min-h-12 w-full rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-left text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                className="mb-1 min-h-12 w-full rounded-lg border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 py-2 text-left text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
               >
                 New conversation
-                <span className="mt-0.5 block text-xs font-normal text-slate-400">Not saved yet</span>
+                <span className="mt-1 block text-xs font-normal text-white dark:text-[var(--lattice-color-deep-blue)]">Not saved yet</span>
               </button>
             ) : null}
             <ul className="space-y-1">
@@ -415,14 +415,14 @@ function InvestigationCopilotPanelContent({
                       aria-current={isActive ? "page" : undefined}
                       disabled={isRunning}
                       onClick={() => handleThreadSelection(thread.threadId)}
-                      className={`min-h-12 w-full rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 ${
+                      className={`min-h-12 w-full rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] ${
                         isActive
-                          ? "bg-slate-800 font-medium text-white"
-                          : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                          ? "bg-[var(--lattice-color-electric-blue)] font-medium text-white dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
+                          : "text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] hover:text-[var(--lattice-text)]"
                       }`}
                     >
                       <span className="block truncate">{thread.title}</span>
-                      <span className="mt-0.5 block text-xs font-normal text-slate-400">
+                      <span className="mt-1 block text-xs font-normal text-white dark:text-[var(--lattice-color-deep-blue)]">
                         {thread.messageCount} {thread.messageCount === 1 ? "message" : "messages"}
                       </span>
                     </button>
@@ -441,14 +441,14 @@ function InvestigationCopilotPanelContent({
             phoneMode === "context" || phoneMode === "history" ? "hidden md:flex" : ""
           }`}
         >
-        <div className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-2 sm:px-1">
+        <div className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--lattice-border)] px-2 sm:px-1">
           <button
             type="button"
             aria-label="Toggle conversation history"
             aria-controls="copilot-conversation-history"
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen((open) => !open)}
-            className="hidden min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-slate-300 transition-colors duration-150 ease-out hover:bg-slate-800 hover:text-white md:inline-flex focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+            className="hidden min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-[var(--lattice-text-muted)] transition-colors duration-150 ease-out hover:bg-[var(--lattice-surface-subtle)] hover:text-[var(--lattice-text)] md:inline-flex focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
           >
             <IconHistory aria-hidden="true" className="h-4 w-4" />
             <span>Conversations</span>
@@ -457,7 +457,7 @@ function InvestigationCopilotPanelContent({
             type="button"
             aria-label="Open investigation conversations"
             onClick={() => setPhoneMode("history")}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 ease-out hover:bg-slate-800 hover:text-white md:hidden focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[var(--lattice-text-muted)] transition-colors duration-150 ease-out hover:bg-[var(--lattice-surface-subtle)] hover:text-[var(--lattice-text)] md:hidden focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
           >
             <IconHistory aria-hidden="true" className="h-5 w-5" />
           </button>
@@ -468,7 +468,7 @@ function InvestigationCopilotPanelContent({
               title="New conversation"
               disabled={loadingThreads || isRunning || isArchived}
               onClick={startNewConversation}
-              className="group inline-flex h-11 w-11 shrink-0 items-center justify-start gap-2 overflow-hidden rounded-lg border border-slate-700 px-3 text-sm text-slate-200 [transition:width_260ms_cubic-bezier(0.2,0,0,1),background-color_150ms_ease-out] hover:w-[142px] hover:bg-slate-800 focus-visible:w-[142px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+              className="group inline-flex h-11 w-11 shrink-0 items-center justify-start gap-2 overflow-hidden rounded-lg border border-[var(--lattice-border)] px-3 text-sm text-[var(--lattice-text)] [transition:width_260ms_cubic-bezier(0.2,0,0,1),background-color_150ms_ease-out] hover:w-[142px] hover:bg-[var(--lattice-surface-subtle)] focus-visible:w-[142px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
             >
               <IconMessagePlus aria-hidden="true" className="h-4 w-4 shrink-0" />
               <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity] duration-200 ease-out group-hover:max-w-24 group-hover:opacity-100 group-focus-visible:max-w-24 group-focus-visible:opacity-100 motion-reduce:transition-none">
@@ -478,20 +478,20 @@ function InvestigationCopilotPanelContent({
           </div>
         </div>
         {loadingThreads ? (
-          <div role="status" className="flex items-center gap-3 px-4 py-5 text-sm text-slate-200 md:hidden">
+          <div role="status" className="flex items-center gap-3 px-4 py-5 text-sm text-[var(--lattice-text-muted)] md:hidden">
             <ThinkingOrb state="connecting" size={20} aria-hidden="true" />
             <span>Restoring saved conversations…</span>
           </div>
         ) : null}
         {!loadingThreads && !activeThreadId ? (
           <div className="px-4 py-4">
-            <p role="alert" className="text-sm leading-6 text-rose-200">
+            <p role="alert" className="text-sm leading-6 text-rose-700 dark:text-rose-200">
               {error ?? "Conversation history could not be loaded."}
             </p>
             <button
               type="button"
               onClick={retryLoadingThreads}
-              className="mt-3 min-h-11 rounded-md border border-slate-700 px-3 text-sm text-slate-100 transition-colors hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+              className="mt-3 min-h-11 rounded-md border border-[var(--lattice-border)] px-3 text-sm text-[var(--lattice-text)] transition-colors hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
             >
               Retry loading conversations
             </button>
@@ -520,33 +520,33 @@ function InvestigationCopilotPanelContent({
           <section
             id="copilot-context-panel"
             aria-label="Answer explanation"
-            className={`min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-800 ${
+            className={`min-h-0 min-w-0 flex-col overflow-hidden border-l border-[var(--lattice-border)] ${
               phoneMode === "context" ? "flex" : "hidden md:flex"
             }`}
           >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-3 py-2">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--lattice-border)] px-3 py-2">
               <div>
                 <h3
                   ref={sidecarHeadingRef}
                   id="copilot-explanation-title"
                   tabIndex={-1}
-                  className="text-sm font-semibold text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                  className="text-sm font-semibold text-[var(--lattice-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
                 >
                   Answer support
                 </h3>
-                <p className="text-xs text-slate-400">Supporting explanation and evidence path</p>
+                <p className="text-xs text-[var(--lattice-text-muted)]">Supporting explanation and evidence path</p>
               </div>
               <button
                 type="button"
                 onClick={handleBackToAnswer}
-                className="inline-flex min-h-11 items-center rounded-md px-2 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 md:hidden"
+                className="inline-flex min-h-11 items-center rounded-md px-2 text-sm text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] md:hidden"
               >
                 Back to conversation
               </button>
               <button
                 type="button"
                 onClick={closeSidecar}
-                className="hidden min-h-11 items-center rounded-md px-2 text-sm text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 md:inline-flex"
+                className="hidden min-h-11 items-center rounded-md px-2 text-sm text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] md:inline-flex"
               >
                 Close support
               </button>
@@ -556,19 +556,19 @@ function InvestigationCopilotPanelContent({
               role="region"
               aria-labelledby="copilot-explanation-title"
               tabIndex={0}
-              className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cyan-300"
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--lattice-focus-ring)]"
             >
               {sidecarView === "explanation" ? (
                 activeAnswer ? (
                   <div className="space-y-5 break-words">
                     {explanationClaims.length ? (
                       <section aria-label="Supporting explanation">
-                        <h3 className="text-sm font-semibold text-slate-100">Supporting explanation</h3>
-                        <ul className="mt-2 divide-y divide-slate-800">
+                        <h3 className="text-sm font-semibold text-[var(--lattice-text)]">Supporting explanation</h3>
+                        <ul className="mt-2 divide-y divide-[var(--lattice-border)]">
                           {explanationClaims.map((claim, index) => (
                             <li key={`claim-${index}`} className="py-3">
-                              <p className="text-xs font-medium text-slate-400">{claim.kind}</p>
-                              <p className="text-sm leading-6 text-slate-200">{claim.text}</p>
+                              <p className="text-xs font-medium text-[var(--lattice-text-muted)]">{claim.kind}</p>
+                              <p className="text-sm leading-6 text-[var(--lattice-text)]">{claim.text}</p>
                             </li>
                           ))}
                         </ul>
@@ -576,13 +576,13 @@ function InvestigationCopilotPanelContent({
                     ) : null}
                     {activeAnswer.recommendations.length ? (
                       <section aria-label="Decision context">
-                        <h3 className="text-sm font-semibold text-slate-100">Decision context</h3>
-                        <ul className="mt-2 divide-y divide-slate-800">
+                        <h3 className="text-sm font-semibold text-[var(--lattice-text)]">Decision context</h3>
+                        <ul className="mt-2 divide-y divide-[var(--lattice-border)]">
                           {activeAnswer.recommendations.map((recommendation, index) => (
                             <li key={`recommendation-${index}`} className="py-3">
-                              <p className="text-sm leading-6 text-slate-300">{recommendation.rationale}</p>
+                              <p className="text-sm leading-6 text-[var(--lattice-text-muted)]">{recommendation.rationale}</p>
                               {recommendation.approvalRequired ? (
-                                <p className="mt-2 text-xs font-medium text-amber-200">Approval required</p>
+                                <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-200">Approval required</p>
                               ) : null}
                             </li>
                           ))}
@@ -591,12 +591,12 @@ function InvestigationCopilotPanelContent({
                     ) : null}
                     {!explanationClaims.length && !activeAnswer.recommendations.length && !citations.length &&
                     !activeAnswer.uncertainties.length ? (
-                      <p role="status" className="text-sm text-slate-300">No cited support is attached to this answer.</p>
+                      <p role="status" className="text-sm text-[var(--lattice-text-muted)]">No cited support is attached to this answer.</p>
                     ) : null}
                     {activeAnswer.uncertainties.length ? (
                       <section aria-label="What remains uncertain">
-                        <h3 className="text-sm font-semibold text-slate-100">What remains uncertain</h3>
-                        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-slate-300">
+                        <h3 className="text-sm font-semibold text-[var(--lattice-text)]">What remains uncertain</h3>
+                        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-[var(--lattice-text-muted)]">
                           {activeAnswer.uncertainties.map((uncertainty, index) => (
                             <li key={`uncertainty-${index}`}>{uncertainty}</li>
                           ))}
@@ -607,7 +607,7 @@ function InvestigationCopilotPanelContent({
                       <button
                         type="button"
                         onClick={handleExploreRelationships}
-                        className="min-h-11 rounded-md border border-slate-700 px-3 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                        className="min-h-11 rounded-md border border-[var(--lattice-border)] px-3 text-sm font-medium text-[var(--lattice-text)] transition-colors hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
                       >
                         Explore relationships
                       </button>
@@ -615,7 +615,7 @@ function InvestigationCopilotPanelContent({
                   </div>
 
                 ) : (
-                  <p role="status" className="text-sm leading-6 text-slate-300">
+                  <p role="status" className="text-sm leading-6 text-[var(--lattice-text-muted)]">
                     No validated answer is available yet.
                   </p>
                 )
@@ -652,24 +652,24 @@ function InvestigationCopilotPanelContent({
       {phoneMode === "history" ? (
         <section
           aria-label="Investigation conversations"
-          className="absolute inset-0 z-30 flex flex-col bg-[#08111d] md:hidden"
+          className="lattice-brand-scope absolute inset-0 z-30 flex flex-col bg-[var(--lattice-surface)] md:hidden"
         >
-          <header className="flex min-h-14 shrink-0 items-center gap-3 border-b border-slate-800 px-4">
+          <header className="flex min-h-14 shrink-0 items-center gap-3 border-b border-[var(--lattice-border)] px-4">
             <button
               type="button"
               aria-label="Back to conversation"
               onClick={() => setPhoneMode("conversation")}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
             >
               <IconChevronLeft aria-hidden="true" className="h-5 w-5" />
             </button>
-            <h3 className="text-sm font-semibold text-slate-100">Conversations</h3>
+            <h3 className="text-sm font-semibold text-[var(--lattice-text)]">Conversations</h3>
             <button
               type="button"
               aria-label="New conversation"
               disabled={loadingThreads || isRunning || isArchived}
               onClick={startNewConversation}
-              className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+              className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--lattice-border)] px-3 text-sm text-[var(--lattice-text)] hover:bg-[var(--lattice-surface-subtle)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
             >
               <IconMessagePlus aria-hidden="true" className="h-4 w-4" />
               New chat
@@ -677,7 +677,7 @@ function InvestigationCopilotPanelContent({
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             {loadingThreads ? (
-              <div role="status" className="flex items-center gap-3 py-4 text-sm text-slate-200">
+              <div role="status" className="flex items-center gap-3 py-4 text-sm text-[var(--lattice-text-muted)]">
                 <ThinkingOrb state="connecting" size={20} aria-hidden="true" />
                 <span>Restoring saved conversations…</span>
               </div>
@@ -687,10 +687,10 @@ function InvestigationCopilotPanelContent({
                 type="button"
                 aria-current="page"
                 onClick={() => setPhoneMode("conversation")}
-                className="mb-2 min-h-12 w-full rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-left text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                className="mb-2 min-h-12 w-full rounded-lg border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 py-2 text-left text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]"
               >
                 New conversation
-                <span className="mt-0.5 block text-xs font-normal text-slate-400">Not saved yet</span>
+                <span className="mt-1 block text-xs font-normal text-white dark:text-[var(--lattice-color-deep-blue)]">Not saved yet</span>
               </button>
             ) : null}
             <ul className="space-y-2">
@@ -703,12 +703,12 @@ function InvestigationCopilotPanelContent({
                       aria-current={isActive ? "page" : undefined}
                       disabled={isRunning}
                       onClick={() => handleThreadSelection(thread.threadId)}
-                      className={`min-h-12 w-full rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-out disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 ${
-                        isActive ? "bg-slate-800 font-medium text-white" : "text-slate-300 hover:bg-slate-800"
+                      className={`min-h-12 w-full rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-out disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] ${
+                        isActive ? "bg-[var(--lattice-color-electric-blue)] font-medium text-white dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)]" : "text-[var(--lattice-text-muted)] hover:bg-[var(--lattice-surface-subtle)] hover:text-[var(--lattice-text)]"
                       }`}
                     >
                       <span className="block truncate">{thread.title}</span>
-                      <span className="mt-0.5 block text-xs font-normal text-slate-400">
+                      <span className="mt-1 block text-xs font-normal text-white dark:text-[var(--lattice-color-deep-blue)]">
                         {thread.messageCount} {thread.messageCount === 1 ? "message" : "messages"}
                       </span>
                     </button>
@@ -717,17 +717,17 @@ function InvestigationCopilotPanelContent({
               })}
             </ul>
             {!loadingThreads && !threads.length && !activeThreadId ? (
-              <p className="py-4 text-sm leading-6 text-slate-400">No conversations yet.</p>
+              <p className="py-4 text-sm leading-6 text-[var(--lattice-text-muted)]">No conversations yet.</p>
             ) : null}
             {!loadingThreads && !activeThreadId ? (
               <div className="pt-3">
-                <p role="alert" className="text-sm leading-6 text-rose-200">
+                <p role="alert" className="text-sm leading-6 text-rose-700 dark:text-rose-200">
                   {error ?? "Conversation history could not be loaded."}
                 </p>
                 <button
                   type="button"
                   onClick={retryLoadingThreads}
-                  className="mt-3 min-h-11 rounded-md border border-slate-700 px-3 text-sm text-slate-100 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                  className="mt-3 min-h-11 rounded-md border border-[var(--lattice-border)] px-3 text-sm text-[var(--lattice-text)] hover:bg-[var(--lattice-surface-subtle)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)]"
                 >
                   Retry loading conversations
                 </button>
@@ -738,7 +738,7 @@ function InvestigationCopilotPanelContent({
       ) : null}
 
       {error && activeThreadId ? (
-        <p role="alert" className="mx-5 mb-2 rounded-md border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-sm leading-5 text-rose-100">
+        <p role="alert" className="mx-5 mb-2 rounded-md border border-rose-600/40 bg-rose-50 px-3 py-2 text-sm leading-5 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100">
           {error}
         </p>
       ) : null}
