@@ -566,7 +566,7 @@ function SourceProgress({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 className="text-sm font-semibold text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]">{SOURCE_LABELS[source]}</h3>
-              <span className={`text-sm ${state.tone === "warning" ? "text-amber-800 dark:text-amber-300" : state.tone === "active" ? "text-cyan-800 dark:text-cyan-300" : "text-[var(--lattice-text-muted)]"}`}>
+              <span className={`text-sm ${state.tone === "warning" ? "text-amber-800 dark:text-amber-300" : state.tone === "active" ? "text-[var(--lattice-color-electric-blue)] dark:text-[var(--lattice-color-turquoise)]" : "text-[var(--lattice-text-muted)]"}`}>
                 {state.title}
               </span>
             </div>

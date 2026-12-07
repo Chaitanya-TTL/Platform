@@ -72,3 +72,17 @@ Commands were run from the repository root, with the working directory changed t
 - Changes are limited to the two requested discovery components and the named discovery test, plus this report.
 - Kept route scope, DM Sans, responsive layout, search/history behavior, semantic statuses, logos, and unrelated working-tree edits intact.
 - Full-suite and build checks remain blocked by failures in unrelated files; the focused discovery tests and changed-file lint pass.
+
+## Round 1 follow-up
+
+- Updated only the active search-status tone to use `text-[var(--lattice-color-electric-blue)] dark:text-[var(--lattice-color-turquoise)]`. Warning and neutral/error branches remain unchanged.
+- Test command: `Set-Location 'OrchestrationPlatform\frontend'; npm test -- features/lattice-next/tests/discovery-workspace.test.tsx`
+- Output:
+
+  ```text
+  ✓ features/lattice-next/tests/discovery-workspace.test.tsx (6 tests) 26ms
+
+  Test Files  1 passed (1)
+       Tests  6 passed (6)
+    Duration  2.89s
+  ```
