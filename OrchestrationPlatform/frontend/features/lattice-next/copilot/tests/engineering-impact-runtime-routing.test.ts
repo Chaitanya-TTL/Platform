@@ -440,6 +440,12 @@ describe("engineering impact runtime routing", () => {
           evidenceIds: ["participation-evidence-1"],
           sourceIds: ["participation-citation-1"],
         }],
+        sourceEvidence: [{
+          passageId: "source-evidence-1",
+          explanation: "The source record confirms the material is used in the assembly.",
+          evidenceIds: ["source-evidence-id-1"],
+          sourceIds: ["source-evidence-citation-1"],
+        }],
         sources: [{
           evidenceId: "impact-evidence-1",
           sourceType: "record",
@@ -480,6 +486,16 @@ describe("engineering impact runtime routing", () => {
           provider: "Windchill",
           authorizationDecisionId: "decision-1",
           citationId: "participation-citation-1",
+        }, {
+          evidenceId: "source-evidence-id-1",
+          sourceType: "source-evidence-passage",
+          sourceSystem: "Windchill",
+          recordId: "WT-123",
+          provenanceId: "source-evidence-provenance-1",
+          authority: "SourceAuthoritative",
+          provider: "Windchill",
+          authorizationDecisionId: "decision-1",
+          citationId: "source-evidence-citation-1",
         }],
         issues: [],
       },
@@ -501,17 +517,28 @@ describe("engineering impact runtime routing", () => {
         kind: "fact",
         citationIds: ["cite:source:participation-citation-1"],
       }),
+      expect.objectContaining({
+        text: "The source record confirms the material is used in the assembly.",
+        kind: "fact",
+        citationIds: ["cite:evidence:source-evidence-citation-1"],
+      }),
     ]));
+    expect(answer.answer).toContain("Requirement R-123 has a supported impact.");
+    expect(answer.answer).toContain("The linked part may be affected.");
+    expect(answer.answer).toContain("Weight: 2.50 kg");
+    expect(answer.answer).toContain("Accounting line amount: -125.75 USD");
+    expect(answer.answer).not.toContain("Windchill WT-123");
+    expect(answer.answer).not.toContain("SAP SYNTH-SAP-101");
+    expect(answer.answer).not.toContain("Application participation:");
+    expect(answer.answer).not.toContain("The source record confirms the material is used in the assembly.");
     expect(answer.claims.some((claim) => claim.text.includes("unmapped-fact"))).toBe(false);
-    expect(answer.answer).toContain("Weight: 2.50 kg (Windchill WT-123)");
-    expect(answer.answer).toContain("Accounting line amount: -125.75 USD (SAP SYNTH-SAP-101)");
     expect(answer.answer).not.toContain("Fact fact-weight-1");
     expect(answer.answer).not.toContain("fact-sap-amount-1");
     expect(answer.answer).not.toContain("unmapped-fact");
-    expect(answer.answer).toContain("Application participation: Windchill WT-123.");
     expect(answer.citations?.map((citation) => citation.citationId)).toEqual(expect.arrayContaining([
       "cite:source:fact-citation-1",
       "cite:source:participation-citation-1",
+      "cite:evidence:source-evidence-citation-1",
     ]));
   });
 

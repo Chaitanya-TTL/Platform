@@ -199,7 +199,8 @@ function mapRuntimeResponse(
     const sourceContext = metadata?.sourceApplication
       ? `${metadata.sourceApplication}${metadata.sourceNativeId ? ` ${metadata.sourceNativeId}` : ""}`
       : "";
-    const text = `${label}: ${valueParts.join(" ")}${sourceContext ? ` (${sourceContext})` : ""}`;
+    const factValue = `${label}: ${valueParts.join(" ")}`;
+    const text = `${factValue}${sourceContext ? ` (${sourceContext})` : ""}`;
     const markers = citationIds.map((citationId) =>
       citations.some((citation) => citation.citationId === citationId)
         ? `(cite:${citationId.slice("cite:".length)})`
@@ -209,7 +210,7 @@ function mapRuntimeResponse(
       text,
       kind: "fact" as const,
       citationIds,
-      display: `${text}${markers.length ? ` ${markers.join(" ")}` : ""}`,
+      display: `${factValue}${markers.length ? ` ${markers.join(" ")}` : ""}`,
     }];
   });
   const applicationContextClaims = (response.applicationContexts ?? []).flatMap((applicationContext) => {
@@ -269,8 +270,6 @@ function mapRuntimeResponse(
     summary,
     ...impacts.map((impact) => impact.display),
     ...factClaims.map((claim) => claim.display),
-    ...applicationContextClaims.map((claim) => claim.display),
-    ...sourceEvidenceClaims.map((claim) => claim.display),
     ...(disposition === "Answer" ? issues : []),
   ].filter((part): part is string => Boolean(part)).join("\n\n") ||
     (disposition === "Clarify"
