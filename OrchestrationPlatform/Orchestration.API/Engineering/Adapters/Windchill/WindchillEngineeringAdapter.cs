@@ -27,10 +27,10 @@ public sealed class WindchillEngineeringAdapter : IEngineeringSourceAdapter
         var output = Path.Combine(outputDir, "search.json");
         try
         {
-            var info = new ProcessStartInfo { FileName = options.ResolvePythonExecutable(), WorkingDirectory = Path.GetDirectoryName(script)!, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            var info = new ProcessStartInfo { FileName = options.ResolveWindchillPythonExecutable(), WorkingDirectory = Path.GetDirectoryName(script)!, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
             foreach (var arg in new[] { script, "--operation", "search", "--query", query, "--output", output }) info.ArgumentList.Add(arg);
             var run = await runner.RunAsync(info, TimeSpan.FromMilliseconds(request.TimeoutPolicy.PerSourceTimeoutMs ?? request.TimeoutPolicy.TimeoutMs), _ => Task.CompletedTask, token);
-            if (run.exitCode != 0 || !File.Exists(output)) return Unavailable("windchill-search-failed", "Windchill search did not return a usable result.", true);
+            if (run.exitCode != 0 || !File.Exists(output)) return Unavailable("windchill-search-failed", FailureMessage(run.output), true);
             using var document = JsonDocument.Parse(await File.ReadAllTextAsync(output, token));
             var rows = document.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array ? results : default;
             var candidates = new List<SourceCandidate>();
@@ -59,12 +59,12 @@ public sealed class WindchillEngineeringAdapter : IEngineeringSourceAdapter
         {
             var script=options.ResolveWindchillPath();if(!File.Exists(script))return Failure(jobId,request,started,"windchill-runtime-unavailable","The Windchill extractor is unavailable.",false);
             var runtime=EngineeringAdapterSupport.CreateRuntimeDirectory(jobId,Source);var output=Path.Combine(runtime,"normalized-bom.json");
-            var info=new ProcessStartInfo{FileName=options.ResolvePythonExecutable(),WorkingDirectory=Path.GetDirectoryName(script)!,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};
+            var info=new ProcessStartInfo{FileName=options.ResolveWindchillPythonExecutable(),WorkingDirectory=Path.GetDirectoryName(script)!,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};
             foreach(var arg in new[]{script,"--operation","structure","--part-id",request.Candidate.NativeId,"--output",output})info.ArgumentList.Add(arg);
             if(!string.IsNullOrWhiteSpace(request.Candidate.Version)){info.ArgumentList.Add("--version");info.ArgumentList.Add(request.Candidate.Version);}
             progress.Report(Progress(jobId,JobState.Extracting,10,"Starting Windchill structure extraction."));
             var run=await runner.RunAsync(info,TimeSpan.FromMilliseconds(request.TimeoutPolicy.TimeoutMs),_=>Task.CompletedTask,token);
-            if(run.exitCode!=0||!File.Exists(output))return Failure(jobId,request,started,"windchill-extraction-failed","Windchill did not produce a usable structure.",true);
+            if(run.exitCode!=0||!File.Exists(output))return Failure(jobId,request,started,"windchill-extraction-failed",FailureMessage(run.output),true);
             var mapped=EngineeringAdapterSupport.ParseNormalizedStructure(output,request.Candidate.NativeId);var bom=mapped.root;now=DateTimeOffset.UtcNow;
             var verified=request.Candidate with{ConfidenceClass=ConfidenceClass.Verified,MatchCategory=MatchCategory.VerifiedIdentifierMatch,MatchReason="The live Windchill structure extraction verified the selected product.",Provenance=new(ProvenanceKind.LiveSource,"windchill-python-odata",now)};
             var artifact=EngineeringAdapterSupport.Artifact(jobId,Source,"normalized-bom",output);
@@ -82,5 +82,23 @@ public sealed class WindchillEngineeringAdapter : IEngineeringSourceAdapter
         new(Source,status,Capability(),[],[],[new(code,Source,EngineeringStage.Discovery,message,message,retryable,DateTimeOffset.UtcNow)],retryable);
     private static string? Text(JsonElement item,string property) => item.TryGetProperty(property,out var value) && value.ValueKind != JsonValueKind.Null ? value.ToString() : null;
     private static IReadOnlyDictionary<string,string?> Metadata(JsonElement item,string? partNumber) => new Dictionary<string,string?> { ["oid"]=Text(item,"partId"), ["numericObjectId"]=Text(item,"numericPartId"), ["partNumber"]=partNumber, ["versionId"]=Text(item,"versionId"), ["view"]=Text(item,"view"), ["latest"]=Text(item,"latest"), ["objectType"]=Text(item,"objectType") };
+    private static string FailureMessage(string output)
+    {
+        if (output.Contains("Missing Windchill configuration", StringComparison.OrdinalIgnoreCase))
+            return "Windchill configuration is missing. Set WINDCHILL_HOSTNAME, WINDCHILL_USERNAME, and WINDCHILL_PASSWORD.";
+        if (output.Contains("401 Client Error", StringComparison.OrdinalIgnoreCase))
+            return "Windchill rejected authentication (HTTP 401). Verify the configured account credentials.";
+        if (output.Contains("403 Client Error", StringComparison.OrdinalIgnoreCase))
+            return "The configured Windchill account is not authorized for this operation (HTTP 403).";
+        if (output.Contains("404 Client Error", StringComparison.OrdinalIgnoreCase))
+            return "The Windchill OData endpoint or requested part was not found (HTTP 404).";
+        if (output.Contains("ModuleNotFoundError", StringComparison.OrdinalIgnoreCase))
+            return "The configured Python environment is missing a required extractor dependency.";
+        if (output.Contains("NameResolutionError", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("Failed to establish a new connection", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("ConnectionError", StringComparison.OrdinalIgnoreCase))
+            return "The Windchill host could not be reached from the API process. Check the hostname, network, and OData service.";
+        return "Windchill did not return a usable result. Check the extractor process output and Windchill OData access.";
+    }
     private static SourceCapability Capability() => new(Source:EngineeringSource.Windchill,Readiness:SourceReadiness.Ready,DiscoveryModes:[DiscoveryMode.ExactId,DiscoveryMode.Name,DiscoveryMode.Number],SupportsExactId:true,SupportsNameSearch:true,SupportsNumberSearch:true,SupportsStructureExtraction:true,SupportsRevisionContext:true,SupportsChangeContext:true,SupportsRequirements:false,SupportsOperationalImpact:false,SupportsConfigurationContext:false,SupportsCancellation:true,SupportsRetry:true,SupportsPartialSuccess:true,RequiredOrganizationContext:[],KnownLimitations:["Connected capability depends on configured Windchill credentials and OData access."]);
 }

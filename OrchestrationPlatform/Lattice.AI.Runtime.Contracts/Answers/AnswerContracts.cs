@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Conversation;
 using Lattice.AI.Runtime.Contracts.Evidence;
@@ -55,6 +56,46 @@ public sealed record AnswerSourceEvidenceAssertion(
     IReadOnlyList<string> EvidenceIds,
     IReadOnlyList<string> SourceIds);
 
+public sealed record AnswerApplicationSummary(
+    string ApplicationKey,
+    string Status,
+    string? Summary,
+    IReadOnlyList<string> EvidenceIds,
+    IReadOnlyList<string> SourceIds,
+    int OmittedCandidateCount);
+
+public sealed record AnswerImpactChain(
+    string Status,
+    IReadOnlyList<AnswerImpactChainEdge> Edges);
+
+public sealed record AnswerImpactChainEdge(
+    string SourceApplication,
+    string SourceRecordId,
+    string TargetApplication,
+    string? TargetRecordId,
+    string? RelationshipType,
+    string Basis,
+    string Status,
+    IReadOnlyList<string> EvidenceIds,
+    IReadOnlyList<string> SourceIds);
+
+public sealed record AnswerRelationshipGap(
+    string SourceApplication,
+    string TargetApplication,
+    string Status,
+    string ReasonCode);
+
+public sealed record RelationshipResolutionExplanation(
+    string Status,
+    string Method,
+    int? PrecedenceLevel,
+    string AmbiguityStatus,
+    string RelationshipBasis,
+    IReadOnlyList<RelationshipEntityReference> SelectedTargets,
+    IReadOnlyList<RelationshipResolutionCandidate> RelevantCandidates,
+    int CandidateCount,
+    IReadOnlyList<string> SupportingEvidenceIds);
+
 public sealed record ValidationIssue(string Code, string Message, string? ClaimId = null);
 
 public enum AnswerDisposition
@@ -77,6 +118,8 @@ public sealed record ImpactAnswerResult(
     string? ContextPackageId)
 {
     public string SemanticSupportStatus { get; init; } = "not-evaluated";
+    public string Completeness { get; init; } = "complete";
+    public IReadOnlyList<string> IssueCodes { get; init; } = Array.Empty<string>();
     public ConversationState? ContinuationState { get; init; }
     public ConversationClarification? Clarification { get; init; }
     public IReadOnlyList<AnswerFactAssertion> Facts { get; init; } =
@@ -85,4 +128,12 @@ public sealed record ImpactAnswerResult(
         Array.Empty<AnswerApplicationContextAssertion>();
     public IReadOnlyList<AnswerSourceEvidenceAssertion> SourceEvidence { get; init; } =
         Array.Empty<AnswerSourceEvidenceAssertion>();
+    public IReadOnlyList<AnswerApplicationSummary> ApplicationSummaries { get; init; } =
+        Array.Empty<AnswerApplicationSummary>();
+    public IReadOnlyList<AnswerImpactChain> ImpactChains { get; init; } =
+        Array.Empty<AnswerImpactChain>();
+    public IReadOnlyList<AnswerRelationshipGap> UnresolvedRelationshipGaps { get; init; } =
+        Array.Empty<AnswerRelationshipGap>();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RelationshipResolutionExplanation? RelationshipResolutionDetails { get; init; }
 }

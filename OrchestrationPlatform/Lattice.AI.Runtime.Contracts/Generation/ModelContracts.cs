@@ -11,6 +11,8 @@ public sealed record ModelConfiguration(
     int MaxInputTokens)
 {
     public string? TokenizerModelName { get; init; }
+    public int BroadAnswerMaxPromptTokens { get; init; } = 20_000;
+    public int WindchillSapNarrationMaxPromptTokens { get; init; } = 40_000;
     public int MaxConcurrentAnswerStages { get; init; } = 2;
     public bool EnableRequestBrief { get; init; } = true;
 }

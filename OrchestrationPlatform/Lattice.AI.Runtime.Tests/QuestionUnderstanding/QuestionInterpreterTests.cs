@@ -36,6 +36,88 @@ public sealed class QuestionInterpreterTests
         Assert.Empty(result.ClarificationReasons);
     }
 
+    [Theory]
+    [InlineData(
+        "What is blocked stock for the SAP Material connected to Windchill Part 0000003874?",
+        "0000003874")]
+    [InlineData(
+        "What is blocked stock for the SAP Material connected to Windchill Part OR:wt.part.WTPart:1717121?",
+        "OR:wt.part.WTPart:1717121")]
+    public void Interpret_ExtractsTheExplicitWindchillPartIdentifierForCrossApplicationFacts(
+        string question,
+        string expectedPartId)
+    {
+        var result = Interpret(question);
+
+        Assert.Equal(expectedPartId, result.CandidateEntityId);
+        Assert.Equal(["sap.stock.blocked"], result.RequestedFactFieldIds);
+        Assert.Contains("sap", result.RequestedSourceApplications);
+        Assert.Empty(result.ClarificationReasons);
+    }
+
+    [Theory]
+    [InlineData(
+        "What SAP Material is connected to Windchill Part OR:wt.part.WTPart:1717121?",
+        "OR:wt.part.WTPart:1717121")]
+    [InlineData(
+        "What supply-chain impacts exist for OR:wt.part.WTPart:1717121?",
+        "OR:wt.part.WTPart:1717121")]
+    [InlineData(
+        "What supply-chain impacts exist for WTPart:1717121?",
+        "OR:wt.part.WTPart:1717121")]
+    [InlineData(
+        "For Windchill Part OR:wt.part.WTPart:1717121, what SAP Material is connected to it, and for each plant what is the exact blocked stock value and unit?",
+        "OR:wt.part.WTPart:1717121")]
+    public void Interpret_ExtractsApplicationAndEntityTypeForAnExplicitSourceIdentifier(
+        string question,
+        string expectedPartId)
+    {
+        var result = Interpret(question);
+
+        Assert.Equal(expectedPartId, result.CandidateEntityId);
+        Assert.Equal("Part", result.CandidateEntityType);
+        Assert.Equal("windchill", result.CandidateApplication);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesNaturalLanguageWindchillPartRelationshipFromSubjectRepresentatives()
+    {
+        var result = Interpret(
+            "Which SAP material is connected to the Windchill Steering part?");
+
+        Assert.Null(result.CandidateEntityId);
+        Assert.Equal("Part", result.CandidateEntityType);
+        Assert.Equal("windchill", result.CandidateApplication);
+        Assert.True(result.ResolveSubjectRepresentative);
+        Assert.Contains("windchill", result.RequestedSourceApplications);
+        Assert.Contains("sap", result.RequestedSourceApplications);
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            result.WorkloadPlan!.Categories);
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_AccumulatesSingularCombinedActivityIntents()
+    {
+        const string question =
+            "What change activity, inventory activity, and accounting activity are associated with WTPart:1717121?";
+
+        var result = Interpret(question);
+
+        Assert.Equal("OR:wt.part.WTPart:1717121", result.CandidateEntityId);
+        Assert.Contains("windchill", result.RequestedSourceApplications);
+        Assert.Contains("sap", result.RequestedSourceApplications);
+        Assert.Contains("windchill.change-notice.number", result.RequestedFactFieldIds);
+        Assert.Contains("windchill.change-task.number", result.RequestedFactFieldIds);
+        Assert.Contains("sap.stock.unrestricted", result.RequestedFactFieldIds);
+        Assert.Contains("sap.material-movement.material-document", result.RequestedFactFieldIds);
+        Assert.Contains("sap.accounting-document.number", result.RequestedFactFieldIds);
+        Assert.Contains("sap.accounting-line.signed-amount", result.RequestedFactFieldIds);
+        Assert.Contains("sap.material-movement.material-document", result.WorkloadPlan!.FieldIds);
+        Assert.Contains("sap.accounting-document.number", result.WorkloadPlan.FieldIds);
+    }
+
     [Fact]
     public void Interpret_ResolvesARegisteredFieldNeedAlongsideImpactIntent()
     {

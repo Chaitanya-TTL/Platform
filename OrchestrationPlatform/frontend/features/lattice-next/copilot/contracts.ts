@@ -39,12 +39,50 @@ export type CopilotRuntimeDisposition =
   | "Unavailable"
   | "Failed";
 
+export interface CopilotApplicationSummaryMetadata {
+  applicationKey: string;
+  status: "summarized" | "unavailable" | "no-evidence-returned";
+  summary: string | null;
+  evidenceIds: readonly string[];
+  sourceIds: readonly string[];
+  omittedCandidateCount: number;
+}
+
+export interface CopilotImpactChainEdgeMetadata {
+  sourceApplication: string;
+  sourceRecordId: string;
+  targetApplication: string;
+  targetRecordId: string | null;
+  relationshipType: string | null;
+  basis: string;
+  status: string;
+  evidenceIds: readonly string[];
+  sourceIds: readonly string[];
+}
+
+export interface CopilotImpactChainMetadata {
+  status: string;
+  edges: readonly CopilotImpactChainEdgeMetadata[];
+}
+
+export interface CopilotRelationshipGapMetadata {
+  sourceApplication: string;
+  targetApplication: string;
+  status: string;
+  reasonCode: string;
+}
+
 export interface CopilotRuntimeMetadata {
   disposition: CopilotRuntimeDisposition;
   contextPackageId?: string;
   diagnosticCode?: string;
   semanticSupportStatus?: string;
   issues?: readonly { code: string; claimId?: string | null }[];
+  completeness?: "complete" | "partial";
+  issueCodes?: readonly string[];
+  applicationSummaries?: readonly CopilotApplicationSummaryMetadata[];
+  impactChains?: readonly CopilotImpactChainMetadata[];
+  unresolvedRelationshipGaps?: readonly CopilotRelationshipGapMetadata[];
 }
 
 export const CONVERSATION_STATE_SCHEMA_VERSION = 1;

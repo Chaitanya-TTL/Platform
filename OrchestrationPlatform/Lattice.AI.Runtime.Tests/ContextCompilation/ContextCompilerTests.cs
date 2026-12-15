@@ -113,6 +113,693 @@ public sealed class ContextCompilerTests
     }
 
     [Fact]
+    public void Compile_RequiresEveryRequestedExactField()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([
+                Fact() with { FieldId = "windchill.part.weight" }
+            ])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["windchill.part.weight", "windchill.part.number"],
+                ["Windchill"],
+                [],
+                [],
+                false)
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Single(package.EngineeringFacts);
+        Assert.Contains(package.EngineeringFacts, fact => fact.FieldId == "windchill.part.weight");
+        Assert.DoesNotContain(package.EngineeringFacts, fact => fact.FieldId == "windchill.part.number");
+    }
+
+    [Fact]
+    public void Compile_SatisfiesMaterialIdentityFromSelectedRelationshipTargetWithoutFactRow()
+    {
+        var input = RelationshipQuestionInput(
+            ["sap.material.material-number"],
+            [],
+            RelationshipResultWithoutFacts(["MAT-1"], "no-fact", "not-ambiguous"));
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.True(result.NarrowWorkloadSatisfied);
+        Assert.Empty(Assert.IsType<ContextPackage>(result.Package).EngineeringFacts);
+        Assert.Equal("MAT-1", Assert.Single(
+            Assert.IsType<ContextPackage>(result.Package).RelationshipResults.Single().Targets).CanonicalId);
+    }
+
+    [Fact]
+    public void Compile_SatisfiesRelationshipOnlyMaterialQuestionFromSelectedEnvelopeWithoutFactRow()
+    {
+        var relationshipResult = RelationshipResultWithoutFacts(["MAT-1"], "no-fact", "not-ambiguous") with
+        {
+            Targets =
+            [
+                new RelationshipEntityReference("SAP", "material", "MAT-1", "MAT-NATIVE-1")
+            ]
+        };
+        var input = RelationshipOnlyQuestionInput(relationshipResult, []);
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.True(result.NarrowWorkloadSatisfied);
+        var target = Assert.Single(package.RelationshipResults).Targets.Single();
+        Assert.Equal("MAT-1", target.CanonicalId);
+        Assert.Equal("MAT-NATIVE-1", target.NativeId);
+        Assert.Contains(
+            "evidence-1",
+            Assert.Single(package.RelationshipResults).Relationship.PolicyEvidenceIds);
+    }
+
+    [Fact]
+    public void Compile_SatisfiesMaterialAndBlockedStockOutputsFromTheSameOwnedObservation()
+    {
+        var blockedStock = BlockedStockFact("owned-stock", "STOCK-1", 0m) with
+        {
+            Dimensions = [Dimension("plant", "1001"), Dimension("unit", "EA")]
+        };
+        var input = RelationshipQuestionInput(
+            [
+                "sap.material.material-number",
+                "sap.stock.blocked",
+                "sap.stock.plant",
+                "sap.stock.value",
+                "sap.stock.unit"
+            ],
+            [blockedStock],
+            RelationshipResult(blockedStock, "MAT-1"));
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.True(result.NarrowWorkloadSatisfied);
+        Assert.Equal("MAT-1", Assert.Single(package.RelationshipResults).Targets.Single().CanonicalId);
+        var reference = Assert.Single(Assert.Single(package.RelationshipResults).RetrievedFactIds);
+        Assert.Equal("MAT-1", reference.MaterialEntityId);
+        Assert.Equal("STOCK-1", reference.OwnerEntityId);
+        Assert.Equal("STOCK-1", reference.StockMetricEntityId);
+        Assert.Equal(0m, package.EngineeringFacts.Single().ExactSourceValue.GetDecimal());
+        Assert.Equal(
+            ["1001", "EA"],
+            package.EngineeringFacts.Single().Dimensions
+                .Select(dimension => dimension.ExactValue.GetString())
+                .Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Compile_AcceptsFallbackStockBoundToTheResolvedMaterialNativeIdWithoutCitations()
+    {
+        const string materialId = "MAT-1";
+        const string materialNativeId = "MAT-NATIVE-1";
+        const string stockNativeId = $"{materialNativeId}:Blocked stock";
+        var fallbackStock = SapBlockedFact("fallback-stock", "sap:stock-metric:blocked-stock");
+        fallbackStock = fallbackStock with
+        {
+            ExactSourceValue = JsonDocument.Parse("0").RootElement.Clone(),
+            Freshness = EngineeringFactFreshness.Current,
+            DerivationStatus = EngineeringFactDerivationStatus.Fallback,
+            EvidenceIds = [],
+            CitationIds = [],
+            CitationEligible = false,
+            SourceNativeId = stockNativeId,
+            Provenance = fallbackStock.Provenance with
+            {
+                NativeId = stockNativeId
+            }
+        };
+        var catalog = Lattice.AI.Runtime.Relationships.WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rule = catalog.Rules.Single(candidate => candidate.RuleId == "WC_SAP_PART_MATERIAL");
+        var resolution = new RelationshipResolutionResult(
+            "1.0",
+            "resolved",
+            new RelationshipEntityReference("Windchill", "part", "part-1", "WT-PART-1"),
+            new RelationshipResolutionMetadata(
+                rule.RelationshipKind,
+                rule.Direction,
+                rule.RuleId,
+                catalog.Version,
+                rule.RelationshipBasis!),
+            [new RelationshipEntityReference("SAP", "material", materialId, materialNativeId)],
+            new RelationshipRecordResolution(
+                "approved-project-assumption",
+                [materialId],
+                [],
+                null,
+                [],
+                "not-ambiguous",
+                catalog.Version),
+            new RelationshipResolutionBinding(
+                "investigation-1",
+                1,
+                "source-v1",
+                "ontology-v1",
+                "decision-1",
+                "request-1",
+                "trace-1"));
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([fallbackStock])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false),
+            RelationshipResolution = resolution
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Equal(CompilationDisposition.Ready, result.Disposition);
+        Assert.True(result.NarrowWorkloadSatisfied);
+        Assert.NotNull(package.RelationshipResolution);
+        Assert.Equal("fallback-stock", Assert.Single(package.EngineeringFacts).FactId);
+        Assert.Empty(package.EngineeringFacts.Single().CitationIds);
+    }
+
+    [Fact]
+    public void Compile_RejectsFallbackStockWhoseNativeIdDoesNotBelongToTheResolvedMaterial()
+    {
+        var fallbackStock = SapBlockedFact("fallback-stock", "sap:stock-metric:blocked-stock");
+        fallbackStock = fallbackStock with
+        {
+            DerivationStatus = EngineeringFactDerivationStatus.Fallback,
+            EvidenceIds = [],
+            CitationIds = [],
+            CitationEligible = false,
+            SourceNativeId = "OTHER-MATERIAL:Blocked stock",
+            Provenance = fallbackStock.Provenance with
+            {
+                NativeId = "OTHER-MATERIAL:Blocked stock"
+            }
+        };
+        var catalog = Lattice.AI.Runtime.Relationships.WindchillSapRelationshipCatalogProvider.GetRequired();
+        var rule = catalog.Rules.Single(candidate => candidate.RuleId == "WC_SAP_PART_MATERIAL");
+        var resolution = new RelationshipResolutionResult(
+            "1.0",
+            "resolved",
+            new RelationshipEntityReference("Windchill", "part", "part-1", "WT-PART-1"),
+            new RelationshipResolutionMetadata(
+                rule.RelationshipKind,
+                rule.Direction,
+                rule.RuleId,
+                catalog.Version,
+                rule.RelationshipBasis!),
+            [new RelationshipEntityReference("SAP", "material", "MAT-1", "MAT-NATIVE-1")],
+            new RelationshipRecordResolution(
+                "approved-project-assumption",
+                ["MAT-1"],
+                [],
+                null,
+                [],
+                "not-ambiguous",
+                catalog.Version),
+            new RelationshipResolutionBinding(
+                "investigation-1",
+                1,
+                "source-v1",
+                "ontology-v1",
+                "decision-1",
+                "request-1",
+                "trace-1"));
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([fallbackStock])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false),
+            RelationshipResolution = resolution
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Contains(package.Omissions, omission =>
+            omission.Kind == ContextOmissionKind.EngineeringFact &&
+            omission.Reason.Contains("evidence IDs are missing or invalid", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Compile_TreatsExactZeroAsPresentAndRequiresPlantAndUnitOnTheSameStockFact()
+    {
+        var blockedStock = BlockedStockFact("owned-stock", "STOCK-1", 0m) with
+        {
+            Dimensions = [Dimension("plant", "1001"), Dimension("unit", "EA")]
+        };
+        var requestedFields = new[]
+        {
+            "sap.material.material-number",
+            "sap.stock.blocked",
+            "sap.stock.plant",
+            "sap.stock.value",
+            "sap.stock.unit"
+        };
+
+        var complete = new ContextCompiler().Compile(RelationshipQuestionInput(
+            requestedFields,
+            [blockedStock],
+            RelationshipResult(blockedStock, "MAT-1")));
+        var missingPlantFact = blockedStock with
+        {
+            Dimensions = [Dimension("unit", "EA")]
+        };
+        var missingPlant = new ContextCompiler().Compile(RelationshipQuestionInput(
+            requestedFields,
+            [missingPlantFact],
+            RelationshipResult(missingPlantFact, "MAT-1")));
+        var missingUnitFact = blockedStock with
+        {
+            Dimensions = [Dimension("plant", "1001")]
+        };
+        var missingUnit = new ContextCompiler().Compile(RelationshipQuestionInput(
+            requestedFields,
+            [missingUnitFact],
+            RelationshipResult(missingUnitFact, "MAT-1")));
+        var missingValueFact = blockedStock with
+        {
+            ExactSourceValue = JsonDocument.Parse("null").RootElement.Clone()
+        };
+        var missingValue = new ContextCompiler().Compile(RelationshipQuestionInput(
+            requestedFields,
+            [missingValueFact],
+            RelationshipResult(missingValueFact, "MAT-1")));
+
+        Assert.True(complete.NarrowWorkloadSatisfied);
+        Assert.False(missingPlant.NarrowWorkloadSatisfied);
+        Assert.False(missingUnit.NarrowWorkloadSatisfied);
+        Assert.False(missingValue.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_DoesNotSatisfyBlockedStockFromAnUnselectedMaterial()
+    {
+        var otherMaterialStock = BlockedStockFact("other-stock", "STOCK-2", 7m) with
+        {
+            Dimensions = [Dimension("plant", "1001"), Dimension("unit", "EA")]
+        };
+        var input = RelationshipQuestionInput(
+            ["sap.stock.blocked", "sap.stock.plant", "sap.stock.unit"],
+            [otherMaterialStock],
+            RelationshipResultWithoutFacts(["MAT-1"], "no-fact", "not-ambiguous"));
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_DoesNotSatisfyRelationshipOnlyMaterialQuestionWithoutSelectedTargetEvenIfStockExists()
+    {
+        var stock = BlockedStockFact("other-stock", "STOCK-2", 7m);
+        var input = RelationshipOnlyQuestionInput(
+            RelationshipResultWithoutFacts([], "no-fact", "not-ambiguous"),
+            [stock]);
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_DoesNotSatisfyMaterialIdentityFromAmbiguousRelationshipTargets()
+    {
+        var ambiguous = RelationshipResultWithoutFacts([], "ambiguous", "ambiguous") with
+        {
+            RecordResolution = new RelationshipRecordResolution(
+                "exact-identity-field",
+                [],
+                [],
+                null,
+                [
+                    new RelationshipResolutionCandidate("MAT-1", 0.9, null, ["evidence-1"], "ambiguous"),
+                    new RelationshipResolutionCandidate("MAT-2", 0.9, null, ["evidence-1"], "ambiguous")
+                ],
+                "ambiguous",
+                "windchill-sap-v2"),
+            Completeness = new RelationshipResultCompleteness(
+                "ambiguous",
+                0,
+                0,
+                0,
+                0,
+                false,
+                "multiple selected candidates")
+        };
+        var input = RelationshipQuestionInput(
+            ["sap.material.material-number"],
+            [],
+            ambiguous);
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+        Assert.Empty(package.RelationshipResults.Single().Targets);
+        Assert.Empty(package.RelationshipResults.Single().RecordResolution.SelectedTargetIds);
+    }
+
+    [Theory]
+    [InlineData("snapshot")]
+    [InlineData("authorization")]
+    public void Compile_DoesNotSatisfyRelationshipOutputsWhenEnvelopeBindingDoesNotMatch(string mismatch)
+    {
+        var stock = BlockedStockFact("owned-stock", "STOCK-1", 0m) with
+        {
+            Dimensions = [Dimension("plant", "1001"), Dimension("unit", "EA")]
+        };
+        var envelope = RelationshipResult(stock, "MAT-1");
+        envelope = mismatch switch
+        {
+            "snapshot" => envelope with
+            {
+                Traversal = envelope.Traversal with { SnapshotRevision = 2 }
+            },
+            "authorization" => envelope with
+            {
+                Traversal = envelope.Traversal with { AuthorizationDecisionId = "decision-other" }
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var input = RelationshipQuestionInput(
+            ["sap.material.material-number", "sap.stock.blocked"],
+            [stock],
+            envelope);
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Empty(Assert.IsType<ContextPackage>(result.Package).RelationshipResults);
+    }
+
+    [Fact]
+    public void Compile_RequiresResolvedRelationshipWhenTheWorkloadNeedsOne()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([SapBlockedFact("stock-one", "STOCK-1")])) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+            {
+                RequiresRelationshipTraversal = true
+            }
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+        Assert.Empty(package.RelationshipTraversals);
+        Assert.Single(package.EngineeringFacts);
+    }
+
+    [Fact]
+    public void Compile_PreservesAResolvedRelationshipOnlyWorkload()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([]) with
+            {
+                RelationshipTraversals =
+                [
+                    RelationshipTraversal() with
+                    {
+                        SourceEvidenceIds = ["evidence-1"]
+                    }
+                ],
+                RelationshipResults =
+                [
+                    RelationshipResultWithoutFacts(["MAT-1"], "no-fact", "not-ambiguous")
+                ]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.RelationshipExplanation],
+                [],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+            {
+                RequiresRelationshipTraversal = true
+            }
+        };
+
+        var result = new ContextCompiler().Compile(input);
+        var package = Assert.IsType<ContextPackage>(result.Package);
+
+        Assert.Equal(CompilationDisposition.Ready, result.Disposition);
+        Assert.True(result.NarrowWorkloadSatisfied);
+        Assert.Empty(package.Claims);
+        Assert.Empty(package.EngineeringFacts);
+        Assert.Equal("resolved", Assert.Single(package.RelationshipTraversals).ResolutionStatus);
+    }
+
+    [Fact]
+    public void Compile_DoesNotSatisfyWindchillSapRelationshipWorkloadFromTraversalAlone()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([]) with
+            {
+                RelationshipTraversals = [RelationshipTraversal()]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.RelationshipExplanation],
+                [],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+            {
+                RequiresRelationshipTraversal = true
+            }
+        };
+
+        var result = new ContextCompiler().Compile(input);
+
+        Assert.False(result.NarrowWorkloadSatisfied);
+    }
+
+    [Fact]
+    public void Compile_BindsRelationshipTraversalsAndGroupsOnlyRequestedSapFactsByTarget()
+    {
+        var targetOneFact = SapBlockedFact("stock-one", "STOCK-1");
+        var targetTwoFact = SapBlockedFact("stock-two", "STOCK-2");
+        var unrelatedField = targetOneFact with
+        {
+            FactId = "material-number",
+            FieldId = "sap.material.material-number",
+            SourceFieldName = "Material number",
+            EvidenceIds = ["evidence-material-number"],
+            CitationIds = ["material-number-citation"]
+        };
+        var traversal = RelationshipTraversal() with
+        {
+            TargetEntityIds = ["MAT-1", "MAT-2"],
+            SourceEvidenceIds = ["evidence-stock-one", "evidence-stock-two"],
+            RequestedFieldIds = ["sap.stock.blocked", "sap.material.material-number"],
+            TargetFacts =
+            [
+                new WindchillSapRelationshipTargetFacts
+                {
+                    EntityId = "MAT-1",
+                    RelatedFactEntityIds = ["STOCK-1"]
+                },
+                new WindchillSapRelationshipTargetFacts
+                {
+                    EntityId = "MAT-2",
+                    RelatedFactEntityIds = ["STOCK-2"]
+                }
+            ]
+        };
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var retrieval = FactEvidence([targetOneFact, targetTwoFact, unrelatedField]) with
+        {
+            RelationshipTraversals = [traversal]
+        };
+        var deserializedRetrieval = Assert.IsType<FactEvidenceRetrievalResult>(
+            JsonSerializer.Deserialize<FactEvidenceRetrievalResult>(
+                JsonSerializer.Serialize(retrieval, jsonOptions),
+                jsonOptions));
+        var input = Input(
+            Evidence(),
+            factEvidence: deserializedRetrieval) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+        var result = Assert.Single(package.RelationshipTraversals);
+
+        Assert.Equal(1, result.SnapshotRevision);
+        Assert.Equal("decision-1", result.AuthorizationDecisionId);
+        Assert.Equal(88, result.ResolutionDurationMs);
+        Assert.Equal(["sap.stock.blocked"], result.RequestedFieldIds);
+        Assert.Equal(["MAT-1", "MAT-2"], result.TargetFacts.Select(target => target.EntityId));
+        Assert.Equal(["STOCK-1"], result.TargetFacts[0].RelatedFactEntityIds);
+        Assert.Equal(["STOCK-2"], result.TargetFacts[1].RelatedFactEntityIds);
+        Assert.Equal(["stock-one"], result.TargetFacts[0].Facts.Select(fact => fact.FactId));
+        Assert.Equal(["citation-stock-one"], result.TargetFacts[0].Facts.Single().CitationIds);
+        Assert.Equal(["stock-two"], result.TargetFacts[1].Facts.Select(fact => fact.FactId));
+        Assert.Equal(
+            package.RelationshipTraversals,
+            Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext).RelationshipTraversals);
+        Assert.DoesNotContain(
+            result.TargetFacts.SelectMany(target => target.Facts),
+            fact => fact.FieldId == "sap.material.material-number");
+    }
+
+    [Fact]
+    public void Compile_CarriesOnlyFactBoundRelationshipResultsAndIncludesThemInPackageIdentity()
+    {
+        var fact = SapBlockedFact("relationship-fact", "STOCK-1");
+        var relationshipResult = RelationshipResult(fact, "MAT-1");
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([fact]) with
+            {
+                RelationshipResults = [relationshipResult]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+        };
+
+        var compiler = new ContextCompiler();
+        var package = Assert.IsType<ContextPackage>(compiler.Compile(input).Package);
+        var changedResult = relationshipResult with
+        {
+            RecordResolution = relationshipResult.RecordResolution with
+            {
+                Score = 0.95,
+                Candidates =
+                [
+                    relationshipResult.RecordResolution.Candidates[0] with { Score = 0.95 }
+                ]
+            }
+        };
+        var changedPackage = Assert.IsType<ContextPackage>(compiler.Compile(input with
+        {
+            FactEvidence = input.FactEvidence! with { RelationshipResults = [changedResult] }
+        }).Package);
+
+        Assert.Equal(relationshipResult, Assert.Single(package.RelationshipResults));
+        Assert.Equal(
+            package.RelationshipResults,
+            Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext).RelationshipResults);
+        Assert.NotEqual(package.PackageId, changedPackage.PackageId);
+    }
+
+    [Theory]
+    [InlineData("investigation")]
+    [InlineData("snapshot")]
+    [InlineData("authorization")]
+    public void Compile_DropsRelationshipResultsNotBoundToTheFactEvidenceResult(string mismatch)
+    {
+        var fact = SapBlockedFact("relationship-fact", "STOCK-1");
+        var result = RelationshipResult(fact, "MAT-1");
+        result = mismatch switch
+        {
+            "investigation" => result with
+            {
+                Traversal = result.Traversal with { InvestigationId = "investigation-other" }
+            },
+            "snapshot" => result with
+            {
+                Traversal = result.Traversal with { SnapshotRevision = 2 }
+            },
+            "authorization" => result with
+            {
+                Traversal = result.Traversal with { AuthorizationDecisionId = "decision-other" }
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([fact]) with
+            {
+                RelationshipResults = [result]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Empty(package.RelationshipResults);
+        Assert.Empty(Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext)
+            .RelationshipResults);
+    }
+
+    [Fact]
+    public void Compile_DropsRelationshipTraversalsWhenOuterFactRetrievalBindingIsRejected()
+    {
+        var input = Input(
+            Evidence(),
+            factEvidence: FactEvidence([]) with
+            {
+                AuthorizationDecisionId = "decision-other",
+                RelationshipTraversals = [RelationshipTraversal()]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                ["sap.stock.blocked"],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Empty(package.RelationshipTraversals);
+        Assert.Empty(Assert.IsType<WindchillSapRelationshipContextBlock>(package.RelationshipContext)
+            .RelationshipTraversals);
+    }
+
+    [Fact]
     public void Compile_FallsBackWhenNarrowFactsDoNotMatchRequestedField()
     {
         var input = Input(
@@ -179,7 +866,10 @@ public sealed class ContextCompilerTests
         };
         var input = Input(
             Evidence(),
-            factEvidence: FactEvidence([Fact(), SapStockFact("sap-stock")]),
+            factEvidence: FactEvidence([
+                Fact() with { FieldId = "windchill.part.weight" },
+                SapStockFact("sap-stock")
+            ]),
             applicationContext: ApplicationContext([Participation()])) with
         {
             WorkloadPlan = new QuestionWorkloadPlan(
@@ -1304,6 +1994,252 @@ public sealed class ContextCompilerTests
             SourceNativeId = "MAT-1",
             NativeRecordKind = "stock-metric"
         };
+
+    private static EngineeringFactEvidence SapBlockedFact(string factId, string entityId)
+    {
+        var fact = SapStockFact(factId);
+        return fact with
+        {
+            SourceEntityId = entityId,
+            SourceNativeId = entityId,
+            FieldId = "sap.stock.blocked",
+            SourceFieldName = "Blocked stock",
+            Provenance = fact.Provenance with { NativeId = entityId }
+        };
+    }
+
+    private static WindchillSapRelationshipTraversalEvidence RelationshipTraversal() =>
+        new()
+        {
+            RuleId = "WC_SAP_PART_MATERIAL",
+            RelationshipType = "REPRESENTS_SAME_PRODUCT",
+            RelationshipBasis = "approved-project-assumption",
+            ResolutionStatus = "resolved",
+            ResolutionMethod = "material-number",
+            ResolutionScore = 0.91,
+            ResolutionDurationMs = 88,
+            AmbiguityStatus = "none",
+            SourceApplication = "Windchill",
+            SourceEntityType = "part",
+            SourceEntityId = "part-1",
+            TargetApplication = "SAP",
+            TargetEntityType = "material",
+            TargetEntityIds = ["MAT-1"],
+            SourceEvidenceIds = [],
+            RequestedFieldIds = ["sap.stock.blocked"]
+        };
+
+    private static RelationshipResultEnvelope RelationshipResult(
+        EngineeringFactEvidence fact,
+        string materialEntityId) =>
+        new(
+            new RelationshipEntityReference("Windchill", "part", "part-1", "WT-PART-1"),
+            new RelationshipResultMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "windchill-to-sap",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption",
+                fact.EvidenceIds),
+            [new RelationshipEntityReference("SAP", "material", materialEntityId, "MAT-NATIVE-1")],
+            new RelationshipRecordResolution(
+                "exact-identity-field",
+                [materialEntityId],
+                [new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber")],
+                0.91,
+                [
+                    new RelationshipResolutionCandidate(
+                        materialEntityId,
+                        0.91,
+                        new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber"),
+                        fact.EvidenceIds,
+                        "selected")
+                ],
+                "not-ambiguous",
+                "windchill-sap-v2"),
+            new RelationshipTraversal(
+                "part-material-stock-v1",
+                [
+                    new RelationshipStructuralEdgeReference(
+                        "edge-part-material",
+                        "part-1",
+                        materialEntityId,
+                        "REPRESENTS_SAME_PRODUCT",
+                        fact.EvidenceIds),
+                    new RelationshipStructuralEdgeReference(
+                        "edge-material-stock",
+                        materialEntityId,
+                        fact.SourceEntityId,
+                        "HAS_STOCK_METRIC",
+                        fact.EvidenceIds)
+                ],
+                [fact.SourceEntityId],
+                "investigation-1",
+                1,
+                "decision-1"),
+            [
+                new RelationshipRetrievedFactReference(
+                    fact.FactId,
+                    fact.SourceEntityId,
+                    fact.FieldId,
+                    materialEntityId,
+                    fact.SourceEntityId)
+            ],
+            new RelationshipResultCompleteness("complete", 1, 1, 1, 1, false),
+            1.25);
+
+    private static ContextCompilationInput RelationshipQuestionInput(
+        IReadOnlyList<string> requestedFields,
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        RelationshipResultEnvelope relationshipResult)
+    {
+        var result = Input(
+            Evidence(),
+            factEvidence: FactEvidence(facts) with
+            {
+                RelationshipResults = [relationshipResult],
+                RelationshipTraversals =
+                [
+                    RelationshipTraversal() with
+                    {
+                        ResolutionStatus = relationshipResult.RecordResolution.AmbiguityStatus == "ambiguous"
+                            ? "ambiguous"
+                            : "resolved",
+                        TargetEntityIds = relationshipResult.Targets
+                            .Select(target => target.CanonicalId)
+                            .ToArray(),
+                        SourceEvidenceIds = ["evidence-1"],
+                        RequestedFieldIds = requestedFields
+                    }
+                ]
+            }) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.ExactStructuredFact],
+                requestedFields,
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+            {
+                RequiresRelationshipTraversal = true
+            }
+        };
+        return result;
+    }
+
+    private static ContextCompilationInput RelationshipOnlyQuestionInput(
+        RelationshipResultEnvelope relationshipResult,
+        IReadOnlyList<EngineeringFactEvidence> facts)
+    {
+        var retrieval = FactEvidence(facts) with
+        {
+            RelationshipResults = [relationshipResult],
+            RelationshipTraversals =
+            [
+                RelationshipTraversal() with
+                {
+                    ResolutionStatus = relationshipResult.RecordResolution.AmbiguityStatus == "ambiguous"
+                        ? "ambiguous"
+                        : "resolved",
+                    TargetEntityIds = relationshipResult.Targets
+                        .Select(target => target.CanonicalId)
+                        .ToArray(),
+                    SourceEvidenceIds = ["evidence-1"],
+                    RequestedFieldIds = []
+                }
+            ]
+        };
+        return Input(Evidence(), factEvidence: retrieval) with
+        {
+            WorkloadPlan = new QuestionWorkloadPlan(
+                [QuestionWorkloadCategory.RelationshipExplanation],
+                [],
+                ["Windchill", "SAP"],
+                [],
+                [],
+                false)
+            {
+                RequiresRelationshipTraversal = true
+            }
+        };
+    }
+
+    private static EngineeringFactEvidence BlockedStockFact(
+        string factId,
+        string stockEntityId,
+        decimal value)
+    {
+        var fact = SapBlockedFact(factId, stockEntityId);
+        return fact with
+        {
+            ExactSourceValue = JsonDocument.Parse(value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .RootElement.Clone(),
+            SubjectId = "part-1",
+            Provenance = fact.Provenance with { NativeId = stockEntityId },
+            SourceNativeId = stockEntityId
+        };
+    }
+
+    private static RelationshipResultEnvelope RelationshipResultWithoutFacts(
+        IReadOnlyList<string> targetIds,
+        string completenessStatus,
+        string ambiguityStatus)
+    {
+        var selectedTargetIds = completenessStatus == "ambiguous" ? [] : targetIds;
+        var targets = selectedTargetIds
+            .Select(targetId => new RelationshipEntityReference("SAP", "material", targetId, targetId))
+            .ToArray();
+        return new RelationshipResultEnvelope(
+            new RelationshipEntityReference("Windchill", "part", "part-1", "WT-PART-1"),
+            new RelationshipResultMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "windchill-to-sap",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption",
+                ["evidence-1"]),
+            targets,
+            new RelationshipRecordResolution(
+                "exact-identity-field",
+                selectedTargetIds,
+                [new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber")],
+                0.91,
+                selectedTargetIds
+                    .Select(targetId => new RelationshipResolutionCandidate(
+                        targetId,
+                        0.91,
+                        new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber"),
+                        ["evidence-1"],
+                        "selected"))
+                    .ToArray(),
+                ambiguityStatus,
+                "windchill-sap-v2"),
+            new RelationshipTraversal(
+                "part-material-stock-v1",
+                selectedTargetIds
+                    .Select(targetId => new RelationshipStructuralEdgeReference(
+                        $"edge-{targetId}",
+                        "part-1",
+                        targetId,
+                        "REPRESENTS_SAME_PRODUCT",
+                        ["evidence-1"]))
+                    .ToArray(),
+                [],
+                "investigation-1",
+                1,
+                "decision-1"),
+            [],
+            new RelationshipResultCompleteness(
+                completenessStatus,
+                selectedTargetIds.Count,
+                targets.Length,
+                0,
+                0,
+                false,
+                completenessStatus == "no-fact" ? "No requested fact rows." : null),
+            1.25);
+    }
 
     private static EngineeringFactDimension Dimension(string name, string value) =>
         new(

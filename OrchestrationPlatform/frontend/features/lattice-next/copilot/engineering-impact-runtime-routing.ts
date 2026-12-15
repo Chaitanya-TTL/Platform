@@ -84,6 +84,54 @@ function appendCitationMarkers(
   return markers.length > 0 ? `${explanation} ${markers.join(" ")}` : explanation;
 }
 
+function sourceCitationMarkers(
+  sourceIds: readonly string[],
+  sourceCitationIds: ReadonlyMap<string, string>,
+  citations: readonly CopilotCitation[],
+): string {
+  const citationIds = [...new Set(sourceIds
+    .map((sourceId) => sourceCitationIds.get(sourceId))
+    .filter((citationId): citationId is string => Boolean(citationId)))];
+  return citationIds
+    .filter((citationId) => citations.some((citation) => citation.citationId === citationId))
+    .map((citationId) => `(${citationId})`)
+    .join(" ");
+}
+
+function applicationSummaryText(
+  summary: NonNullable<EngineeringImpactRuntimeResponse["applicationSummaries"]>[number],
+  sourceCitationIds: ReadonlyMap<string, string>,
+  citations: readonly CopilotCitation[],
+): string {
+  const statusText = summary.status === "summarized"
+    ? summary.summary?.trim() || "A summary was not returned."
+    : summary.status === "unavailable"
+      ? "Summary unavailable; impacts could not be assessed for this application."
+      : "No evidence was returned; this does not establish that there are no impacts.";
+  const omissions = summary.omittedCandidateCount > 0
+    ? ` ${summary.omittedCandidateCount} candidate${summary.omittedCandidateCount === 1 ? " was" : "s were"} omitted to meet the prompt budget.`
+    : "";
+  const markers = sourceCitationMarkers(summary.sourceIds, sourceCitationIds, citations);
+  return `- ${summary.applicationKey}: ${statusText}${omissions}${markers ? ` ${markers}` : ""}`;
+}
+
+function impactChainText(
+  chain: NonNullable<EngineeringImpactRuntimeResponse["impactChains"]>[number],
+  chainIndex: number,
+  sourceCitationIds: ReadonlyMap<string, string>,
+  citations: readonly CopilotCitation[],
+): string {
+  const edges = chain.edges.map((edge) => {
+    const target = edge.targetRecordId
+      ? `${edge.targetApplication} ${edge.targetRecordId}`
+      : edge.targetApplication;
+    const relationship = edge.relationshipType ? ` via ${edge.relationshipType}` : "";
+    const markers = sourceCitationMarkers(edge.sourceIds, sourceCitationIds, citations);
+    return `- ${edge.sourceApplication} ${edge.sourceRecordId} -> ${target}${relationship}. Basis: ${edge.basis}. Status: ${edge.status}.${markers ? ` ${markers}` : ""}`;
+  });
+  return `Chain ${chainIndex + 1} (${chain.status}):\n${edges.join("\n")}`;
+}
+
 export function mapEngineeringImpactRuntimeOutcome(
   outcome: EngineeringImpactRuntimeOutcome,
 ): EngineeringImpactCopilotPresentation {
@@ -265,12 +313,54 @@ function mapRuntimeResponse(
   const disposition = copilotDisposition(response.disposition);
   const issues = response.issues.map((issue) => issue.message).filter(Boolean);
   const summary = response.summary?.trim();
+  const applicationSummaries = (response.applicationSummaries ?? []).map((applicationSummary) =>
+    applicationSummaryText(applicationSummary, sourceCitationIds, citations),
+  );
+  const impactChains = (response.impactChains ?? []).map((chain, index) =>
+    impactChainText(chain, index, sourceCitationIds, citations),
+  );
+  const relationshipGaps = (response.unresolvedRelationshipGaps ?? []).map((gap) =>
+    `- ${gap.sourceApplication} -> ${gap.targetApplication}: ${gap.reasonCode.replace(/[-_]/g, " ")} (${gap.status})`,
+  );
+  const coverageIssueCodes = response.issueCodes ?? [];
+  const isBroadCoverageResponse = (response.applicationSummaries?.length ?? 0) > 0;
+  const completeness = response.completeness ?? "complete";
+  const implicationSection = impacts.length
+    ? ["Potential engineering implications:\n" + impacts.map((impact) => impact.display).join("\n")]
+    : [];
+  const factSection = factClaims.length
+    ? ["Source facts:\n" + factClaims.map((claim) => claim.display).join("\n")]
+    : [];
+  const participationSection = applicationContextClaims.length
+    ? ["Application participation:\n" + applicationContextClaims.map((claim) => claim.display).join("\n")]
+    : [];
+  const sourceEvidenceSection = sourceEvidenceClaims.length
+    ? ["Source evidence:\n" + sourceEvidenceClaims.map((claim) => claim.display).join("\n")]
+    : [];
   const answer = [
     summary,
-    ...impacts.map((impact) => impact.display),
-    ...factClaims.map((claim) => claim.display),
-    ...applicationContextClaims.map((claim) => claim.display),
-    ...sourceEvidenceClaims.map((claim) => claim.display),
+    ...(response.disposition === "Answer" ? [`Completeness: ${completeness}.`] : []),
+    ...(completeness === "partial"
+      ? ["Partial answer: some application summaries or relationship paths are incomplete."]
+      : []),
+    ...(coverageIssueCodes.length
+      ? [`Coverage issue codes: ${coverageIssueCodes.join(", ")}`]
+      : []),
+    ...(applicationSummaries.length ? ["Application coverage:\n" + applicationSummaries.join("\n")] : []),
+    ...(impactChains.length
+      ? ["Supported relationship chains:\n" + impactChains.join("\n\n")]
+      : isBroadCoverageResponse
+        ? ["Supported relationship chains:\nNo supported chain is established by the available structured relationship evidence."]
+        : []),
+    ...(relationshipGaps.length
+      ? ["Unresolved relationship gaps:\n" + relationshipGaps.join("\n")]
+      : isBroadCoverageResponse
+        ? ["Unresolved relationship gaps:\nNo unresolved gap records were returned from the available relationship data; this does not establish that other relationships do not exist."]
+        : []),
+    ...implicationSection,
+    ...factSection,
+    ...participationSection,
+    ...sourceEvidenceSection,
     ...(disposition === "Answer" ? issues : []),
   ].filter((part): part is string => Boolean(part)).join("\n\n") ||
     (disposition === "Clarify"
@@ -298,6 +388,11 @@ function mapRuntimeResponse(
       disposition,
       ...(response.contextPackageId ? { contextPackageId: response.contextPackageId } : {}),
       ...(response.semanticSupportStatus ? { semanticSupportStatus: response.semanticSupportStatus } : {}),
+      completeness: response.completeness ?? "complete",
+      issueCodes: response.issueCodes ?? [],
+      applicationSummaries: response.applicationSummaries ?? [],
+      impactChains: response.impactChains ?? [],
+      unresolvedRelationshipGaps: response.unresolvedRelationshipGaps ?? [],
       ...(response.issues.length
         ? {
             issues: response.issues.map((issue) => ({

@@ -5,7 +5,8 @@ namespace Lattice.AI.Runtime.Tests.FactEvidence;
 
 public sealed class FakeFactEvidenceRetriever(
     Exception? failure = null,
-    FactEvidenceRetrievalResult? result = null) : IFactEvidenceRetriever
+    FactEvidenceRetrievalResult? result = null,
+    Func<FactEvidenceQuery, FactEvidenceRetrievalResult>? resultFactory = null) : IFactEvidenceRetriever
 {
     public int CallCount { get; private set; }
     public FactEvidenceQuery? LastQuery { get; private set; }
@@ -22,7 +23,7 @@ public sealed class FakeFactEvidenceRetriever(
 
         if (failure is not null) throw failure;
 
-        LastResult = result ?? new FactEvidenceRetrievalResult(
+        LastResult = resultFactory?.Invoke(query) ?? result ?? new FactEvidenceRetrievalResult(
             query.InvestigationId,
             1,
             query.SourceVersion ?? "source-v1",

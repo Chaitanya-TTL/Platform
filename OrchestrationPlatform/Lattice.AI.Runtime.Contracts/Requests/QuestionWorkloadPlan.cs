@@ -7,7 +7,9 @@ public enum QuestionWorkloadCategory
     SourcePassage,
     SubjectImpact,
     ExhaustiveInvestigation,
-    FollowUpOrClarification
+    FollowUpOrClarification,
+    RelationshipExplanation,
+    NoRequestedFact
 }
 
 public sealed record QuestionWorkloadPlan(
@@ -19,6 +21,8 @@ public sealed record QuestionWorkloadPlan(
     bool ExplicitOnePerApplication)
 {
     public bool IsExplicitCrossApplicationTopic { get; init; }
+
+    public bool RequiresRelationshipTraversal { get; init; }
 
     public bool IsExactStructuredFactOnly =>
         Categories.Count == 1 &&

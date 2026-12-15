@@ -12,7 +12,7 @@ public sealed class WindchillSapRelationshipCatalogTests
     {
         var catalog = WindchillSapRelationshipCatalogProvider.GetRequired();
 
-        Assert.Equal("windchill-sap-v1", catalog.Version);
+        Assert.Equal("windchill-sap-v2", catalog.Version);
         Assert.Equal(
             [
                 "WC_SAP_PART_MATERIAL",
@@ -34,8 +34,8 @@ public sealed class WindchillSapRelationshipCatalogTests
     }
 
     [Theory]
-    [InlineData("""{"version":"windchill-sap-v1","rules":[]}""")]
-    [InlineData("""{"version":"windchill-sap-v1","rules":[{"ruleId":"unsupported","relationshipKind":"X","sourceApplication":"windchill","targetApplication":"sap","sourceKinds":["part"],"targetKinds":["material"],"factualFieldIds":["windchill.part.number"],"direction":"windchill-to-sap","path":["windchill-part","sap-material"],"cardinality":"one-to-one","evidenceStatus":"mapping-required","allowedUse":"X","limitations":[],"joinEligible":false,"joinStrategy":"none","provenance":{"title":"SAP-Windchill Relationship Mapping","revision":"Corrected Review Draft - Version 3"}}]}""")]
+    [InlineData("""{"version":"windchill-sap-v2","rules":[]}""")]
+    [InlineData("""{"version":"windchill-sap-v2","rules":[{"ruleId":"unsupported","relationshipKind":"X","sourceApplication":"windchill","targetApplication":"sap","sourceKinds":["part"],"targetKinds":["material"],"factualFieldIds":["windchill.part.number"],"direction":"windchill-to-sap","path":["windchill-part","sap-material"],"cardinality":"one-to-one","evidenceStatus":"mapping-required","allowedUse":"X","limitations":[],"joinEligible":false,"joinStrategy":"none","provenance":{"title":"SAP-Windchill Relationship Mapping","revision":"Corrected Review Draft - Version 3"}}]}""")]
     [InlineData("""{"version":"other","rules":[]}""")]
     public void Parse_RejectsInvalidCatalogs(string json)
     {
@@ -130,6 +130,36 @@ public sealed class WindchillSapRelationshipCatalogTests
         Assert.False(taxonomy.JoinEligible);
         Assert.True(taxonomy.TaxonomyMappingRequired);
         Assert.Equal("governed-taxonomy-mapping", taxonomy.JoinStrategy);
+    }
+
+    [Fact]
+    public void GetRequired_SeparatesAcceptedBusinessRelationshipFromConfiguredRecordResolution()
+    {
+        var rule = WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+            .Single(candidate => candidate.RuleId == "WC_SAP_PART_MATERIAL");
+
+        Assert.Equal("REPRESENTS_SAME_PRODUCT", rule.RelationshipKind);
+        Assert.Equal("approved-project-assumption", rule.RelationshipBasis);
+        Assert.Equal(
+            [
+                "accepted-relationship-evidence",
+                "shared-subject-representative",
+                "exact-supported-identity-fields",
+                "exact-shared-preferred-product-id",
+                "high-confidence-fuzzy-product-identity",
+            ],
+            rule.ResolutionOrder);
+        Assert.Equal(0.92, rule.Resolution?.MinimumFuzzyScore);
+        Assert.Equal(0.03, rule.Resolution?.AmbiguityScoreDelta);
+        Assert.Equal(
+            ["material", "source-representation"],
+            rule.Resolution?.TargetCanonicalKinds);
+        Assert.Contains(
+            rule.Resolution!.ExactIdentityFieldPairs,
+            pair => pair.SourceProperty == "esiMaterialNumber" && pair.TargetProperty == "materialNumber");
+        Assert.DoesNotContain(
+            rule.Resolution.ExactIdentityFieldPairs,
+            pair => pair.SourceProperty == "provenance.nativeId" || pair.TargetProperty == "provenance.nativeId");
     }
 
     private static string SerializeCatalog(WindchillSapRelationshipCatalog catalog)

@@ -30,10 +30,10 @@ public sealed class WindchillSapRelationshipCatalogProvider
     private static readonly IReadOnlyDictionary<string, string> RequiredJoinStrategies =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["WC_SAP_PART_MATERIAL"] = "validated-mapping-evidence",
+            ["WC_SAP_PART_MATERIAL"] = "bounded-target-record-resolution",
             ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "none-context-only",
-            ["WC_SAP_PART_TO_STOCK"] = "explicit-part-to-material-mapping-evidence",
-            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "explicit-change-part-and-part-material-mapping-evidence",
+            ["WC_SAP_PART_TO_STOCK"] = "bounded-target-record-resolution",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "bounded-target-record-resolution-after-affected-part-selection",
             ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "governed-taxonomy-mapping",
         };
 
@@ -62,7 +62,7 @@ public sealed class WindchillSapRelationshipCatalogProvider
         }
 
         if (catalog is null ||
-            catalog.Version != "windchill-sap-v1" ||
+            catalog.Version != "windchill-sap-v2" ||
             catalog.Rules is null ||
             catalog.Rules.Count != SupportedRuleIds.Count)
         {
@@ -119,6 +119,47 @@ public sealed class WindchillSapRelationshipCatalogProvider
             if (rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT" && rule.JoinEligible)
             {
                 throw new InvalidDataException("Preferred-product context must remain non-join-eligible.");
+            }
+
+            if (rule.RuleId == "WC_SAP_PART_MATERIAL")
+            {
+                var resolution = rule.Resolution;
+                var expectedResolutionOrder = new[]
+                {
+                    "accepted-relationship-evidence",
+                    "shared-subject-representative",
+                    "exact-supported-identity-fields",
+                    "exact-shared-preferred-product-id",
+                    "high-confidence-fuzzy-product-identity",
+                };
+                if (rule.RelationshipKind != "REPRESENTS_SAME_PRODUCT" ||
+                    rule.RelationshipBasis != "approved-project-assumption" ||
+                    !rule.JoinEligible ||
+                    rule.ResolutionOrder is null ||
+                    !rule.ResolutionOrder.SequenceEqual(expectedResolutionOrder, StringComparer.Ordinal) ||
+                    resolution is null ||
+                    resolution.TargetCanonicalKinds is null ||
+                    resolution.TargetCanonicalKinds.Count == 0 ||
+                    resolution.TargetCanonicalKinds.Any(string.IsNullOrWhiteSpace) ||
+                    resolution.ExactIdentityFieldPairs is null ||
+                    resolution.ExactIdentityFieldPairs.Count == 0 ||
+                    resolution.ExactIdentityFieldPairs.Any(pair =>
+                        pair is null ||
+                        string.IsNullOrWhiteSpace(pair.SourceProperty) ||
+                        string.IsNullOrWhiteSpace(pair.TargetProperty)) ||
+                    resolution.FuzzyIdentityFieldPairs is null ||
+                    resolution.FuzzyIdentityFieldPairs.Count == 0 ||
+                    resolution.FuzzyIdentityFieldPairs.Any(pair =>
+                        pair is null ||
+                        string.IsNullOrWhiteSpace(pair.SourceProperty) ||
+                        string.IsNullOrWhiteSpace(pair.TargetProperty)) ||
+                    string.IsNullOrWhiteSpace(resolution.PreferredProductIdProperty) ||
+                    resolution.MinimumFuzzyScore is <= 0 or > 1 ||
+                    resolution.AmbiguityScoreDelta is < 0 or > 1)
+                {
+                    throw new InvalidDataException(
+                        "The Part-to-Material rule must preserve the approved relationship semantics and configured record-resolution order.");
+                }
             }
 
             if (rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY")

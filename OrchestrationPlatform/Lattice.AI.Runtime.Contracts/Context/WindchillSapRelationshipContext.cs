@@ -22,4 +22,11 @@ public sealed record WindchillSapRelationshipRuleContext(
 
 public sealed record WindchillSapRelationshipContextBlock(
     string CatalogVersion,
-    IReadOnlyList<WindchillSapRelationshipRuleContext> Rules);
+    IReadOnlyList<WindchillSapRelationshipRuleContext> Rules)
+{
+    public IReadOnlyList<WindchillSapRelationshipTraversalEvidence> RelationshipTraversals { get; init; } =
+        Array.Empty<WindchillSapRelationshipTraversalEvidence>();
+    public IReadOnlyList<RelationshipResultEnvelope> RelationshipResults { get; init; } =
+        Array.Empty<RelationshipResultEnvelope>();
+    public RelationshipResolutionResult? RelationshipResolution { get; init; }
+}

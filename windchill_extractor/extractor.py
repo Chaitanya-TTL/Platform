@@ -10,13 +10,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-from config import DEFAULT_OUTPUT, DEFAULT_PART_ID, HOSTNAME, PASSWORD, USERNAME, VERIFY_SSL
+from config import DEFAULT_OUTPUT, DEFAULT_PART_ID, HOSTNAME, PASSWORD, USERNAME, VERIFY_SSL, WINDCHILL_ORIGIN
 
 SESSION = requests.Session()
 SESSION.auth = (USERNAME, PASSWORD)
 SESSION.verify = VERIFY_SSL
-BASE_URL = f"http://{HOSTNAME}/Windchill/servlet/odata/ProdMgmt"
-CHANGE_BASE_URL = f"http://{HOSTNAME}/Windchill/servlet/odata/v6/ChangeMgmt"
+BASE_URL = f"{WINDCHILL_ORIGIN}/Windchill/servlet/odata/ProdMgmt"
+CHANGE_BASE_URL = f"{WINDCHILL_ORIGIN}/Windchill/servlet/odata/v6/ChangeMgmt"
 
 
 def generated_at() -> str:
@@ -36,7 +36,7 @@ def request_json(method: str, url: str, **kwargs: Any) -> Any:
 
 
 def get_csrf_token() -> str:
-    payload = request_json("GET", f"http://{HOSTNAME}/Windchill/servlet/odata/PTC/GetCSRFToken()")
+    payload = request_json("GET", f"{WINDCHILL_ORIGIN}/Windchill/servlet/odata/PTC/GetCSRFToken()")
     nonce = payload.get("NonceValue") or payload.get("nonceValue") or payload.get("value")
     if not nonce:
         raise RuntimeError("Windchill CSRF response did not contain NonceValue")

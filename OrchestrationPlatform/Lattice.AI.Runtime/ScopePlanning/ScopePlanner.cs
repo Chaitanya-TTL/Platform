@@ -145,6 +145,12 @@ public sealed class ScopePlanner : IScopePlanner
             workloadCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact);
         var exactFactOnly = workload?.IsExactStructuredFactOnly == true &&
             workload.FieldIds.Any(fieldId => FieldRegistry.FindById(fieldId).Count == 1);
+        var relationshipOnly =
+            workload is
+                { Categories.Count: 1, FieldIds.Count: 0, SourceApplications.Count: 2 } &&
+            workloadCategories.Contains(QuestionWorkloadCategory.RelationshipExplanation) &&
+            workload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
+            workload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase);
         return CreateReadyPlan(
             subject,
             subject is null ? InvestigationDiagnostics : ReadyDiagnostics,
@@ -156,14 +162,16 @@ public sealed class ScopePlanner : IScopePlanner
             broadImpactWithExactFact
                 ? []
                 : workload?.FieldIds ?? interpretation.RequestedFactFieldIds,
-            interpretation.ApplicationContextRequested ||
-                workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory),
+            !relationshipOnly &&
+                (interpretation.ApplicationContextRequested ||
+                 workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory)),
             requestFactEvidence: interpretation.Type == ImpactQuestionType.InvestigationQuestion ||
                 workloadCategories.Contains(QuestionWorkloadCategory.SourcePassage) ||
                 workloadCategories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
                 workloadCategories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation) ||
+                workloadCategories.Contains(QuestionWorkloadCategory.RelationshipExplanation) ||
                 broadImpactWithExactFact,
-            requestSourceEvidence: !exactFactOnly,
+            requestSourceEvidence: !exactFactOnly && !relationshipOnly,
             originalQuestion: interpretation.OriginalQuestion,
             workloadPlan: workload,
             requestedFactSourceApplications: broadImpactWithExactFact
@@ -208,7 +216,7 @@ public sealed class ScopePlanner : IScopePlanner
         var linkedEntityIds = subject is null
             ? Array.Empty<string>()
             : new[] { subject.CanonicalId };
-        var sourceEvidencePlan = !requestSourceEvidence || subject is null && !requestFactEvidence
+        var sourceEvidencePlan = !requestSourceEvidence
             ? null
             : new SourceEvidencePlan(
                 true,
@@ -227,7 +235,7 @@ public sealed class ScopePlanner : IScopePlanner
                 .Distinct(StringComparer.Ordinal)
                 .Where(fieldId => FieldRegistry.FindById(fieldId).Count == 1)
                 .ToArray();
-        var factEvidencePlan = fieldIds.Length == 0 && !requestFactEvidence && subject is not null
+        var factEvidencePlan = fieldIds.Length == 0 && !requestFactEvidence
             ? null
             : new FactEvidencePlan(
                 true,

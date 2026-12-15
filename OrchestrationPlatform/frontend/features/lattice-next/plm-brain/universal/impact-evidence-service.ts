@@ -2,7 +2,11 @@ import "server-only";
 
 import type { InvestigationId } from "../../kernel/contracts/investigation-identity";
 import type { InvestigationSnapshot } from "../../kernel/contracts/investigation-snapshot";
-import { isEngineeringIntelligenceInvestigationV1 } from "../../contracts/intelligence-v1";
+import {
+  isEngineeringIntelligenceInvestigationV1,
+  type EngineeringIntelligenceInvestigationV1,
+  type IntelligenceEntity,
+} from "../../contracts/intelligence-v1";
 import type {
   ImpactEvidenceResponseV1,
   PlmBrainImpactEvidenceRequest,
@@ -10,6 +14,7 @@ import type {
 } from "../contracts/impact-evidence-service-v1";
 import type { InvestigationKnowledgeGraph, OntologyResolvedRelationship } from "../contracts/relationship-ontology";
 import { ensureInvestigationKnowledgeGraph } from "./ensure-investigation-knowledge-graph";
+import { acceptedSubjectIncludesEntity } from "./accepted-subject-representative";
 import type { ImpactEvidenceAuthorization } from "./impact-evidence-authorization";
 
 export class ImpactEvidenceServiceError extends Error {
@@ -27,6 +32,8 @@ export interface ImpactEvidenceService {
     investigationId: string,
     candidateEntityId: string,
     authorization: ImpactEvidenceAuthorization,
+    requestedApplication?: string | null,
+    requestedEntityType?: string | null,
   ): Promise<PlmBrainEntityResolutionResponse>;
   retrieveImpactEvidence(
     investigationId: string,
@@ -42,6 +49,99 @@ export interface ImpactEvidenceService {
 
 type SnapshotLoader = (investigationId: InvestigationId) => Promise<InvestigationSnapshot | undefined>;
 type SnapshotEnricher = (snapshot: InvestigationSnapshot) => InvestigationSnapshot;
+type CanonicalIdentityCluster = {
+  id: string;
+  preferredEntityId?: string;
+  entityIds: readonly string[];
+};
+type InvestigationGraph = InvestigationKnowledgeGraph & {
+  identityClusters: readonly CanonicalIdentityCluster[];
+  canonicalEntities: readonly IntelligenceEntity[];
+  canonicalSubject?: EngineeringIntelligenceInvestigationV1["subject"];
+};
+
+const derivedEntityKinds = new Set([
+  "application-participation",
+  "change-task",
+  "physical-attribute",
+  "product-context",
+  "runtime-process",
+  "source-evidence-group",
+]);
+
+const requestedKindsByEntityType: Readonly<Record<string, readonly string[]>> = {
+  part: ["part", "component", "assembly", "part-occurrence", "source-representation"],
+  material: ["material", "material-master", "source-representation"],
+  requirement: ["requirement", "requirement-revision", "source-representation"],
+  workitem: ["work-item", "workitem", "requirement", "requirement-revision", "source-representation"],
+};
+
+function normalizedIdentifier(value: string): string {
+  return value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+}
+
+function normalizedEntityType(value: string): string {
+  return value.trim().toLocaleLowerCase("en-US").replace(/[\s_-]+/g, "");
+}
+
+function entityMatchesRequestedType(entityKind: string, requestedEntityType: string | null | undefined): boolean {
+  const kind = entityKind.toLocaleLowerCase("en-US");
+  if (!requestedEntityType?.trim()) return !derivedEntityKinds.has(kind);
+
+  const type = normalizedEntityType(requestedEntityType);
+  const supportedKinds = requestedKindsByEntityType[type];
+  return supportedKinds
+    ? supportedKinds.includes(kind)
+    : normalizedEntityType(entityKind) === type;
+}
+
+function isWindchillPartEntity(entity: IntelligenceEntity): boolean {
+  if (entity.provenance.source !== "windchill") return false;
+  const kind = entity.kind.toLocaleLowerCase("en-US");
+  if (["part", "part-occurrence"].includes(kind)) return true;
+  if (kind !== "source-representation") return false;
+
+  const partId = entity.properties["Part ID"];
+  const identifiers = [
+    entity.provenance.nativeId ?? "",
+    partId?.type === "text" ? partId.text ?? "" : "",
+  ];
+  return identifiers.some((identifier) =>
+    /^OR:wt\.part\.WTPart:/i.test(identifier));
+}
+
+function canonicalWindchillPartMatchesIdentifier(
+  entity: IntelligenceEntity,
+  identifierKey: string,
+): boolean {
+  if (
+    entity.provenance.authority !== "source-authoritative" ||
+    !isWindchillPartEntity(entity)
+  ) {
+    return false;
+  }
+
+  const partId = entity.properties["Part ID"];
+  const partNumber = entity.properties.partNumber;
+  const identifiers = [
+    entity.id,
+    entity.provenance.nativeId ?? "",
+    partId?.type === "text" ? partId.text ?? "" : "",
+    partNumber?.type === "text" ? partNumber.text ?? "" : "",
+  ];
+  return identifiers.some((identifier) =>
+    normalizedIdentifier(identifier) === identifierKey);
+}
+
+function preferredEntityRank(
+  entity: InvestigationKnowledgeGraph["entities"][number],
+  preferredEntityId: string | undefined,
+): number {
+  if (entity.id === preferredEntityId) return 0;
+  const kind = entity.kind.toLocaleLowerCase("en-US");
+  if (kind !== "source-representation") return 1;
+  return entity.provenance.authority === "source-authoritative" ? 2 : 3;
+}
 
 function logInvestigationEvidenceDiagnostic(event: string, details: Record<string, unknown>): void {
   if (process.env.NODE_ENV === "development") {
@@ -53,7 +153,7 @@ export function createImpactEvidenceService(
   loadSnapshot: SnapshotLoader,
   enrichSnapshot: SnapshotEnricher = ensureInvestigationKnowledgeGraph,
 ): ImpactEvidenceService {
-  async function loadGraph(investigationId: string): Promise<InvestigationKnowledgeGraph> {
+  async function loadGraph(investigationId: string): Promise<InvestigationGraph> {
     if (!investigationId.trim()) throw new ImpactEvidenceServiceError(400, "Investigation ID is required.");
     const snapshot = await loadSnapshot(investigationId as InvestigationId);
     const snapshotMatches = snapshot?.identity.investigationId === investigationId;
@@ -120,24 +220,120 @@ export function createImpactEvidenceService(
       });
       throw new ImpactEvidenceServiceError(409, "Authoritative impact evidence is unavailable.");
     }
-    return graph;
+    return {
+      ...graph,
+      identityClusters: canonicalValue.identityClusters,
+      canonicalEntities: canonicalValue.entities,
+      canonicalSubject: canonicalValue.subject,
+    };
   }
 
   return {
-    async resolveEntity(investigationId, candidateEntityId, authorization) {
-      if (!candidateEntityId.trim()) throw new ImpactEvidenceServiceError(400, "Candidate entity ID is required.");
+    async resolveEntity(
+      investigationId,
+      candidateEntityId,
+      authorization,
+      requestedApplication,
+      requestedEntityType,
+    ) {
+      const applicationKey = requestedApplication?.trim().toLocaleLowerCase("en-US");
+      const isWindchillPartLookup =
+        applicationKey === "windchill" &&
+        normalizedEntityType(requestedEntityType ?? "") === "part";
+      if (!candidateEntityId.trim() && !isWindchillPartLookup) {
+        throw new ImpactEvidenceServiceError(400, "Candidate entity ID is required.");
+      }
       const graph = await loadGraph(investigationId);
-      const matches = graph.entities.filter((entity) =>
-        entity.id === candidateEntityId || entity.nativeId === candidateEntityId,
+      const identifierKey = normalizedIdentifier(candidateEntityId);
+      const subjectRepresentativeLookup = !candidateEntityId.trim() && isWindchillPartLookup;
+      const acceptedSubject =
+        graph.canonicalSubject &&
+        ["verified", "deterministic"].includes(graph.canonicalSubject.confidence)
+          ? graph.canonicalSubject
+          : undefined;
+      const subjectRepresentativeMatches = subjectRepresentativeLookup
+        ? graph.canonicalEntities
+            .filter((entity) =>
+              acceptedSubject !== undefined &&
+              acceptedSubjectIncludesEntity(acceptedSubject.candidateIds, entity) &&
+              isWindchillPartEntity(entity) &&
+              graph.entities.some((graphEntity) => graphEntity.id === entity.id))
+        : [];
+      const directMatches = subjectRepresentativeLookup
+        ? graph.entities.filter((entity) =>
+            subjectRepresentativeMatches.some((candidate) => candidate.id === entity.id))
+        : graph.entities.filter((entity) =>
+            (normalizedIdentifier(entity.id) === identifierKey ||
+              normalizedIdentifier(entity.nativeId ?? "") === identifierKey) &&
+            (!applicationKey || entity.application?.toLocaleLowerCase("en-US") === applicationKey) &&
+            entityMatchesRequestedType(entity.kind, requestedEntityType),
+          );
+      const canonicalPartMatches = isWindchillPartLookup && !subjectRepresentativeLookup
+        ? graph.canonicalEntities
+            .filter((entity) =>
+              canonicalWindchillPartMatchesIdentifier(entity, identifierKey))
+            .filter((entity) =>
+              graph.entities.some((graphEntity) => graphEntity.id === entity.id))
+        : [];
+      const canonicalPartRecords = canonicalPartMatches.filter(
+        (entity) => entity.kind.toLocaleLowerCase("en-US") === "part",
       );
-      const candidateIds = [...new Set(matches.map((entity) => entity.id))].sort();
-      const disposition = matches.length === 1 ? "Resolved" : matches.length > 1 ? "Ambiguous" : "Unresolved";
-      const entity = matches.length === 1
+      const preferredCanonicalParts = canonicalPartRecords.length > 0
+        ? canonicalPartRecords
+        : canonicalPartMatches;
+      const canonicalPartIds = new Set(
+        preferredCanonicalParts.map((entity) => entity.id),
+      );
+      const matches = subjectRepresentativeLookup
+        ? directMatches
+        : canonicalPartIds.size > 0
+        ? graph.entities.filter((entity) => canonicalPartIds.has(entity.id))
+        : directMatches;
+      const clusterByMember = new Map<string, CanonicalIdentityCluster>();
+      for (const cluster of graph.identityClusters) {
+        for (const entityId of cluster.entityIds) {
+          clusterByMember.set(entityId, cluster);
+        }
+      }
+
+      const candidatesByIdentity = new Map<string, typeof matches>();
+      for (const match of matches) {
+        const cluster = clusterByMember.get(match.id);
+        const identity = cluster ? `cluster:${cluster.id}` : `entity:${match.id}`;
+        const members = candidatesByIdentity.get(identity) ?? [];
+        members.push(match);
+        candidatesByIdentity.set(identity, members);
+      }
+      const canonicalCandidates = [...candidatesByIdentity.entries()]
+        .map(([, members]) => {
+          const cluster = clusterByMember.get(members[0].id);
+          const entity = [...members].sort((left, right) =>
+            preferredEntityRank(left, cluster?.preferredEntityId) -
+              preferredEntityRank(right, cluster?.preferredEntityId) ||
+            left.id.localeCompare(right.id),
+          )[0];
+          return {
+            identity: cluster?.preferredEntityId &&
+              members.some((member) => member.id === cluster.preferredEntityId)
+              ? cluster.preferredEntityId
+              : entity.id,
+            entity,
+          };
+        })
+        .sort((left, right) => left.identity.localeCompare(right.identity));
+      const candidateIds = canonicalCandidates.map(candidate => candidate.identity);
+      const disposition = canonicalCandidates.length === 1
+        ? "Resolved"
+        : canonicalCandidates.length > 1
+          ? "Ambiguous"
+          : "Unresolved";
+      const resolved = canonicalCandidates.length === 1 ? canonicalCandidates[0].entity : undefined;
+      const entity = resolved
         ? {
-            system: matches[0].application ?? "unknown",
-            entityType: matches[0].kind,
-            canonicalId: matches[0].id,
-            displayName: matches[0].label,
+            system: resolved.application ?? "unknown",
+            entityType: resolved.kind,
+            canonicalId: canonicalCandidates[0].identity,
+            displayName: resolved.label,
           }
         : undefined;
 
@@ -149,8 +345,15 @@ export function createImpactEvidenceService(
         disposition,
         entity,
         candidateIds,
-        diagnostics: disposition === "Unresolved" ? ["No exact entity ID matched in this investigation."] :
-          disposition === "Ambiguous" ? ["The identifier matched multiple entities in this investigation."] : [],
+        diagnostics: disposition === "Unresolved"
+          ? [subjectRepresentativeLookup
+              ? "No accepted Windchill Part representative is available for this subject."
+              : "No exact entity ID matched in this investigation."]
+          : disposition === "Ambiguous"
+            ? [subjectRepresentativeLookup
+                ? "The accepted subject contains multiple Windchill Part representatives."
+                : "The identifier matched multiple entities in this investigation."]
+            : [],
       };
     },
 

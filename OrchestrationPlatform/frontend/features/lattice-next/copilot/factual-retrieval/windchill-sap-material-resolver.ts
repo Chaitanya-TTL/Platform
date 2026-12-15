@@ -33,6 +33,7 @@ export type WindchillSapMaterialResolverConfig = {
 
 export type WindchillSapMaterialResolutionMethod =
   | "accepted-relationship-evidence"
+  | "shared-subject-representative"
   | "exact-identity-field"
   | "exact-preferred-product-id"
   | "fuzzy-identity-field"
@@ -45,6 +46,7 @@ export type WindchillSapMaterialCandidateDisposition =
 
 export type WindchillSapMaterialCandidateRejectionReason =
   | "no-accepted-relationship-evidence"
+  | "not-shared-subject-representative"
   | "identity-fields-unavailable"
   | "no-exact-identity-match"
   | "no-exact-preferred-product-id-match"
@@ -173,7 +175,7 @@ const similarityScore = (left: string, right: string): number => {
 const ambiguousResult = (
   method: Exclude<WindchillSapMaterialResolutionMethod, "none">,
   candidates: WindchillSapMaterialCandidate[],
-  resolutionScore: number,
+  resolutionScore: number | null,
 ): WindchillSapMaterialResolution => ({
   status: "ambiguous",
   resolutionMethod: method,
@@ -256,16 +258,9 @@ export function resolveWindchillSapMaterial(
   targets: IntelligenceEntity[],
   relationshipEvidence: WindchillSapMaterialRelationshipEvidence[],
   config: WindchillSapMaterialResolverConfig,
+  sharedSubjectTargetEntityIds: readonly string[] = [],
 ): WindchillSapMaterialResolution {
   validateConfig(config);
-
-  if (
-    !config.sourceCanonicalKinds.includes(source.kind as WindchillSapSourceCanonicalKind) ||
-    source.provenance.source !== "windchill" ||
-    source.provenance.authority !== "source-authoritative"
-  ) {
-    return emptyResolution();
-  }
 
   const eligibleTargets = targets.filter((target) =>
     config.targetCanonicalKinds.includes(target.kind as WindchillSapTargetCanonicalKind) &&
@@ -273,17 +268,34 @@ export function resolveWindchillSapMaterial(
     target.provenance.authority === "source-authoritative",
   );
   const targetsById = new Map(eligibleTargets.map((target) => [target.id, target]));
+  const matchingRelationshipEvidence = relationshipEvidence.filter((evidence) =>
+    evidence.sourceEntityId === source.id &&
+    normalizeRelationshipType(evidence.relationshipType) ===
+      normalizeRelationshipType(config.relationshipType) &&
+    evidence.relationshipBasis === config.relationshipBasis &&
+    targetsById.has(evidence.targetEntityId),
+  );
+  const acceptedRelationshipEvidence = source.provenance.authority === "backend-derived"
+    ? matchingRelationshipEvidence.filter((evidence) =>
+      evidence.evidenceIds?.some((evidenceId) => evidenceId.trim()))
+    : matchingRelationshipEvidence;
+  const sourceHasApprovedRelationshipEvidence = acceptedRelationshipEvidence.length > 0;
+  const sharedSubjectTargets = [
+    ...new Set(sharedSubjectTargetEntityIds.filter((targetEntityId) =>
+      targetsById.has(targetEntityId))),
+  ].sort((left, right) => left.localeCompare(right));
+  if (
+    !config.sourceCanonicalKinds.includes(source.kind as WindchillSapSourceCanonicalKind) ||
+    source.provenance.source !== "windchill" ||
+    (source.provenance.authority !== "source-authoritative" &&
+      !(source.provenance.authority === "backend-derived" &&
+        (sourceHasApprovedRelationshipEvidence || sharedSubjectTargets.length > 0)))
+  ) {
+    return emptyResolution();
+  }
+
   const acceptedEvidenceByTarget = new Map<string, Set<string>>();
-  for (const evidence of relationshipEvidence) {
-    if (
-      evidence.sourceEntityId !== source.id ||
-      normalizeRelationshipType(evidence.relationshipType) !==
-        normalizeRelationshipType(config.relationshipType) ||
-      evidence.relationshipBasis !== config.relationshipBasis ||
-      !targetsById.has(evidence.targetEntityId)
-    ) {
-      continue;
-    }
+  for (const evidence of acceptedRelationshipEvidence) {
     const evidenceIds = acceptedEvidenceByTarget.get(evidence.targetEntityId) ?? new Set<string>();
     for (const evidenceId of evidence.evidenceIds ?? []) {
       if (evidenceId.trim()) evidenceIds.add(evidenceId);
@@ -324,6 +336,37 @@ export function resolveWindchillSapMaterial(
       supportingEvidenceIds: [
         ...new Set(candidates.flatMap((candidate) => candidate.supportingEvidenceIds)),
       ],
+    };
+  }
+
+  if (sharedSubjectTargets.length > 0) {
+    const candidates = eligibleTargets.map((target) =>
+      dispositionCandidate(
+        {
+          targetEntityId: target.id,
+          supportingEvidenceIds: [],
+        },
+        sharedSubjectTargets.includes(target.id) ? "selected" : "rejected",
+        sharedSubjectTargets.includes(target.id)
+          ? undefined
+          : "not-shared-subject-representative",
+      ),
+    );
+    if (sharedSubjectTargets.length > 1) {
+      return ambiguousResult("shared-subject-representative", candidates.map((candidate) =>
+        candidate.disposition === "selected"
+          ? dispositionCandidate(candidate, "ambiguous")
+          : candidate), null);
+    }
+    return {
+      status: "resolved",
+      resolutionMethod: "shared-subject-representative",
+      targetEntityIds: sharedSubjectTargets,
+      resolutionScore: null,
+      resolutionPolicyVersion: WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION,
+      candidates,
+      ambiguityStatus: "not-ambiguous",
+      supportingEvidenceIds: [],
     };
   }
 

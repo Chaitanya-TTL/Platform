@@ -8,9 +8,12 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
     private const string PromptId = "engineering-impact";
     private const string MapPromptId = "engineering-impact-map";
     private const string ReducePromptId = "engineering-impact-reduce";
+    private const string WindchillSapNarrationPromptId = "wc-sap-impact-narration";
     private const string Version2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v2.";
     private const string Version3ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v3.";
     private const string Version4ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.v4.";
+    private const string WindchillSapNarrationV1ResourcePrefix =
+        "Lattice.AI.Runtime.Prompts.wc-sap-impact-narration.v1.";
     private const string MapV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.map.v1.";
     private const string MapV2ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.map.v2.";
     private const string ReduceV1ResourcePrefix = "Lattice.AI.Runtime.Prompts.engineering-impact.reduce.v1.";
@@ -25,6 +28,7 @@ public sealed class SourceControlledPromptCatalog : IPromptCatalog
             (PromptId, "v2") => Version2ResourcePrefix,
             (PromptId, "v3") => Version3ResourcePrefix,
             (PromptId, "v4") => Version4ResourcePrefix,
+            (WindchillSapNarrationPromptId, "v1") => WindchillSapNarrationV1ResourcePrefix,
             (MapPromptId, "v1") => MapV1ResourcePrefix,
             (MapPromptId, "v2") => MapV2ResourcePrefix,
             (ReducePromptId, "v1") => ReduceV1ResourcePrefix,

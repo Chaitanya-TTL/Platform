@@ -22,6 +22,12 @@ public interface IPromptAssembler
         string? requestBrief = null,
         IReadOnlyList<FewShotPromptExample>? examples = null);
 
+    ModelRequest AssembleNarration(
+        ImpactAnswerRequest request,
+        ContextPackage context,
+        PromptBundle prompt,
+        ModelConfiguration configuration);
+
     ModelRequest AssembleMap(
         ImpactAnswerRequest request,
         ApplicationAnswerPack pack,
@@ -38,6 +44,7 @@ public interface IPromptAssembler
         ImpactAnswerRequest request,
         ContextPackage ledger,
         IReadOnlyList<AnswerCandidate> mapResults,
+        RelationshipAnswerCoverage relationshipCoverage,
         PromptBundle prompt,
         ModelConfiguration configuration);
 }

@@ -50,6 +50,34 @@ public sealed class RuntimeContractTests
     }
 
     [Fact]
+    public void FactEvidencePlan_OmitsOnlyAnAbsentRelationshipTraversal()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower) }
+        };
+        var plan = new FactEvidencePlan(true, [], ["windchill"], [], [], "fact-query");
+
+        var withoutTraversal = JsonSerializer.Serialize(plan, options);
+        var withTraversal = JsonSerializer.Serialize(
+            plan with
+            {
+                RelationshipTraversal = new FactEvidenceRelationshipTraversalPlan(
+                    "WC_SAP_PART_MATERIAL",
+                    "windchill",
+                    "part",
+                    "part-17",
+                    "sap",
+                    "material",
+                    ["sap.stock.blocked"])
+            },
+            options);
+
+        Assert.DoesNotContain("\"relationshipTraversal\":null", withoutTraversal);
+        Assert.Contains("\"relationshipTraversal\":{", withTraversal);
+    }
+
+    [Fact]
     public void ContextPackage_RoundTripsSchemaVersionsAndRequiredLists()
     {
         var original = new ContextPackage(
@@ -201,6 +229,81 @@ public sealed class RuntimeContractTests
         Assert.Equal("LABST", deserialized.SourceFieldName);
         Assert.Equal("decision-9", deserialized.AuthorizationDecisionId);
         Assert.Equal(["citation-17"], deserialized.CitationIds);
+    }
+
+    [Fact]
+    public void RelationshipResultEnvelope_RoundTripsTypeScriptShapeAndKeepsRelationshipPolicySeparate()
+    {
+        var original = RelationshipResult("complete");
+
+        var json = JsonSerializer.Serialize(original, ApiJsonOptions);
+        var deserialized = Deserialize<RelationshipResultEnvelope>(json);
+
+        Assert.Contains("\"source\":{\"application\":\"Windchill\",\"canonicalKind\":\"part\",\"canonicalId\":\"WT-PART-17\",\"nativeId\":\"PART-NATIVE-17\"}", json);
+        Assert.Contains("\"targets\":[{\"application\":\"SAP\",\"canonicalKind\":\"material\",\"canonicalId\":\"MAT-42\",\"nativeId\":\"MATERIAL-NATIVE-42\"}]", json);
+        Assert.Contains("\"policyEvidenceIds\":[\"policy-evidence-1\"]", json);
+        Assert.Contains("\"supportingEvidenceIds\":[\"record-evidence-1\"]", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.DoesNotContain(
+            "policy-evidence-1",
+            document.RootElement.GetProperty("recordResolution").GetRawText());
+        Assert.Equal(json, JsonSerializer.Serialize(deserialized, ApiJsonOptions));
+        Assert.Equal("WT-PART-17", deserialized.Source.CanonicalId);
+        Assert.Equal("MAT-42", Assert.Single(deserialized.Targets).CanonicalId);
+        Assert.Equal("MATERIAL-NATIVE-42", Assert.Single(deserialized.Targets).NativeId);
+        Assert.Equal(["MAT-42"], deserialized.RecordResolution.SelectedTargetIds);
+        Assert.Equal("materialNumber", Assert.Single(deserialized.RecordResolution.MatchFields).TargetProperty);
+        Assert.Equal("MAT-42", Assert.Single(deserialized.RecordResolution.Candidates).TargetEntityId);
+        Assert.Equal("fact-17", Assert.Single(deserialized.RetrievedFactIds).FactId);
+        Assert.Equal("STOCK-42", Assert.Single(deserialized.RetrievedFactIds).StockMetricEntityId);
+        Assert.Equal("approved-project-assumption", deserialized.Relationship.Basis);
+        Assert.Equal("exact-identity-field", deserialized.RecordResolution.Method);
+    }
+
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("partial")]
+    [InlineData("ambiguous")]
+    [InlineData("unresolved")]
+    [InlineData("no-fact")]
+    public void RelationshipResultCompleteness_RoundTripsEveryStatus(string status)
+    {
+        var envelope = RelationshipResult(status);
+
+        var json = JsonSerializer.Serialize(envelope, ApiJsonOptions);
+        var deserialized = Deserialize<RelationshipResultEnvelope>(json);
+
+        Assert.Equal(status, deserialized.Completeness.Status);
+        if (status == "unresolved")
+        {
+            Assert.Equal(
+                JsonValueKind.Null,
+                JsonDocument.Parse(json).RootElement.GetProperty("recordResolution")
+                    .GetProperty("score").ValueKind);
+        }
+        Assert.Equal(json, JsonSerializer.Serialize(deserialized, ApiJsonOptions));
+    }
+
+    [Fact]
+    public void FactEvidenceAndContextPackage_DefaultRelationshipResultsToEmpty()
+    {
+        var retrieval = new FactEvidenceRetrievalResult(
+            "investigation-1", 1, "source-v1", "ontology-v1", "decision-1", "request-1", "trace-1", []);
+        var context = new ContextPackage(
+            CreateRequestContext(),
+            "investigation-1",
+            "package-1",
+            "context-v1",
+            "compiler-v1",
+            "decision-1",
+            null,
+            new ImpactScope(new HashSet<string>(), 1, new HashSet<string>(), null),
+            [],
+            [],
+            []);
+
+        Assert.Empty(retrieval.RelationshipResults);
+        Assert.Empty(context.RelationshipResults);
     }
 
     [Fact]
@@ -414,6 +517,64 @@ public sealed class RuntimeContractTests
 
     private static RuntimeRequestContext CreateRequestContext() =>
         new("request-42", "4bf92f3577b34da6a3ce929d0e0e4736", "request-parent", "conversation-42");
+
+    private static RelationshipResultEnvelope RelationshipResult(string status)
+    {
+        var unresolved = status == "unresolved";
+        var ambiguous = status == "ambiguous";
+        var noFact = status == "no-fact";
+        var hasTarget = !unresolved && !ambiguous;
+        var candidates = hasTarget
+            ? new[]
+            {
+                new RelationshipResolutionCandidate(
+                    "MAT-42",
+                    0.96,
+                    new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber"),
+                    ["record-evidence-1"],
+                    "selected")
+            }
+            : Array.Empty<RelationshipResolutionCandidate>();
+        return new RelationshipResultEnvelope(
+            new RelationshipEntityReference("Windchill", "part", "WT-PART-17", "PART-NATIVE-17"),
+            new RelationshipResultMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "windchill-to-sap",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption",
+                ["policy-evidence-1"]),
+            hasTarget
+                ? [new RelationshipEntityReference("SAP", "material", "MAT-42", "MATERIAL-NATIVE-42")]
+                : [],
+            new RelationshipRecordResolution(
+                unresolved ? "none" : "exact-identity-field",
+                hasTarget ? ["MAT-42"] : [],
+                hasTarget ? [new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber")] : [],
+                unresolved ? null : 0.96,
+                candidates,
+                ambiguous ? "ambiguous" : "not-ambiguous",
+                "windchill-sap-v2"),
+            new RelationshipTraversal(
+                "part-material-stock-v1",
+                [],
+                [],
+                "investigation-1",
+                7,
+                "decision-9"),
+            hasTarget && !noFact
+                ? [new RelationshipRetrievedFactReference("fact-17", "STOCK-42", "sap.stock.quantity", "MAT-42", "STOCK-42")]
+                : [],
+            new RelationshipResultCompleteness(
+                status,
+                hasTarget ? 1 : 0,
+                hasTarget ? 1 : 0,
+                hasTarget && !noFact ? 1 : 0,
+                hasTarget && !noFact ? 1 : 0,
+                false,
+                status == "complete" ? null : $"reason-{status}"),
+            1.25);
+    }
 
     private static EngineeringFactEvidence EngineeringFactCandidate() =>
         new(

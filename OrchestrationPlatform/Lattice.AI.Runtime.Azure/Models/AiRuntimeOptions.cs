@@ -14,6 +14,10 @@ public sealed class AiRuntimeOptions
 
     public int MaxInputTokens { get; set; }
 
+    public int BroadAnswerMaxPromptTokens { get; set; } = 20_000;
+
+    public int WindchillSapNarrationMaxPromptTokens { get; set; } = 40_000;
+
     public int MaxConcurrentAnswerStages { get; set; } = 2;
 
     public bool EnableRequestBrief { get; set; } = true;
@@ -49,6 +53,17 @@ public sealed class AiRuntimeOptions
         if (MaxInputTokens < 1)
         {
             throw new InvalidOperationException("AiRuntime:MaxInputTokens must be greater than zero.");
+        }
+
+        if (BroadAnswerMaxPromptTokens is < 1 or > 20_000)
+        {
+            throw new InvalidOperationException("AiRuntime:BroadAnswerMaxPromptTokens must be between 1 and 20000.");
+        }
+
+        if (WindchillSapNarrationMaxPromptTokens is < 1 or > 40_000)
+        {
+            throw new InvalidOperationException(
+                "AiRuntime:WindchillSapNarrationMaxPromptTokens must be between 1 and 40000.");
         }
 
         if (MaxConcurrentAnswerStages < 1)

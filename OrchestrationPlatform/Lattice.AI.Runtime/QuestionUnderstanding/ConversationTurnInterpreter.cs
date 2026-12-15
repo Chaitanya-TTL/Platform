@@ -8,7 +8,7 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
     : IConversationTurnInterpreter
 {
     private static readonly Regex ExplicitIdentifier = new(
-        @"(?<![A-Z0-9_-])(?:REQ|R)-\d+(?![A-Z0-9_-])",
+        @"(?<![A-Z0-9_-])(?:(?:REQ|R)-\d+|OR:wt\.part\.WTPart:[A-Z0-9._:-]+)(?![A-Z0-9._:-])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex ImpactIntent = new(
@@ -66,7 +66,11 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
 
         var question = input.Question ?? string.Empty;
         var identifiers = ExplicitIdentifier.Matches(question)
-            .Select(match => match.Value.ToUpperInvariant())
+            .Select(match => match.Value.StartsWith(
+                    "OR:wt.part.WTPart:",
+                    StringComparison.OrdinalIgnoreCase)
+                ? match.Value
+                : match.Value.ToUpperInvariant())
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
@@ -184,6 +188,7 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
     private static ConversationTurnType Classify(string question, IReadOnlyList<string> identifiers)
     {
         if (ClarificationResponseIntent.IsMatch(question)) return ConversationTurnType.ClarificationResponse;
+        if (identifiers.Count > 0) return ConversationTurnType.NewImpactQuestion;
         if (OwnershipIntent.IsMatch(question)) return ConversationTurnType.FollowUpOwnershipQuestion;
         if (ComparisonIntent.IsMatch(question)) return ConversationTurnType.FollowUpComparison;
         if (ExplanationIntent.IsMatch(question)) return ConversationTurnType.FollowUpExplanation;

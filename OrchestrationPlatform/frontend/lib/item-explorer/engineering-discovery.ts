@@ -1,4 +1,5 @@
 import type { EnterpriseSource, ItemSearchCandidate, MatchType, SearchMode, SourceSearchResult } from "@/types/item-explorer";
+import { getSourceSearchTimeoutMs, SOURCE_SEARCH_TIMEOUT_GRACE_MS } from "@/features/lattice-next/discovery/capability-matrix";
 import { result } from "./server";
 
 type ApiCandidate = {
@@ -25,7 +26,6 @@ type ApiOutcome = {
 type ApiDiscoveryResult = { sources?: ApiOutcome[] };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5212/api";
-const timeoutMs = 30_000;
 
 function matchType(category: string | undefined): MatchType {
   switch (category) {
@@ -67,6 +67,7 @@ export async function searchEngineeringSource(source: EnterpriseSource, query: s
   const started = Date.now();
   if (!query) return Response.json(result(source, "failed", 0, { error: "Enter a product name or ID." }), { status: 400 });
   const requestId = crypto.randomUUID();
+  const sourceTimeoutMs = getSourceSearchTimeoutMs(source);
   const body = {
     schemaVersion: "1.0",
     requestId,
@@ -79,7 +80,7 @@ export async function searchEngineeringSource(source: EnterpriseSource, query: s
       identifierType: mode === "item-id" ? "product-id" : "product-name",
     },
     resultLimitPerSource: limit,
-    timeoutPolicy: { timeoutMs, perSourceTimeoutMs: timeoutMs },
+    timeoutPolicy: { timeoutMs: sourceTimeoutMs, perSourceTimeoutMs: sourceTimeoutMs },
     initiatedAt: new Date().toISOString(),
   };
   try {
@@ -88,7 +89,7 @@ export async function searchEngineeringSource(source: EnterpriseSource, query: s
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(getSourceSearchTimeoutMs(source, SOURCE_SEARCH_TIMEOUT_GRACE_MS)),
     });
     const payload = await response.json() as ApiDiscoveryResult;
     const outcome = payload.sources?.[0];

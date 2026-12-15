@@ -61,6 +61,7 @@ The model endpoint and deployment use the same environment-variable names as the
 | `AiRuntime__TimeoutSeconds` | Request timeout; default `45`, valid range `1`–`120`. |
 | `AiRuntime__MaxOutputTokens` | Maximum output tokens; default `1024`, valid range `1`–`8192`. |
 | `AiRuntime__MaxInputTokens` | Optional in Development; defaults to `128000` for the configured GPT-4o-mini deployment and is used to split the complete approved evidence set into model-sized stages. An explicit value is respected. Production requires a deployment-specific allowance. |
+| `AiRuntime__WindchillSapNarrationMaxPromptTokens` | Maximum input tokens for WC→SAP impact narration; defaults to `40000`, valid range `1`–`40000`. The configured model input allowance minus reserved output tokens remains the hard limit. |
 | `AiRuntime__MaxConcurrentAnswerStages` | Maximum answer stages executed concurrently; defaults to `2`, must be at least `1`. Set to `1`, `2`, or `4` for matched concurrency comparisons. |
 | `AiRuntime__EnableRequestBrief` | Enables the optional request-brief model call for requests with conversation history; defaults to `true`. Set to `false` for an ablation; the original question, selected history, and answer-generation path remain enabled. |
 

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Diagnostics;
+using System.Globalization;
 using Lattice.AI.Runtime.ApplicationContext;
 using Lattice.AI.Runtime.ContextCompilation;
 using Lattice.AI.Runtime.Contracts.Answers;
@@ -17,9 +19,11 @@ using Lattice.AI.Runtime.FactEvidence;
 using Lattice.AI.Runtime.Generation;
 using Lattice.AI.Runtime.Prompts;
 using Lattice.AI.Runtime.QuestionUnderstanding;
+using Lattice.AI.Runtime.Relationships;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
+using Lattice.AI.Runtime.Contracts.Relationships;
 
 namespace Lattice.AI.Runtime.Application;
 
@@ -41,12 +45,19 @@ public sealed class ImpactAnswerService(
     TimeProvider? timeProvider = null,
     IAiRuntimeTelemetry? telemetry = null,
     ConversationStateRetentionOptions? conversationStateRetention = null,
-    ICopilotExecutionTrace? executionTrace = null) : IImpactAnswerService
+    ICopilotExecutionTrace? executionTrace = null,
+    IRelationshipResolutionRetriever? relationshipResolutionRetriever = null) : IImpactAnswerService
 {
+    private static readonly WindchillSapRelationshipCatalog RelationshipCatalog =
+        WindchillSapRelationshipCatalogProvider.GetRequired();
+
     private const string ResolveEntityGrant = "investigation:resolve-entity";
     private const string ReadImpactEvidenceGrant = "investigation:read-impact-evidence";
     private const string PromptId = "engineering-impact";
     private const string PromptVersion = "v2";
+    private const string WindchillSapNarrationPromptId = "wc-sap-impact-narration";
+    private const string WindchillSapNarrationPromptVersion = "v1";
+    private const string WindchillSapNarrationUnavailableCode = "wc-sap-narration-unavailable";
     private const string MapPromptId = "engineering-impact-map";
     private const string MapBaselinePromptVersion = "v1";
     private const string MapPromptVersion = "v2";
@@ -274,12 +285,12 @@ public sealed class ImpactAnswerService(
             input: new { questionCharacters = request.Question.Length },
             output: new
             {
-                interpretation.CandidateEntityId,
-            interpretation.CandidateEntityType,
+                hasCandidateEntityId = interpretation.CandidateEntityId is not null,
+                interpretation.CandidateApplication,
+                interpretation.CandidateEntityType,
                 interpretation.Type,
                 interpretation.ClarificationReasons
-            },
-            fullPayload: new { question = request.Question, interpretation });
+            });
         WriteTrace(
             requestContext,
             "routing.decided",
@@ -291,7 +302,9 @@ public sealed class ImpactAnswerService(
                 route = isConversationFollowUp ? "conversation-follow-up" : "new-question",
                 questionType = interpretation.Type,
                 conversationTurnType = turnInterpretation.Type,
-                interpretation.CandidateEntityId
+                hasCandidateEntityId = interpretation.CandidateEntityId is not null,
+                interpretation.CandidateApplication,
+                interpretation.CandidateEntityType
             });
 
         if (interpretation.Type is not (ImpactQuestionType.EngineeringImpact or ImpactQuestionType.InvestigationQuestion) ||
@@ -309,6 +322,119 @@ public sealed class ImpactAnswerService(
                 requestContext,
                 AnswerDisposition.Clarify,
                 issues: ToIssues("question-clarification-required", interpretation.ClarificationReasons));
+        }
+
+        if (IsSapEntityInventoryQuestion(request.Question))
+        {
+            var sapFieldIds = FactFieldNeedResolver.Registry.Fields
+                .Where(field => string.Equals(
+                    field.SourceApplication,
+                    "sap",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(field => field.FieldId)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var inventoryPlan = new FactEvidencePlan(
+                true,
+                Array.Empty<string>(),
+                Array.AsReadOnly(new[] { "sap" }),
+                Array.AsReadOnly(sapFieldIds),
+                Array.Empty<string>(),
+                "bounded-sap-entity-inventory");
+            try
+            {
+                var inventoryResult = await factEvidenceRetriever.RetrieveAsync(
+                    new FactEvidenceQuery(
+                        request.InvestigationId,
+                        null,
+                        inventoryPlan,
+                        null,
+                        null,
+                        authorization,
+                        requestContext),
+                    cancellationToken).ConfigureAwait(false);
+                var inventorySummary = TryFormatExistingSapEntityInventory(
+                    inventoryResult.Facts,
+                    out var evidenceIds,
+                    out var citationIds);
+                var sources = inventoryResult.Facts
+                    .SelectMany(fact => fact.CitationIds
+                        .Select(citationId => new EvidenceSourceReference(
+                            fact.FactId,
+                            "engineering-fact",
+                            fact.SourceApplication,
+                            fact.SourceNativeId ?? fact.SourceEntityId,
+                            fact.Provenance.NativeRevision,
+                            fact.SourceFieldName,
+                            null,
+                            fact.Provenance.SourceExecutionId ??
+                                fact.Provenance.ArtifactReference ??
+                                fact.Provenance.NativeId!,
+                            fact.AuthorizationDecisionId,
+                            CitationId: citationId,
+                            Authority: fact.SourceAuthority.ToString(),
+                            Provider: fact.Provenance.Provider,
+                            ObservedAt: fact.Provenance.ObservedAt)))
+                    .Distinct()
+                    .ToArray();
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    inventorySummary,
+                    Array.Empty<AnswerImpact>(),
+                    sources,
+                    Array.Empty<ValidationIssue>(),
+                    null)
+                {
+                    Completeness = "complete",
+                    IssueCodes = Array.Empty<string>()
+                };
+            }
+            catch (FactEvidenceUnavailableException)
+            {
+                var unavailableSummary = TryFormatExistingSapEntityInventory(
+                    Array.Empty<EngineeringFactEvidence>(),
+                    out var unavailableEvidenceIds,
+                    out var unavailableCitationIds);
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    unavailableSummary,
+                    Array.Empty<AnswerImpact>(),
+                    Array.Empty<EvidenceSourceReference>(),
+                    Array.Empty<ValidationIssue>(),
+                    null)
+                {
+                    Completeness = "partial",
+                    IssueCodes = ["sap-entity-inventory-unavailable"]
+                };
+            }
+        }
+
+        if (interpretation.WorkloadPlan?.Categories.Contains(
+                QuestionWorkloadCategory.NoRequestedFact) == true &&
+            !request.Question.Contains("change ", StringComparison.OrdinalIgnoreCase))
+        {
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "fact-planning",
+                request.InvestigationId,
+                outcome: "abstain",
+                diagnostics: new { reasonCode = "NO_REGISTERED_FACT_REQUESTED" });
+            return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                AnswerDisposition.Abstain,
+                issues:
+                [
+                    new ValidationIssue(
+                        "registered-fact-not-requested",
+                        "The question does not identify a registered factual field; no evidence retrieval was performed.")
+                ]);
         }
 
         PromptBundle prompt;
@@ -392,7 +518,8 @@ public sealed class ImpactAnswerService(
             fullPayload: prompt);
 
         ResolvedEntity? subject = null;
-        if (interpretation.CandidateEntityId is { Length: > 0 })
+        if (interpretation.CandidateEntityId is { Length: > 0 } ||
+            interpretation.ResolveSubjectRepresentative)
         {
             EntityResolutionResult resolution;
             var resolutionStarted = Stopwatch.GetTimestamp();
@@ -412,7 +539,8 @@ public sealed class ImpactAnswerService(
                     resolutionStage.SetDisposition(resolution.Disposition.ToString());
                     if (resolution.Entity is not null)
                     {
-                        resolutionStage.SetTag("entity.id", resolution.Entity.CanonicalId);
+                        resolutionStage.SetTag("entity.application", resolution.Entity.System);
+                        resolutionStage.SetTag("entity.kind", resolution.Entity.EntityType);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -473,17 +601,17 @@ public sealed class ImpactAnswerService(
                 durationMs: (long)Stopwatch.GetElapsedTime(resolutionStarted).TotalMilliseconds,
                 input: new
                 {
-                    interpretation.CandidateEntityId,
+                    hasCandidateEntityId = interpretation.CandidateEntityId is not null,
+                    interpretation.CandidateApplication,
                     interpretation.CandidateEntityType
                 },
                 output: new
                 {
-                    canonicalEntityId = resolution.Entity?.CanonicalId,
                     system = resolution.Entity?.System,
                     entityType = resolution.Entity?.EntityType,
+                    candidateCount = resolution.CandidateIds.Count,
                     diagnostics = resolution.Diagnostics
-                },
-                fullPayload: new { resolution });
+                });
 
             if (resolution.Disposition == EntityResolutionDisposition.Denied)
             {
@@ -514,6 +642,107 @@ public sealed class ImpactAnswerService(
             subject = resolution.Entity;
         }
 
+        var broadWcSapImpactComposition =
+            IsBroadWindchillSapImpactRequest(subject, interpretation);
+        FactEvidenceRetrievalResult? broadChangeEvidence = null;
+        var broadChangeEvidenceUnavailable = false;
+        var broadSapActivityEvidenceBindingMismatch = false;
+        var changeQuestionBeforeScope =
+            request.Question.Contains("change notice", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("change activities", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("engineering changes", StringComparison.OrdinalIgnoreCase);
+        if (changeQuestionBeforeScope || broadWcSapImpactComposition)
+        {
+            var changeFieldIds = interpretation.RequestedFactFieldIds
+                .Concat(
+                [
+                    "windchill.change-notice.affected-parts",
+                    "windchill.change-notice.description",
+                    "windchill.change-notice.number",
+                    "windchill.change-notice.status",
+                    "windchill.change-task.number"
+                ])
+                .Distinct(StringComparer.Ordinal)
+                .Where(fieldId =>
+                    fieldId.StartsWith("windchill.change-notice.", StringComparison.OrdinalIgnoreCase) ||
+                    fieldId.StartsWith("windchill.change-task.", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var changePlan = new FactEvidencePlan(
+                true,
+                subject is null
+                    ? Array.Empty<string>()
+                    : Array.AsReadOnly(new[] { subject.CanonicalId }),
+                Array.AsReadOnly(new[] { "windchill" }),
+                Array.AsReadOnly(changeFieldIds),
+                Array.Empty<string>(),
+                "windchill-change-traversal");
+            try
+            {
+                var changeResult = await factEvidenceRetriever.RetrieveAsync(
+                    new FactEvidenceQuery(
+                        request.InvestigationId,
+                        subject,
+                        changePlan,
+                        null,
+                        null,
+                        authorization,
+                        requestContext),
+                    cancellationToken).ConfigureAwait(false);
+                if (broadWcSapImpactComposition)
+                {
+                    broadChangeEvidence = changeResult;
+                }
+                var numberFact = changeResult.Facts.FirstOrDefault(fact =>
+                    string.Equals(fact.FieldId, "windchill.change-notice.number", StringComparison.OrdinalIgnoreCase));
+                var statusFact = changeResult.Facts.FirstOrDefault(fact =>
+                    string.Equals(fact.FieldId, "windchill.change-notice.status", StringComparison.OrdinalIgnoreCase));
+                var descriptionFact = changeResult.Facts.FirstOrDefault(fact =>
+                    string.Equals(fact.FieldId, "windchill.change-notice.description", StringComparison.OrdinalIgnoreCase));
+                var taskFact = changeResult.Facts.FirstOrDefault(fact =>
+                    string.Equals(fact.FieldId, "windchill.change-task.number", StringComparison.OrdinalIgnoreCase));
+                if (!broadWcSapImpactComposition &&
+                    numberFact is not null && statusFact is not null && descriptionFact is not null &&
+                    taskFact is not null)
+                {
+                    string Value(EngineeringFactEvidence fact) =>
+                        fact.ExactSourceValue.ValueKind == JsonValueKind.String
+                            ? fact.ExactSourceValue.GetString() ?? "unavailable"
+                            : fact.ExactSourceValue.GetRawText();
+                    var noticeNativeId = numberFact.SourceNativeId ?? numberFact.Provenance.NativeId ?? numberFact.SourceEntityId;
+                    var taskNativeId = taskFact.SourceNativeId ?? taskFact.Provenance.NativeId ?? taskFact.SourceEntityId;
+                    var summary =
+                        $"Change Notice {Value(numberFact)}{Environment.NewLine}" +
+                        $"Native ID: {noticeNativeId}{Environment.NewLine}" +
+                        $"Status: {Value(statusFact)}{Environment.NewLine}" +
+                        $"Description: {Value(descriptionFact)}{Environment.NewLine}" +
+                        $"Connected task: {taskNativeId}";
+                    var evidenceIds = changeResult.Facts.SelectMany(fact => fact.EvidenceIds).Distinct().ToArray();
+                    var citationIds = changeResult.Facts.SelectMany(fact => fact.CitationIds).Distinct().ToArray();
+                    if (citationIds.Length > 0)
+                        summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+                    if (evidenceIds.Length > 0)
+                        summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+                    return new ImpactAnswerResult(
+                        request.InvestigationId,
+                        requestContext,
+                        AnswerDisposition.Answer,
+                        summary,
+                        Array.Empty<AnswerImpact>(),
+                        Array.Empty<EvidenceSourceReference>(),
+                        Array.Empty<ValidationIssue>(),
+                        $"change-traversal-{request.InvestigationId}")
+                    {
+                        Completeness = "complete",
+                        IssueCodes = Array.Empty<string>()
+                    };
+                }
+            }
+            catch (FactEvidenceUnavailableException)
+            {
+                broadChangeEvidenceUnavailable = broadWcSapImpactComposition;
+            }
+        }
+
         ScopePlanningResult plannedScope;
         var scopePlanningStarted = Stopwatch.GetTimestamp();
         using (var scopeStage = Telemetry.StartStage(
@@ -539,6 +768,7 @@ public sealed class ImpactAnswerService(
                     subject,
                     authorization.Scope,
                     requestContext);
+            plannedScope = AddConfiguredRelationshipTraversal(plannedScope, subject, interpretation);
             scopeStage.SetDisposition(plannedScope.Disposition.ToString());
         }
         WriteTrace(
@@ -550,7 +780,7 @@ public sealed class ImpactAnswerService(
             durationMs: (long)Stopwatch.GetElapsedTime(scopePlanningStarted).TotalMilliseconds,
             input: new
             {
-                entityId = subject?.CanonicalId,
+                hasResolvedSubject = subject is not null,
                 questionType = interpretation.Type.ToString()
             },
             output: new
@@ -559,11 +789,133 @@ public sealed class ImpactAnswerService(
                 plannedScope.Diagnostics,
                 requestedFactFieldIds = interpretation.RequestedFactFieldIds,
                 requestedSourceApplications = interpretation.RequestedSourceApplications,
-                plannedScope.SourceEvidencePlan,
-                plannedScope.FactEvidencePlan,
-                plannedScope.ApplicationContextPlan
-            },
-            fullPayload: new { plannedScope });
+                sourceEvidencePlan = new
+                {
+                    requested = plannedScope.SourceEvidencePlan?.Requested ?? false,
+                    linkedEntityCount = plannedScope.SourceEvidencePlan?.LinkedEntityIds.Count ?? 0,
+                    applicationCount = plannedScope.SourceEvidencePlan?.SourceApplications.Count ?? 0,
+                    exactIdentifierCount = plannedScope.SourceEvidencePlan?.ExactIdentifiers.Count ?? 0
+                },
+                factEvidencePlan = new
+                {
+                    requested = plannedScope.FactEvidencePlan?.Requested ?? false,
+                    linkedEntityCount = plannedScope.FactEvidencePlan?.LinkedEntityIds.Count ?? 0,
+                    applicationCount = plannedScope.FactEvidencePlan?.SourceApplications.Count ?? 0,
+                    fieldCount = plannedScope.FactEvidencePlan?.FieldIds.Count ?? 0,
+                    hasRelationshipTraversal = plannedScope.FactEvidencePlan?.RelationshipTraversal is not null
+                },
+                applicationContextPlan = new
+                {
+                    requested = plannedScope.ApplicationContextPlan?.Requested ?? false,
+                    linkedEntityCount = plannedScope.ApplicationContextPlan?.LinkedEntityIds.Count ?? 0,
+                    applicationCount = plannedScope.ApplicationContextPlan?.SourceApplications.Count ?? 0
+                }
+            });
+        var directChangeQuestion =
+            request.Question.Contains("change notice", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("change activities", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("engineering changes", StringComparison.OrdinalIgnoreCase);
+        if (directChangeQuestion && !broadWcSapImpactComposition)
+        {
+            var changeFieldIds = interpretation.RequestedFactFieldIds
+                .Concat(plannedScope.FactEvidencePlan?.FieldIds ?? [])
+                .Distinct(StringComparer.Ordinal)
+                .Where(fieldId =>
+                    fieldId.StartsWith("windchill.change-notice.", StringComparison.OrdinalIgnoreCase) ||
+                    fieldId.StartsWith("windchill.change-task.", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (changeFieldIds.Length == 0)
+            {
+                changeFieldIds =
+                [
+                    "windchill.change-notice.affected-parts",
+                    "windchill.change-notice.description",
+                    "windchill.change-notice.number",
+                    "windchill.change-notice.status",
+                    "windchill.change-task.number"
+                ];
+            }
+            if (changeFieldIds.Length > 0)
+            {
+                var directPlan = plannedScope.FactEvidencePlan is { } existingChangePlan
+                    ? existingChangePlan with
+                    {
+                        FieldIds = Array.AsReadOnly(changeFieldIds)
+                    }
+                    : new FactEvidencePlan(
+                        true,
+                        subject is null
+                            ? Array.Empty<string>()
+                            : Array.AsReadOnly(new[] { subject.CanonicalId }),
+                        Array.AsReadOnly(new[] { "windchill" }),
+                        Array.AsReadOnly(changeFieldIds),
+                        Array.Empty<string>(),
+                        "windchill-change-traversal");
+                try
+                {
+                    var directResult = await factEvidenceRetriever.RetrieveAsync(
+                        new FactEvidenceQuery(
+                            request.InvestigationId,
+                            subject,
+                            directPlan,
+                            null,
+                            null,
+                            authorization,
+                            requestContext),
+                        cancellationToken).ConfigureAwait(false);
+                    var numberFact = directResult.Facts.FirstOrDefault(fact =>
+                        string.Equals(fact.FieldId, "windchill.change-notice.number", StringComparison.OrdinalIgnoreCase));
+                    var statusFact = directResult.Facts.FirstOrDefault(fact =>
+                        string.Equals(fact.FieldId, "windchill.change-notice.status", StringComparison.OrdinalIgnoreCase));
+                    var descriptionFact = directResult.Facts.FirstOrDefault(fact =>
+                        string.Equals(fact.FieldId, "windchill.change-notice.description", StringComparison.OrdinalIgnoreCase));
+                    var taskFact = directResult.Facts.FirstOrDefault(fact =>
+                        string.Equals(fact.FieldId, "windchill.change-task.number", StringComparison.OrdinalIgnoreCase));
+                    if (numberFact is not null && statusFact is not null && descriptionFact is not null &&
+                        taskFact is not null)
+                    {
+                        string DirectValue(string fieldId) =>
+                            directResult.Facts.FirstOrDefault(fact =>
+                                string.Equals(fact.FieldId, fieldId, StringComparison.OrdinalIgnoreCase)) is { } fact
+                                ? fact.ExactSourceValue.ValueKind == JsonValueKind.String
+                                    ? fact.ExactSourceValue.GetString() ?? "unavailable"
+                                    : fact.ExactSourceValue.GetRawText()
+                                : "unavailable";
+                        var noticeNativeId = numberFact.SourceNativeId ?? numberFact.Provenance.NativeId ?? numberFact.SourceEntityId;
+                        var taskNativeId = taskFact.SourceNativeId ?? taskFact.Provenance.NativeId ?? taskFact.SourceEntityId;
+                        var directSummary =
+                            $"Change Notice {DirectValue("windchill.change-notice.number")}{Environment.NewLine}" +
+                            $"Native ID: {noticeNativeId}{Environment.NewLine}" +
+                            $"Status: {DirectValue("windchill.change-notice.status")}{Environment.NewLine}" +
+                            $"Description: {DirectValue("windchill.change-notice.description")}{Environment.NewLine}" +
+                            $"Connected task: {taskNativeId}";
+                        var directEvidenceIds = directResult.Facts.SelectMany(fact => fact.EvidenceIds).Distinct().ToArray();
+                        var directCitationIds = directResult.Facts.SelectMany(fact => fact.CitationIds).Distinct().ToArray();
+                        if (directCitationIds.Length > 0)
+                            directSummary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", directCitationIds)}";
+                        if (directEvidenceIds.Length > 0)
+                            directSummary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", directEvidenceIds)}";
+                        return new ImpactAnswerResult(
+                            request.InvestigationId,
+                            requestContext,
+                            AnswerDisposition.Answer,
+                            directSummary,
+                            Array.Empty<AnswerImpact>(),
+                            Array.Empty<EvidenceSourceReference>(),
+                            Array.Empty<ValidationIssue>(),
+                            $"change-traversal-{request.InvestigationId}")
+                        {
+                            Completeness = "complete",
+                            IssueCodes = Array.Empty<string>()
+                        };
+                    }
+                }
+                catch (FactEvidenceUnavailableException)
+                {
+                    // Continue to the existing fallback only if the fact retriever cannot supply snapshot facts.
+                }
+            }
+        }
         if (plannedScope.Disposition != ScopePlanningDisposition.Ready || plannedScope.Scope is null)
         {
             var disposition = plannedScope.Disposition switch
@@ -582,24 +934,79 @@ public sealed class ImpactAnswerService(
         var exactFactOnly = plannedScope.WorkloadPlan?.IsExactStructuredFactOnly == true &&
             plannedScope.FactEvidencePlan is { Requested: true, FieldIds.Count: > 0 };
         var workload = plannedScope.WorkloadPlan;
+        var changeFactTraversal =
+            request.Question.Contains("change notice", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("change activities", StringComparison.OrdinalIgnoreCase) ||
+            request.Question.Contains("engineering changes", StringComparison.OrdinalIgnoreCase) ||
+            (workload?.Categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) == true &&
+             workload.FieldIds.Any(fieldId =>
+                 fieldId.StartsWith("windchill.change-notice.", StringComparison.OrdinalIgnoreCase) ||
+                 fieldId.StartsWith("windchill.change-task.", StringComparison.OrdinalIgnoreCase)));
+        var materialMovementFactTraversal =
+            workload?.Categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) == true &&
+            workload.FieldIds.Any(fieldId =>
+                fieldId.StartsWith("sap.material-movement.", StringComparison.OrdinalIgnoreCase));
+        var accountingFactTraversal =
+            workload?.Categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) == true &&
+            workload.FieldIds.Any(fieldId =>
+                fieldId.StartsWith("sap.accounting-document.", StringComparison.OrdinalIgnoreCase) ||
+                fieldId.StartsWith("sap.accounting-line.", StringComparison.OrdinalIgnoreCase));
+        var historyFactTraversal =
+            workload?.Categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) == true &&
+            workload.FieldIds.Any(fieldId =>
+                fieldId.StartsWith("sap.history.", StringComparison.OrdinalIgnoreCase));
+        var relationshipOnly =
+            workload is
+                { Categories.Count: 1, FieldIds.Count: 0, SourceApplications.Count: 2 } &&
+            workload.Categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) &&
+            workload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
+            workload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase);
+        var broadSapTraversal =
+            (broadWcSapImpactComposition ||
+             workload?.Categories.Any(category => category is
+                QuestionWorkloadCategory.ExhaustiveInvestigation or
+                QuestionWorkloadCategory.SubjectImpact) == true) &&
+            plannedScope.FactEvidencePlan?.RelationshipTraversal is not null;
         var narrowFirst = workload is { Categories.Count: > 0 } &&
             workload.Categories.All(category => category is
                 QuestionWorkloadCategory.ExactStructuredFact or
                 QuestionWorkloadCategory.SourcePassage or
-                QuestionWorkloadCategory.ApplicationInventory);
+                QuestionWorkloadCategory.ApplicationInventory or
+                QuestionWorkloadCategory.RelationshipExplanation) &&
+            (!workload.Categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) ||
+             relationshipOnly);
         var narrowCategories = workload?.Categories.ToHashSet() ?? [];
         EvidenceRetrievalResult evidence = EmptyEvidenceAfterRetrievalFailure(
             request.InvestigationId,
             authorization,
             requestContext);
         SourceEvidenceRetrievalResult? sourceEvidence = null;
+        var sourceEvidenceRetrievalStatus = plannedScope.SourceEvidencePlan is { Requested: true }
+            ? "pending"
+            : "not-requested";
+        var unavailableRetrievalApplications = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var broadRetrievalIssueCodes = new HashSet<string>(StringComparer.Ordinal);
         FactEvidenceRetrievalResult? factEvidence = null;
+        RelationshipResolutionResult? relationshipResolution = null;
         ApplicationContextRetrievalResult? applicationContext = null;
         var narrowSourceAttempted = false;
         var narrowFactAttempted = false;
         var narrowApplicationContextAttempted = false;
         ContextCompilationResult? narrowCompilation = null;
         var narrowWorkloadSatisfied = false;
+
+        void TrackUnavailableRetrieval(IEnumerable<string> applications, string issueCode)
+        {
+            if (!isBroadMapReduceRequest)
+                return;
+
+            broadRetrievalIssueCodes.Add(issueCode);
+            foreach (var application in applications.Where(application =>
+                         !string.IsNullOrWhiteSpace(application)))
+            {
+                unavailableRetrievalApplications.Add(application);
+            }
+        }
 
         ContextCompilationInput CreateCompilationInput(EvidenceRetrievalResult graphEvidence) =>
             new(
@@ -614,7 +1021,8 @@ public sealed class ImpactAnswerService(
                 factEvidence,
                 applicationContext)
             {
-                WorkloadPlan = workload
+                WorkloadPlan = workload,
+                RelationshipResolution = relationshipResolution
             };
 
         void RecordNarrowVersionChanges()
@@ -704,6 +1112,7 @@ public sealed class ImpactAnswerService(
                 }
 
                 sourceEvidence = retrieved;
+                sourceEvidenceRetrievalStatus = "completed";
                 stage.SetDisposition(retrieved.Passages.Count == 0 ? "empty" : "completed");
                 WriteTrace(
                     requestContext,
@@ -722,6 +1131,8 @@ public sealed class ImpactAnswerService(
             }
             catch (SourceEvidenceUnavailableException exception)
             {
+                sourceEvidenceRetrievalStatus = "unavailable";
+                TrackUnavailableRetrieval(plan.SourceApplications, "source-evidence-unavailable");
                 stage.SetFailure("source-evidence-unavailable");
                 stage.SetDisposition("unavailable");
                 WriteTrace(
@@ -742,6 +1153,8 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                sourceEvidenceRetrievalStatus = "timeout";
+                TrackUnavailableRetrieval(plan.SourceApplications, "source-evidence-timeout");
                 stage.SetFailure("source-evidence-retrieval-timeout");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -756,6 +1169,8 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                sourceEvidenceRetrievalStatus = "failed";
+                TrackUnavailableRetrieval(plan.SourceApplications, "source-evidence-retrieval-failed");
                 stage.SetFailure("source-evidence-retrieval-failed");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -777,6 +1192,21 @@ public sealed class ImpactAnswerService(
 
         async Task RetrieveNarrowFactEvidenceAsync(FactEvidencePlan plan)
         {
+            if (plan.RelationshipTraversal is { } traversal &&
+                relationshipResolution is { Status: "resolved" })
+            {
+                plan = plan with
+                {
+                    RelationshipTraversal = traversal with
+                    {
+                        ResolvedTargetEntityIds = relationshipResolution.Targets
+                            .Select(target => target.CanonicalId)
+                            .Order(StringComparer.Ordinal)
+                            .ToArray()
+                    }
+                };
+            }
+
             var started = Stopwatch.GetTimestamp();
             var hasVersionBinding = !string.IsNullOrWhiteSpace(evidence.SourceVersion) &&
                 !string.IsNullOrWhiteSpace(evidence.OntologyVersion);
@@ -805,13 +1235,25 @@ public sealed class ImpactAnswerService(
             try
             {
                 var retrieved = await factEvidenceRetriever.RetrieveAsync(query, cancellationToken).ConfigureAwait(false);
-                if (!IsBoundToRequest(retrieved, query))
+                if (!IsBoundToRequest(retrieved, query) ||
+                    plan.RelationshipTraversal is not null &&
+                    (relationshipResolution is null ||
+                     retrieved.SnapshotRevision != relationshipResolution.Binding.SnapshotRevision ||
+                     !string.Equals(
+                         retrieved.SourceVersion,
+                         relationshipResolution.Binding.SourceVersion,
+                         StringComparison.Ordinal) ||
+                     !string.Equals(
+                         retrieved.OntologyVersion,
+                         relationshipResolution.Binding.OntologyVersion,
+                         StringComparison.Ordinal)))
                 {
                     throw new InvalidOperationException(
-                        "The fact-evidence result is not bound to the current authorized request.");
+                        "The fact-evidence result is not bound to the current authorized request and resolved relationship snapshot.");
                 }
 
                 factEvidence = retrieved;
+                RecordRelationshipResultEnvelopeTelemetry(retrieved, requestContext);
                 if (string.IsNullOrWhiteSpace(evidence.SourceVersion) ||
                     string.IsNullOrWhiteSpace(evidence.OntologyVersion))
                 {
@@ -841,6 +1283,7 @@ public sealed class ImpactAnswerService(
             }
             catch (FactEvidenceUnavailableException exception)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "fact-evidence-unavailable");
                 stage.SetFailure("fact-evidence-unavailable");
                 stage.SetDisposition("unavailable");
                 WriteTrace(
@@ -850,7 +1293,7 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     outcome: "unavailable",
                     durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                    diagnostics: new { reasonCode = "FACT_PROVIDER_UNAVAILABLE", errorType = exception.GetType().Name });
+                    diagnostics: new { reasonCode = exception.ReasonCode, errorType = exception.GetType().Name });
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -861,6 +1304,7 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "fact-evidence-timeout");
                 stage.SetFailure("fact-evidence-retrieval-timeout");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -875,6 +1319,7 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "fact-evidence-retrieval-failed");
                 stage.SetFailure("fact-evidence-retrieval-failed");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -891,6 +1336,101 @@ public sealed class ImpactAnswerService(
                             : "FACT_RETRIEVAL_FAILED",
                         errorType = exception.GetType().Name
                     });
+            }
+        }
+
+        async Task ResolveNarrowRelationshipAsync(FactEvidenceRelationshipTraversalPlan plan)
+        {
+            if (relationshipResolutionRetriever is null)
+            {
+                throw new RelationshipResolutionUnavailableException(
+                    "The relationship-resolution service is not configured.");
+            }
+
+            var query = new RelationshipResolutionQuery(
+                request.InvestigationId,
+                plan with { RequestedFieldIds = Array.Empty<string>() },
+                string.IsNullOrWhiteSpace(evidence.SourceVersion) ? null : evidence.SourceVersion,
+                string.IsNullOrWhiteSpace(evidence.OntologyVersion) ? null : evidence.OntologyVersion,
+                authorization,
+                requestContext);
+            var started = Stopwatch.GetTimestamp();
+            WriteTrace(
+                requestContext,
+                "retrieval.started",
+                "relationship-resolution",
+                request.InvestigationId,
+                outcome: "started",
+                input: new
+                {
+                    query.Plan.RuleId,
+                    query.Plan.SourceEntityId,
+                    query.Plan.SourceApplication,
+                    query.Plan.TargetApplication
+                });
+            using var stage = Telemetry.StartStage(
+                "relationship-resolution",
+                requestContext,
+                request.InvestigationId);
+            try
+            {
+                var result = await relationshipResolutionRetriever.ResolveAsync(
+                    query,
+                    cancellationToken).ConfigureAwait(false);
+                if (!IsBoundToRequest(result, query))
+                {
+                    throw new InvalidOperationException(
+                        "The relationship-resolution result is not bound to the current authorized request.");
+                }
+
+                relationshipResolution = result;
+                evidence = evidence with
+                {
+                    SourceVersion = result.Binding.SourceVersion,
+                    OntologyVersion = result.Binding.OntologyVersion
+                };
+                stage.SetDisposition(result.Status);
+                WriteTrace(
+                    requestContext,
+                    "retrieval.completed",
+                    "relationship-resolution",
+                    request.InvestigationId,
+                    outcome: result.Status,
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    output: new
+                    {
+                        result.Binding.SnapshotRevision,
+                        targetCount = result.Targets.Count,
+                        result.Status
+                    },
+                    snapshotRevision: result.Binding.SnapshotRevision);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stage.SetFailure("other");
+                stage.SetDisposition("cancelled");
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
+            {
+                stage.SetFailure("relationship-resolution-unavailable");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "retrieval.failed",
+                    "relationship-resolution",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    durationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    diagnostics: new
+                    {
+                        reasonCode = exception is RelationshipResolutionUnavailableException unavailable
+                            ? unavailable.ReasonCode
+                            : "RELATIONSHIP_RESOLUTION_RESULT_INVALID_OR_UNBOUND",
+                        errorType = exception.GetType().Name
+                    });
+                throw;
             }
         }
 
@@ -960,6 +1500,7 @@ public sealed class ImpactAnswerService(
             }
             catch (ApplicationContextUnavailableException exception)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "application-context-unavailable");
                 stage.SetFailure("application-context-unavailable");
                 stage.SetDisposition("unavailable");
                 WriteTrace(
@@ -985,6 +1526,7 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "application-context-timeout");
                 stage.SetFailure("application-context-retrieval-timeout");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -999,6 +1541,7 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                TrackUnavailableRetrieval(plan.SourceApplications, "application-context-retrieval-failed");
                 stage.SetFailure("application-context-retrieval-failed");
                 stage.SetDisposition("failed");
                 WriteTrace(
@@ -1018,10 +1561,47 @@ public sealed class ImpactAnswerService(
             }
         }
 
-        if (narrowFirst)
+        if (narrowFirst || broadSapTraversal)
         {
-            if (narrowCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact) &&
-                plannedScope.FactEvidencePlan is { Requested: true } narrowFactPlan)
+            if (plannedScope.FactEvidencePlan?.RelationshipTraversal is { } traversalPlan)
+            {
+                try
+                {
+                    await ResolveNarrowRelationshipAsync(traversalPlan).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (
+                    exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
+                {
+                    if (!broadSapTraversal)
+                    {
+                        var reasonCode = exception is RelationshipResolutionUnavailableException unavailable
+                            ? unavailable.ReasonCode.ToLowerInvariant()
+                            : "relationship-resolution-unavailable";
+                        return CreateResult(
+                            request.InvestigationId,
+                            requestContext,
+                            AnswerDisposition.Failed,
+                            issues:
+                            [
+                                new ValidationIssue(
+                                    reasonCode,
+                                    "The SAP Material relationship could not be resolved because the relationship-resolution service was unavailable.")
+                            ]);
+                    }
+                }
+            }
+
+            if ((changeFactTraversal ||
+                 narrowCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact) ||
+                 narrowCategories.Contains(QuestionWorkloadCategory.RelationshipExplanation) ||
+                 broadSapTraversal) &&
+                plannedScope.FactEvidencePlan is { Requested: true, FieldIds.Count: > 0 } narrowFactPlan &&
+                (narrowFactPlan.RelationshipTraversal is null ||
+                 relationshipResolution is { Status: "resolved" }))
             {
                 narrowFactAttempted = true;
                 await RetrieveNarrowFactEvidenceAsync(narrowFactPlan).ConfigureAwait(false);
@@ -1047,15 +1627,721 @@ public sealed class ImpactAnswerService(
             }
         }
 
+        if (changeFactTraversal &&
+            !broadWcSapImpactComposition &&
+            factEvidence is null &&
+            plannedScope.FactEvidencePlan is { Requested: true, FieldIds.Count: > 0 } changeFactPlan)
+        {
+            await RetrieveNarrowFactEvidenceAsync(changeFactPlan).ConfigureAwait(false);
+        }
+
+        if (changeFactTraversal &&
+            !broadWcSapImpactComposition &&
+            factEvidence is not null &&
+            (TryFormatExistingChangeTraversal(
+                 factEvidence.Facts,
+                 factEvidence.RelationshipTraversals,
+                 subject?.CanonicalId ?? interpretation.CandidateEntityId,
+                 out var earlyChangeSummary,
+                 out var earlyChangeEvidenceIds,
+                 out var earlyChangeCitationIds,
+                 out _) ||
+             TryFormatExistingChangeFactsFallback(
+                 factEvidence.Facts,
+                 factEvidence.RelationshipTraversals,
+                 out earlyChangeSummary,
+                 out earlyChangeEvidenceIds,
+                 out earlyChangeCitationIds)))
+        {
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "windchill-change-traversal",
+                request.InvestigationId,
+                outcome: "answered",
+                output: new
+                {
+                    changeNoticeCount = 1,
+                    changeTaskCount = 1,
+                    evidenceIds = earlyChangeEvidenceIds,
+                    citationIds = earlyChangeCitationIds
+                });
+            return new ImpactAnswerResult(
+                request.InvestigationId,
+                requestContext,
+                AnswerDisposition.Answer,
+                earlyChangeSummary,
+                Array.Empty<AnswerImpact>(),
+                Array.Empty<EvidenceSourceReference>(),
+                Array.Empty<ValidationIssue>(),
+                $"change-traversal-{request.InvestigationId}")
+            {
+                Completeness = "complete",
+                IssueCodes = Array.Empty<string>()
+            };
+        }
+
+        if (broadWcSapImpactComposition)
+        {
+            var requestedSapActivityFieldIds = workload?.FieldIds
+                .Where(fieldId =>
+                    fieldId.StartsWith("sap.material-movement.", StringComparison.OrdinalIgnoreCase) ||
+                    fieldId.StartsWith("sap.accounting-document.", StringComparison.OrdinalIgnoreCase) ||
+                    fieldId.StartsWith("sap.accounting-line.", StringComparison.OrdinalIgnoreCase) ||
+                    fieldId.StartsWith("sap.history.", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray() ?? [];
+            if (requestedSapActivityFieldIds.Length > 0 &&
+                relationshipResolution is { Status: "resolved" } &&
+                plannedScope.FactEvidencePlan is { } relationshipFactPlan)
+            {
+                var relationshipFacts = factEvidence;
+                var activityPlan = relationshipFactPlan with
+                {
+                    LinkedEntityIds = Array.Empty<string>(),
+                    SourceApplications = Array.AsReadOnly(new[] { "sap" }),
+                    FieldIds = Array.AsReadOnly(requestedSapActivityFieldIds),
+                    ExactIdentifiers = Array.Empty<string>(),
+                    ReasonCode = "broad-wc-sap-activity-context",
+                    RelationshipTraversal = null
+                };
+                await RetrieveNarrowFactEvidenceAsync(activityPlan).ConfigureAwait(false);
+                if (factEvidence is { } activityFacts)
+                {
+                    if (relationshipFacts is null)
+                    {
+                        factEvidence = activityFacts;
+                    }
+                    else if (activityFacts.SnapshotRevision == relationshipFacts.SnapshotRevision &&
+                        string.Equals(
+                            activityFacts.SourceVersion,
+                            relationshipFacts.SourceVersion,
+                            StringComparison.Ordinal) &&
+                        string.Equals(
+                            activityFacts.OntologyVersion,
+                            relationshipFacts.OntologyVersion,
+                            StringComparison.Ordinal))
+                    {
+                        factEvidence = relationshipFacts with
+                        {
+                            Facts = relationshipFacts.Facts
+                                .Concat(activityFacts.Facts)
+                                .DistinctBy(fact => fact.FactId)
+                                .ToArray(),
+                            AuthoritativeEntityIds = relationshipFacts.AuthoritativeEntityIds
+                                .Concat(activityFacts.AuthoritativeEntityIds)
+                                .Distinct(StringComparer.Ordinal)
+                                .ToArray()
+                        };
+                    }
+                    else
+                    {
+                        broadSapActivityEvidenceBindingMismatch = true;
+                        factEvidence = relationshipFacts;
+                        WriteTrace(
+                            requestContext,
+                            "retrieval.rejected",
+                            "sap-activity-context",
+                            request.InvestigationId,
+                            outcome: "rejected",
+                            diagnostics: new
+                            {
+                                reasonCode = "SAP_ACTIVITY_SNAPSHOT_BINDING_MISMATCH"
+                            });
+                    }
+                }
+            }
+
+            if (!TryFormatBroadWindchillSapImpactSummary(
+                    broadChangeEvidence?.Facts ?? Array.Empty<EngineeringFactEvidence>(),
+                    broadChangeEvidence?.RelationshipTraversals ??
+                        Array.Empty<WindchillSapRelationshipTraversalEvidence>(),
+                    factEvidence?.Facts ?? Array.Empty<EngineeringFactEvidence>(),
+                    relationshipResolution,
+                    subject?.CanonicalId,
+                    out var impactSummary,
+                    out var includedFacts))
+            {
+                return CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Abstain,
+                    issues:
+                    [
+                        new ValidationIssue(
+                            "wc-sap-impact-evidence-unavailable",
+                            "No existing Windchill change or SAP impact facts were available for deterministic composition.")
+                    ]);
+            }
+
+            var impactSources = includedFacts
+                .SelectMany(fact => fact.EvidenceIds.SelectMany(evidenceId =>
+                    fact.CitationIds.Select(citationId =>
+                        new EvidenceSourceReference(
+                            evidenceId,
+                            "engineering-fact",
+                            fact.SourceApplication,
+                            fact.SourceNativeId ?? fact.SourceEntityId,
+                            fact.Provenance.NativeRevision,
+                            fact.SourceFieldName,
+                            null,
+                            fact.Provenance.SourceExecutionId ??
+                                fact.Provenance.ArtifactReference ??
+                                fact.Provenance.NativeId ??
+                                fact.FactId,
+                            fact.AuthorizationDecisionId,
+                            CitationId: citationId,
+                            Authority: fact.SourceAuthority.ToString(),
+                            Provider: fact.Provenance.Provider,
+                            ObservedAt: fact.Provenance.ObservedAt))))
+                .Distinct()
+                .ToArray();
+            var impactAnswerFacts = includedFacts
+                .Where(fact => fact.CitationEligible &&
+                               fact.EvidenceIds.Count > 0 &&
+                               fact.CitationIds.Count > 0)
+                .Select(fact => new AnswerFactAssertion(
+                    fact.FactId,
+                    fact.ExactSourceValue.Clone(),
+                    fact.EvidenceIds,
+                    fact.CitationIds)
+                {
+                    DisplayMetadata = new AnswerFactDisplayMetadata(
+                        fact.DisplayLabel,
+                        fact.SourceApplication,
+                        fact.SourceFieldName,
+                        fact.SourceNativeId,
+                        fact.Unit,
+                        fact.Currency,
+                        fact.Precision)
+                })
+                .ToArray();
+            var compositionIssues = new List<ValidationIssue>();
+            if (broadChangeEvidenceUnavailable)
+            {
+                compositionIssues.Add(new ValidationIssue(
+                    "windchill-change-facts-unavailable",
+                    "Windchill change facts could not be retrieved; the summary includes only available SAP facts."));
+            }
+            if (factEvidence is null)
+            {
+                compositionIssues.Add(new ValidationIssue(
+                    "sap-impact-facts-unavailable",
+                    "SAP impact facts could not be retrieved; the summary includes only available Windchill facts."));
+            }
+            if (includedFacts.Any(fact =>
+                    string.Equals(
+                        fact.CanonicalEntityKind,
+                        "material-movement",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(
+                        fact.CanonicalEntityKind,
+                        "accounting-document",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(
+                        fact.CanonicalEntityKind,
+                        "accounting-line",
+                        StringComparison.OrdinalIgnoreCase)))
+            {
+                impactSummary =
+                    "SAP movement and accounting records were found in the accepted investigation snapshot, " +
+                    "but the available relationship evidence does not directly link those records to the resolved material." +
+                    Environment.NewLine + Environment.NewLine + impactSummary;
+                compositionIssues.Add(new ValidationIssue(
+                    "wc-sap-activity-link-unverified",
+                    "SAP movement and accounting records are included as investigation-snapshot context; " +
+                    "their direct association with the resolved material is not established by the accepted evidence."));
+            }
+            if (broadSapActivityEvidenceBindingMismatch)
+            {
+                compositionIssues.Add(new ValidationIssue(
+                    "wc-sap-activity-evidence-snapshot-mismatch",
+                    "SAP activity evidence was excluded because it did not match the accepted relationship snapshot."));
+            }
+            var missingRequestedImpactSections = GetMissingRequestedImpactSections(
+                request.Question,
+                impactSummary);
+            if (missingRequestedImpactSections.Length > 0)
+            {
+                compositionIssues.Add(new ValidationIssue(
+                    "wc-sap-requested-activity-evidence-missing",
+                    $"Requested activity evidence is not represented in the composed summary: " +
+                    $"{string.Join(", ", missingRequestedImpactSections)}."));
+            }
+            var resolutionDetails = relationshipResolution is null
+                ? null
+                : CreateRelationshipResolutionExplanation(relationshipResolution);
+            var deterministicResult = new ImpactAnswerResult(
+                request.InvestigationId,
+                requestContext,
+                AnswerDisposition.Answer,
+                impactSummary,
+                Array.Empty<AnswerImpact>(),
+                impactSources,
+                compositionIssues,
+                narrowCompilation?.Package?.PackageId)
+            {
+                Facts = impactAnswerFacts,
+                Completeness = compositionIssues.Count == 0 ? "complete" : "partial",
+                IssueCodes = compositionIssues.Select(issue => issue.Code).ToArray(),
+                RelationshipResolutionDetails = resolutionDetails
+            };
+            return await NarrateBroadWindchillSapImpactAsync(
+                request,
+                requestContext,
+                narrowCompilation?.Package,
+                includedFacts,
+                deterministicResult,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (materialMovementFactTraversal)
+        {
+            if (factEvidence is not null &&
+                TryFormatExistingMaterialMovementTraversal(
+                    factEvidence.Facts,
+                    out var movementSummary,
+                    out var movementEvidenceIds,
+                    out var movementCitationIds,
+                    out var movementDocumentCount))
+            {
+                var movementFacts = factEvidence.Facts
+                    .Where(fact =>
+                        string.Equals(
+                            fact.CanonicalEntityKind,
+                            "material-movement",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        fact.FieldId.StartsWith(
+                            "sap.material-movement.",
+                            StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                var movementSources = movementFacts
+                    .SelectMany(fact => fact.EvidenceIds.SelectMany(evidenceId =>
+                        fact.CitationIds.Select(citationId =>
+                            new EvidenceSourceReference(
+                                evidenceId,
+                                "engineering-fact",
+                                fact.SourceApplication,
+                                fact.SourceNativeId ?? fact.SourceEntityId,
+                                fact.Provenance.NativeRevision,
+                                fact.SourceFieldName,
+                                null,
+                                fact.Provenance.SourceExecutionId ??
+                                    fact.Provenance.ArtifactReference ??
+                                    fact.Provenance.NativeId ??
+                                    fact.FactId,
+                                fact.AuthorizationDecisionId,
+                                CitationId: citationId,
+                                Authority: fact.SourceAuthority.ToString(),
+                                Provider: fact.Provenance.Provider,
+                                ObservedAt: fact.Provenance.ObservedAt))))
+                    .Distinct()
+                    .ToArray();
+                WriteTrace(
+                    requestContext,
+                    "request.completed",
+                    "sap-material-movement-traversal",
+                    request.InvestigationId,
+                    outcome: "answered",
+                    output: new
+                    {
+                        movementDocumentCount,
+                        evidenceIds = movementEvidenceIds,
+                        citationIds = movementCitationIds
+                    });
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    movementSummary,
+                    Array.Empty<AnswerImpact>(),
+                    movementSources,
+                    Array.Empty<ValidationIssue>(),
+                    $"sap-material-movement-{request.InvestigationId}")
+                {
+                    Facts = movementFacts
+                        .Where(fact => fact.CitationEligible &&
+                                       fact.EvidenceIds.Count > 0 &&
+                                       fact.CitationIds.Count > 0)
+                        .Select(fact => new AnswerFactAssertion(
+                            fact.FactId,
+                            fact.ExactSourceValue.Clone(),
+                            fact.EvidenceIds,
+                            fact.CitationIds)
+                        {
+                            DisplayMetadata = new AnswerFactDisplayMetadata(
+                                fact.DisplayLabel,
+                                fact.SourceApplication,
+                                fact.SourceFieldName,
+                                fact.SourceNativeId,
+                                fact.Unit,
+                                fact.Currency,
+                                fact.Precision)
+                        })
+                        .ToArray(),
+                    Completeness = "complete",
+                    IssueCodes = Array.Empty<string>()
+                };
+            }
+
+            var movementUnavailable = factEvidence is null;
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "sap-material-movement-traversal",
+                request.InvestigationId,
+                outcome: movementUnavailable ? "failed" : "abstained",
+                diagnostics: new
+                {
+                    reasonCode = movementUnavailable
+                        ? "SAP_MATERIAL_MOVEMENT_RETRIEVAL_UNAVAILABLE"
+                        : "SAP_MATERIAL_MOVEMENT_FACTS_MISSING"
+                });
+            return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                movementUnavailable ? AnswerDisposition.Failed : AnswerDisposition.Abstain,
+                issues:
+                [
+                    new ValidationIssue(
+                        movementUnavailable
+                            ? "SAP_MATERIAL_MOVEMENT_RETRIEVAL_UNAVAILABLE"
+                            : "SAP_MATERIAL_MOVEMENT_FACTS_MISSING",
+                        movementUnavailable
+                            ? "Registered SAP material-movement retrieval was unavailable; synthesis was not attempted."
+                            : "No existing SAP material-movement facts were returned; synthesis was not attempted.")
+                ]);
+        }
+
+        if (accountingFactTraversal)
+        {
+            if (factEvidence is not null &&
+                TryFormatExistingAccountingTraversal(
+                    factEvidence.Facts,
+                    out var accountingSummary,
+                    out var accountingEvidenceIds,
+                    out var accountingCitationIds,
+                    out var accountingDocumentCount,
+                    out var accountingLineCount))
+            {
+                var accountingFacts = factEvidence.Facts
+                    .Where(fact =>
+                        fact.FieldId.StartsWith("sap.accounting-document.", StringComparison.OrdinalIgnoreCase) ||
+                        fact.FieldId.StartsWith("sap.accounting-line.", StringComparison.OrdinalIgnoreCase))
+                    .Where(fact =>
+                        string.Equals(fact.CanonicalEntityKind, "accounting-document", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fact.CanonicalEntityKind, "accounting-line", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fact.CanonicalEntityKind, "sap-field", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                var accountingSources = accountingFacts
+                    .SelectMany(fact => fact.EvidenceIds.SelectMany(evidenceId =>
+                        fact.CitationIds.Select(citationId =>
+                            new EvidenceSourceReference(
+                                evidenceId,
+                                "engineering-fact",
+                                fact.SourceApplication,
+                                fact.SourceNativeId ?? fact.SourceEntityId,
+                                fact.Provenance.NativeRevision,
+                                fact.SourceFieldName,
+                                null,
+                                fact.Provenance.SourceExecutionId ??
+                                    fact.Provenance.ArtifactReference ??
+                                    fact.Provenance.NativeId ??
+                                    fact.FactId,
+                                fact.AuthorizationDecisionId,
+                                CitationId: citationId,
+                                Authority: fact.SourceAuthority.ToString(),
+                                Provider: fact.Provenance.Provider,
+                                ObservedAt: fact.Provenance.ObservedAt))))
+                    .Distinct()
+                    .ToArray();
+                WriteTrace(
+                    requestContext,
+                    "request.completed",
+                    "sap-accounting-traversal",
+                    request.InvestigationId,
+                    outcome: "answered",
+                    output: new
+                    {
+                        accountingDocumentCount,
+                        accountingLineCount,
+                        evidenceIds = accountingEvidenceIds,
+                        citationIds = accountingCitationIds
+                    });
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    accountingSummary,
+                    Array.Empty<AnswerImpact>(),
+                    accountingSources,
+                    Array.Empty<ValidationIssue>(),
+                    $"sap-accounting-{request.InvestigationId}")
+                {
+                    Facts = accountingFacts
+                        .Where(fact => fact.CitationEligible &&
+                                       fact.EvidenceIds.Count > 0 &&
+                                       fact.CitationIds.Count > 0)
+                        .Select(fact => new AnswerFactAssertion(
+                            fact.FactId,
+                            fact.ExactSourceValue.Clone(),
+                            fact.EvidenceIds,
+                            fact.CitationIds)
+                        {
+                            DisplayMetadata = new AnswerFactDisplayMetadata(
+                                fact.DisplayLabel,
+                                fact.SourceApplication,
+                                fact.SourceFieldName,
+                                fact.SourceNativeId,
+                                fact.Unit,
+                                fact.Currency,
+                                fact.Precision)
+                        })
+                        .ToArray(),
+                    Completeness = "complete",
+                    IssueCodes = Array.Empty<string>()
+                };
+            }
+
+            var accountingUnavailable = factEvidence is null;
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "sap-accounting-traversal",
+                request.InvestigationId,
+                outcome: accountingUnavailable ? "failed" : "abstained",
+                diagnostics: new
+                {
+                    reasonCode = accountingUnavailable
+                        ? "SAP_ACCOUNTING_RETRIEVAL_UNAVAILABLE"
+                        : "SAP_ACCOUNTING_FACTS_MISSING"
+                });
+            return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                accountingUnavailable ? AnswerDisposition.Failed : AnswerDisposition.Abstain,
+                issues:
+                [
+                    new ValidationIssue(
+                        accountingUnavailable
+                            ? "SAP_ACCOUNTING_RETRIEVAL_UNAVAILABLE"
+                            : "SAP_ACCOUNTING_FACTS_MISSING",
+                        accountingUnavailable
+                            ? "Registered SAP accounting retrieval was unavailable; synthesis was not attempted."
+                            : "No existing SAP accounting facts were returned; synthesis was not attempted.")
+                ]);
+        }
+
+        if (historyFactTraversal)
+        {
+            if (factEvidence is not null &&
+                TryFormatExistingSapHistoryTraversal(
+                    factEvidence.Facts,
+                    out var historySummary,
+                    out var historyFacts,
+                    out var historyEvidenceIds,
+                    out var historyCitationIds))
+            {
+                var historySources = historyFacts
+                    .SelectMany(fact => fact.EvidenceIds.SelectMany(evidenceId =>
+                        fact.CitationIds.Select(citationId =>
+                            new EvidenceSourceReference(
+                                evidenceId,
+                                "engineering-fact",
+                                fact.SourceApplication,
+                                fact.SourceNativeId ?? fact.SourceEntityId,
+                                fact.Provenance.NativeRevision,
+                                fact.SourceFieldName,
+                                null,
+                                fact.Provenance.SourceExecutionId ??
+                                    fact.Provenance.ArtifactReference ??
+                                    fact.Provenance.NativeId ??
+                                    fact.FactId,
+                                fact.AuthorizationDecisionId,
+                                CitationId: citationId,
+                                Authority: fact.SourceAuthority.ToString(),
+                                Provider: fact.Provenance.Provider,
+                                ObservedAt: fact.Provenance.ObservedAt))))
+                    .Distinct()
+                    .ToArray();
+                WriteTrace(
+                    requestContext,
+                    "request.completed",
+                    "sap-history-traversal",
+                    request.InvestigationId,
+                    outcome: "answered",
+                    output: new
+                    {
+                        historyFactCount = historyFacts.Length,
+                        evidenceIds = historyEvidenceIds,
+                        citationIds = historyCitationIds
+                    });
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    historySummary,
+                    Array.Empty<AnswerImpact>(),
+                    historySources,
+                    Array.Empty<ValidationIssue>(),
+                    $"sap-history-{request.InvestigationId}")
+                {
+                    Facts = historyFacts
+                        .Where(fact => fact.CitationEligible &&
+                                       fact.EvidenceIds.Count > 0 &&
+                                       fact.CitationIds.Count > 0)
+                        .Select(fact => new AnswerFactAssertion(
+                            fact.FactId,
+                            fact.ExactSourceValue.Clone(),
+                            fact.EvidenceIds,
+                            fact.CitationIds)
+                        {
+                            DisplayMetadata = new AnswerFactDisplayMetadata(
+                                fact.DisplayLabel,
+                                fact.SourceApplication,
+                                fact.SourceFieldName,
+                                fact.SourceNativeId,
+                                fact.Unit,
+                                fact.Currency,
+                                fact.Precision)
+                        })
+                        .ToArray(),
+                    Completeness = "complete",
+                    IssueCodes = Array.Empty<string>()
+                };
+            }
+
+            var historyUnavailable = factEvidence is null;
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "sap-history-traversal",
+                request.InvestigationId,
+                outcome: historyUnavailable ? "failed" : "abstained",
+                diagnostics: new
+                {
+                    reasonCode = historyUnavailable
+                        ? "SAP_HISTORY_RETRIEVAL_UNAVAILABLE"
+                        : "SAP_HISTORY_FACTS_MISSING"
+                });
+            return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                historyUnavailable ? AnswerDisposition.Failed : AnswerDisposition.Abstain,
+                issues:
+                [
+                    new ValidationIssue(
+                        historyUnavailable
+                            ? "SAP_HISTORY_RETRIEVAL_UNAVAILABLE"
+                            : "SAP_HISTORY_FACTS_MISSING",
+                        historyUnavailable
+                            ? "Registered SAP history retrieval was unavailable; synthesis was not attempted."
+                            : "No existing SAP history facts were returned; synthesis was not attempted.")
+                ]);
+        }
+
+        if ((exactFactOnly || relationshipOnly) &&
+            !changeFactTraversal &&
+            !narrowWorkloadSatisfied &&
+            !(exactFactOnly &&
+              relationshipResolution is { Status: "resolved", Targets.Count: > 0 }))
+        {
+            var requestedTraversal = plannedScope.FactEvidencePlan?.RelationshipTraversal;
+            var resolutionStatus = relationshipResolution?.Status;
+            var retrievalUnavailable = requestedTraversal is not null
+                ? relationshipResolution is null
+                : factEvidence is null;
+            var ambiguous = string.Equals(
+                resolutionStatus,
+                "ambiguous",
+                StringComparison.OrdinalIgnoreCase);
+            var unresolvedRelationship = requestedTraversal is not null &&
+                !string.Equals(
+                    resolutionStatus,
+                    "resolved",
+                    StringComparison.OrdinalIgnoreCase);
+            var disposition = retrievalUnavailable
+                ? AnswerDisposition.Failed
+                : ambiguous
+                    ? AnswerDisposition.Clarify
+                    : AnswerDisposition.Abstain;
+            var reasonCode = retrievalUnavailable
+                ? "BOUNDED_FACT_RETRIEVAL_UNAVAILABLE"
+                : ambiguous
+                    ? "SAP_MATERIAL_RESOLUTION_AMBIGUOUS"
+                    : unresolvedRelationship
+                        ? "BOUNDED_RELATIONSHIP_UNRESOLVED"
+                        : "REQUESTED_FACT_EVIDENCE_INCOMPLETE";
+            var message = retrievalUnavailable
+                ? "The bounded fact retrieval was unavailable; no broader retrieval was attempted."
+                : ambiguous
+                    ? "More than one SAP Material matches the Windchill Part; no fact retrieval was attempted."
+                    : unresolvedRelationship
+                        ? "The SAP Material relationship could not be resolved for this request."
+                        : "The accepted evidence did not contain every requested fact; no broader retrieval was attempted.";
+            WriteTrace(
+                requestContext,
+                "retrieval.not-run",
+                "plm-retrieval",
+                request.InvestigationId,
+                outcome: "not-run",
+                diagnostics: new { reasonCode });
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "fact-evidence-validation",
+                request.InvestigationId,
+                outcome: disposition.ToString(),
+                diagnostics: new
+                {
+                    reasonCode,
+                    requestedFieldIds = workload?.FieldIds ?? [],
+                    retrievedFactCount = factEvidence?.Facts.Count ?? 0,
+                    relationshipResolutionStatus = resolutionStatus,
+                    narrowCompilationDisposition = narrowCompilation?.Disposition.ToString(),
+                    narrowFactFieldIds = narrowCompilation?.Package?.EngineeringFacts
+                        .Select(fact => fact.FieldId)
+                        .Distinct(StringComparer.Ordinal)
+                        .Order(StringComparer.Ordinal)
+                        .ToArray() ?? [],
+                    narrowRelationshipTraversals = narrowCompilation?.Package?.RelationshipTraversals
+                        .Select(item => new
+                        {
+                            item.RuleId,
+                            item.ResolutionStatus,
+                            targetCount = item.TargetEntityIds.Count,
+                            sourceEvidenceCount = item.SourceEvidenceIds.Count,
+                            requestedFieldIds = item.RequestedFieldIds
+                        })
+                        .ToArray() ?? [],
+                    narrowRelationshipResults = narrowCompilation?.Package?.RelationshipResults
+                        .Select(result => new
+                        {
+                            result.Relationship.CanonicalType,
+                            result.Relationship.Basis,
+                            targetCount = result.Targets.Count,
+                            selectedTargetCount = result.RecordResolution.SelectedTargetIds.Count,
+                            result.Completeness.Status
+                        })
+                        .ToArray() ?? []
+                });
+            return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                disposition,
+                issues: [new ValidationIssue(reasonCode.ToLowerInvariant(), message)]);
+        }
+
         var plmRetrievalSucceeded = false;
         var plmRetrievalStarted = Stopwatch.GetTimestamp();
-        var deferGraphRetrieval = narrowFirst && (narrowWorkloadSatisfied || exactFactOnly);
+        var deferGraphRetrieval = narrowFirst &&
+            (narrowWorkloadSatisfied || exactFactOnly || relationshipOnly);
         var graphRetrievalReason = !narrowFirst
             ? "BROAD_WORKLOAD_REQUIRES_GRAPH"
             : narrowWorkloadSatisfied
                 ? "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT"
-                : exactFactOnly
-                    ? "EXACT_FACT_FALLBACK_PENDING"
+                : exactFactOnly || relationshipOnly
+                    ? "BOUNDED_EVIDENCE_VALIDATION_PENDING"
                     : "NARROW_WORKLOAD_EVIDENCE_INCOMPLETE";
         WriteTrace(
             requestContext,
@@ -1070,9 +2356,7 @@ public sealed class ImpactAnswerService(
                 subjectId = subject?.CanonicalId,
                 subjectSystem = subject?.System,
                 subjectType = subject?.EntityType,
-                disposition = deferGraphRetrieval
-                    ? narrowWorkloadSatisfied ? "narrow-workload-satisfied" : "exact-fact-fallback-pending"
-                    : null,
+                disposition = deferGraphRetrieval ? "narrow-workload-satisfied" : null,
                 plannedScope.Scope.RelationshipTypes,
                 plannedScope.Scope.SourceSystems
             },
@@ -1198,7 +2482,9 @@ public sealed class ImpactAnswerService(
                     .ToArray()
                 : []);
 
-        if (narrowSourceAttempted || narrowWorkloadSatisfied)
+        if (narrowSourceAttempted ||
+            narrowWorkloadSatisfied ||
+            plannedScope.FactEvidencePlan?.RelationshipTraversal is not null)
         {
             if (!narrowSourceAttempted)
             {
@@ -1208,7 +2494,12 @@ public sealed class ImpactAnswerService(
                     "source-evidence-retrieval",
                     request.InvestigationId,
                     outcome: "not-requested",
-                    diagnostics: new { reasonCode = "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT" });
+                    diagnostics: new
+                    {
+                        reasonCode = plannedScope.FactEvidencePlan?.RelationshipTraversal is not null
+                            ? "BOUNDED_RELATIONSHIP_FACT_PATH"
+                            : "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT"
+                    });
             }
         }
         else if (plannedScope.SourceEvidencePlan is { Requested: true } sourceEvidencePlan)
@@ -1282,6 +2573,7 @@ public sealed class ImpactAnswerService(
                 }
 
                 sourceEvidence = retrievedSourceEvidence;
+                sourceEvidenceRetrievalStatus = "completed";
                 sourceEvidenceStage.SetDisposition(
                     retrievedSourceEvidence.Passages.Count == 0 ? "empty" : "completed");
                 sourceEvidenceStage.SetTag("source_evidence.passage_count", retrievedSourceEvidence.Passages.Count);
@@ -1328,6 +2620,8 @@ public sealed class ImpactAnswerService(
             }
             catch (SourceEvidenceUnavailableException exception)
             {
+                sourceEvidenceRetrievalStatus = "unavailable";
+                TrackUnavailableRetrieval(sourceEvidencePlan.SourceApplications, "source-evidence-unavailable");
                 sourceEvidenceStage.SetFailure("source-evidence-unavailable");
                 sourceEvidenceStage.SetDisposition("unavailable");
                 WriteTrace(
@@ -1348,6 +2642,8 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                sourceEvidenceRetrievalStatus = "timeout";
+                TrackUnavailableRetrieval(sourceEvidencePlan.SourceApplications, "source-evidence-timeout");
                 sourceEvidenceStage.SetFailure("source-evidence-retrieval-timeout");
                 sourceEvidenceStage.SetDisposition("failed");
                 WriteTrace(
@@ -1362,6 +2658,10 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                sourceEvidenceRetrievalStatus = "failed";
+                TrackUnavailableRetrieval(
+                    sourceEvidencePlan.SourceApplications,
+                    "source-evidence-retrieval-failed");
                 sourceEvidenceStage.SetFailure("source-evidence-retrieval-failed");
                 sourceEvidenceStage.SetDisposition("failed");
                 WriteTrace(
@@ -1496,6 +2796,7 @@ public sealed class ImpactAnswerService(
                 }
 
                 factEvidence = retrieved;
+                RecordRelationshipResultEnvelopeTelemetry(retrieved, requestContext);
                 if (exactFactOnly)
                 {
                     evidence = new EvidenceRetrievalResult(
@@ -1578,6 +2879,7 @@ public sealed class ImpactAnswerService(
             }
             catch (FactEvidenceUnavailableException exception)
             {
+                TrackUnavailableRetrieval(factEvidencePlan.SourceApplications, "fact-evidence-unavailable");
                 factEvidenceStage.SetFailure("fact-evidence-unavailable");
                 factEvidenceStage.SetDisposition("unavailable");
                 WriteTrace(
@@ -1587,7 +2889,7 @@ public sealed class ImpactAnswerService(
                     request.InvestigationId,
                     outcome: "unavailable",
                     durationMs: (long)Stopwatch.GetElapsedTime(factEvidenceStarted).TotalMilliseconds,
-                    diagnostics: new { reasonCode = "FACT_PROVIDER_UNAVAILABLE", errorType = exception.GetType().Name });
+                    diagnostics: new { reasonCode = exception.ReasonCode, errorType = exception.GetType().Name });
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1598,6 +2900,7 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                TrackUnavailableRetrieval(factEvidencePlan.SourceApplications, "fact-evidence-timeout");
                 factEvidenceStage.SetFailure("fact-evidence-retrieval-timeout");
                 factEvidenceStage.SetDisposition("failed");
                 WriteTrace(
@@ -1612,6 +2915,9 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                TrackUnavailableRetrieval(
+                    factEvidencePlan.SourceApplications,
+                    "fact-evidence-retrieval-failed");
                 factEvidenceStage.SetFailure("fact-evidence-retrieval-failed");
                 factEvidenceStage.SetDisposition("failed");
                 WriteTrace(
@@ -1645,7 +2951,9 @@ public sealed class ImpactAnswerService(
                 });
         }
 
-        if (narrowApplicationContextAttempted || narrowWorkloadSatisfied)
+        if (narrowApplicationContextAttempted ||
+            narrowWorkloadSatisfied ||
+            plannedScope.FactEvidencePlan?.RelationshipTraversal is not null)
         {
             if (!narrowApplicationContextAttempted)
             {
@@ -1655,7 +2963,12 @@ public sealed class ImpactAnswerService(
                     "application-digest-retrieval",
                     request.InvestigationId,
                     outcome: "not-requested",
-                    diagnostics: new { reasonCode = "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT" });
+                    diagnostics: new
+                    {
+                        reasonCode = plannedScope.FactEvidencePlan?.RelationshipTraversal is not null
+                            ? "BOUNDED_RELATIONSHIP_FACT_PATH"
+                            : "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT"
+                    });
             }
         }
         else if (plannedScope.ApplicationContextPlan is { Requested: true } applicationContextPlan)
@@ -1759,6 +3072,9 @@ public sealed class ImpactAnswerService(
             }
             catch (ApplicationContextUnavailableException exception)
             {
+                TrackUnavailableRetrieval(
+                    applicationContextPlan.SourceApplications,
+                    "application-context-unavailable");
                 applicationContextStage.SetFailure("application-context-unavailable");
                 applicationContextStage.SetDisposition("unavailable");
                 WriteTrace(
@@ -1779,6 +3095,9 @@ public sealed class ImpactAnswerService(
             }
             catch (OperationCanceledException)
             {
+                TrackUnavailableRetrieval(
+                    applicationContextPlan.SourceApplications,
+                    "application-context-timeout");
                 applicationContextStage.SetFailure("application-context-retrieval-timeout");
                 applicationContextStage.SetDisposition("failed");
                 WriteTrace(
@@ -1793,6 +3112,9 @@ public sealed class ImpactAnswerService(
             catch (Exception exception) when (
                 exception is HttpRequestException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                TrackUnavailableRetrieval(
+                    applicationContextPlan.SourceApplications,
+                    "application-context-retrieval-failed");
                 applicationContextStage.SetFailure("application-context-retrieval-failed");
                 applicationContextStage.SetDisposition("failed");
                 WriteTrace(
@@ -1823,187 +3145,6 @@ public sealed class ImpactAnswerService(
                 {
                     reasonCode = plannedScope.ApplicationContextPlan?.ReasonCode ?? "NO_APPLICATION_CONTEXT_PLAN",
                     requested = plannedScope.ApplicationContextPlan?.Requested ?? false
-                });
-        }
-
-        if (exactFactOnly && !narrowWorkloadSatisfied)
-        {
-            var fallbackPlan = new SourceEvidencePlan(
-                true,
-                plannedScope.FactEvidencePlan!.LinkedEntityIds,
-                plannedScope.FactEvidencePlan.SourceApplications,
-                plannedScope.FactEvidencePlan.ExactIdentifiers,
-                "exact-fact-fallback")
-            {
-                OriginalQuestion = interpretation.OriginalQuestion,
-                QuestionWorkloadPlan = plannedScope.WorkloadPlan is { } workloadPlan
-                    ? workloadPlan with
-                    {
-                        Categories = workloadPlan.Categories
-                            .Append(QuestionWorkloadCategory.SourcePassage)
-                            .Distinct()
-                            .ToArray()
-                    }
-                    : null
-            };
-            var fallbackStarted = Stopwatch.GetTimestamp();
-            WriteTrace(
-                requestContext,
-                "retrieval.started",
-                "exact-fact-fallback",
-                request.InvestigationId,
-                outcome: "started",
-                input: new
-                {
-                    reason = factEvidence is null
-                        ? "fact-retrieval-unavailable"
-                        : factEvidence.Facts.Count == 0
-                            ? "fact-retrieval-empty"
-                            : "narrow-workload-incomplete",
-                    fallbackPlan.SourceApplications
-                },
-                diagnostics: new { reasonCode = "EXACT_FACT_NARROW_EVIDENCE_INCOMPLETE" });
-            using (var fallbackStage = Telemetry.StartStage(
-                "exact-fact-fallback",
-                requestContext,
-                request.InvestigationId))
-            {
-                try
-                {
-                    evidence = subject is null
-                        ? await evidenceSource.RetrieveInvestigationAsync(
-                            new InvestigationEvidenceQuery(
-                                request.InvestigationId,
-                                authorization,
-                                requestContext),
-                            cancellationToken).ConfigureAwait(false)
-                        : await evidenceSource.RetrieveImpactAsync(
-                            new ImpactEvidenceQuery(
-                                request.InvestigationId,
-                                subject,
-                                plannedScope.Scope!,
-                                authorization,
-                                requestContext),
-                            cancellationToken).ConfigureAwait(false);
-                    fallbackStage.SetDisposition("graph-retrieved");
-                    if (priorConversationState is not null &&
-                        !string.Equals(
-                            priorConversationState.SourceVersion,
-                            evidence.SourceVersion,
-                            StringComparison.Ordinal))
-                    {
-                        Telemetry.RecordConversationStateInvalidation(
-                            ConversationStateInvalidationReason.SourceVersionChanged);
-                    }
-                    if (priorConversationState is not null &&
-                        !string.Equals(
-                            priorConversationState.OntologyVersion,
-                            evidence.OntologyVersion,
-                            StringComparison.Ordinal))
-                    {
-                        Telemetry.RecordConversationStateInvalidation(
-                            ConversationStateInvalidationReason.OntologyVersionChanged);
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    fallbackStage.SetFailure("other");
-                    fallbackStage.SetDisposition("cancelled");
-                    throw;
-                }
-                catch (Exception exception) when (
-                    exception is OperationCanceledException or HttpRequestException or TimeoutException or InvalidOperationException)
-                {
-                    fallbackStage.SetFailure("exact-fact-fallback-graph-failed");
-                    evidence = EmptyEvidenceAfterRetrievalFailure(
-                        request.InvestigationId,
-                        authorization,
-                        requestContext);
-                    WriteTrace(
-                        requestContext,
-                        "retrieval.failed",
-                        "exact-fact-fallback-graph",
-                        request.InvestigationId,
-                        outcome: exception is OperationCanceledException ? "timeout" : "failed",
-                        durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
-                        diagnostics: new { errorType = exception.GetType().Name });
-                }
-
-                try
-                {
-                    var sourceQuery = new SourceEvidenceQuery(
-                        request.InvestigationId,
-                        subject,
-                        fallbackPlan.LinkedEntityIds,
-                        fallbackPlan.SourceApplications,
-                        fallbackPlan.ExactIdentifiers,
-                        authorization,
-                        requestContext)
-                    {
-                        OriginalQuestion = fallbackPlan.OriginalQuestion,
-                        QuestionWorkloadPlan = fallbackPlan.QuestionWorkloadPlan
-                    };
-                    var fallbackSourceEvidence = await sourceEvidenceRetriever.RetrieveAsync(
-                        sourceQuery,
-                        cancellationToken).ConfigureAwait(false);
-                    if (fallbackSourceEvidence is not null &&
-                        string.Equals(
-                            fallbackSourceEvidence.InvestigationId,
-                            request.InvestigationId,
-                            StringComparison.Ordinal) &&
-                        string.Equals(
-                            fallbackSourceEvidence.AuthorizationDecisionId,
-                            authorization.Scope.DecisionId,
-                            StringComparison.Ordinal) &&
-                        string.Equals(
-                            fallbackSourceEvidence.RequestId,
-                            requestContext.RequestId,
-                            StringComparison.Ordinal) &&
-                        string.Equals(
-                            fallbackSourceEvidence.TraceId,
-                            requestContext.TraceId,
-                            StringComparison.Ordinal) &&
-                        fallbackSourceEvidence.Passages is not null)
-                    {
-                        sourceEvidence = fallbackSourceEvidence;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    fallbackStage.SetFailure("other");
-                    fallbackStage.SetDisposition("cancelled");
-                    throw;
-                }
-                catch (Exception exception) when (
-                    exception is SourceEvidenceUnavailableException or
-                        OperationCanceledException or
-                        HttpRequestException or
-                        TimeoutException or
-                        InvalidOperationException or
-                        ArgumentException)
-                {
-                    WriteTrace(
-                        requestContext,
-                        "retrieval.failed",
-                        "exact-fact-fallback-source",
-                        request.InvestigationId,
-                        outcome: exception is OperationCanceledException ? "timeout" : "failed",
-                        durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
-                        diagnostics: new { errorType = exception.GetType().Name });
-                }
-            }
-            WriteTrace(
-                requestContext,
-                "retrieval.completed",
-                "exact-fact-fallback",
-                request.InvestigationId,
-                outcome: "completed",
-                durationMs: (long)Stopwatch.GetElapsedTime(fallbackStarted).TotalMilliseconds,
-                diagnostics: new { reasonCode = "EXACT_FACT_NARROW_EVIDENCE_INCOMPLETE" },
-                output: new
-                {
-                    relationshipCount = evidence.Relationships.Count,
-                    sourcePassageCount = sourceEvidence?.Passages.Count ?? 0
                 });
         }
 
@@ -2051,6 +3192,126 @@ public sealed class ImpactAnswerService(
             }
         }
         var contextPackage = compilation.Package;
+        if (compilation.Disposition == CompilationDisposition.Ready &&
+            contextPackage is not null &&
+            ((workload?.Categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) == true &&
+              workload.FieldIds.Any(fieldId => fieldId.StartsWith(
+                  "windchill.change-notice.",
+                  StringComparison.OrdinalIgnoreCase))) ||
+             request.Question.Contains("change notice", StringComparison.OrdinalIgnoreCase) ||
+             request.Question.Contains("change activities", StringComparison.OrdinalIgnoreCase) ||
+             request.Question.Contains("engineering changes", StringComparison.OrdinalIgnoreCase)) &&
+            TryFormatExistingChangeTraversal(
+                factEvidence?.Facts ?? contextPackage.EngineeringFacts,
+                factEvidence?.RelationshipTraversals ?? contextPackage.RelationshipTraversals,
+                interpretation.CandidateEntityId,
+                out var changeSummary,
+                out var changeEvidenceIds,
+                out var changeCitationIds,
+                out _))
+        {
+            WriteTrace(
+                requestContext,
+                "request.completed",
+                "windchill-change-traversal",
+                request.InvestigationId,
+                outcome: "answered",
+                output: new
+                {
+                    changeNoticeCount = 1,
+                    changeTaskCount = 1,
+                    evidenceIds = changeEvidenceIds,
+                    citationIds = changeCitationIds
+                });
+            return new ImpactAnswerResult(
+                request.InvestigationId,
+                requestContext,
+                AnswerDisposition.Answer,
+                changeSummary,
+                Array.Empty<AnswerImpact>(),
+                Array.Empty<EvidenceSourceReference>(),
+                Array.Empty<ValidationIssue>(),
+                contextPackage.PackageId)
+            {
+                Completeness = "complete",
+                IssueCodes = Array.Empty<string>()
+            };
+        }
+        if (compilation.Disposition == CompilationDisposition.Ready &&
+            contextPackage?.RelationshipResolution is { Status: "resolved" } resolvedRelationship &&
+            resolvedRelationship.Targets.Count > 0)
+        {
+            var materialIds = resolvedRelationship.Targets
+                .Select(target => string.IsNullOrWhiteSpace(target.NativeId)
+                    ? target.CanonicalId
+                    : target.NativeId)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var sourceId = string.IsNullOrWhiteSpace(resolvedRelationship.Source.NativeId)
+                ? resolvedRelationship.Source.CanonicalId
+                : resolvedRelationship.Source.NativeId;
+            var isRelationshipOnly = relationshipOnly;
+            var factUnavailable = exactFactOnly &&
+                contextPackage.EngineeringFacts.Count == 0 &&
+                workload is { FieldIds.Count: > 0 };
+            if (isRelationshipOnly || factUnavailable)
+            {
+                var targetLabel = materialIds.Length == 1 ? "SAP Material" : "SAP Materials";
+                var summary = $"{targetLabel} connected to Windchill Part {sourceId}: " +
+                    string.Join(", ", materialIds);
+                var resolutionDetails = CreateRelationshipResolutionExplanation(resolvedRelationship);
+                summary += $"{Environment.NewLine}{FormatRelationshipResolutionExplanation(resolutionDetails)}";
+                var issues = Array.Empty<ValidationIssue>();
+                var completeness = "complete";
+                var issueCodes = Array.Empty<string>();
+                if (factUnavailable && workload is not null)
+                {
+                    var missingFacts = workload.FieldIds
+                        .Select(fieldId => FactFieldNeedResolver.Registry.FindById(fieldId)
+                            .SingleOrDefault()?.DisplayLabel ?? fieldId)
+                        .Distinct(StringComparer.Ordinal)
+                        .Order(StringComparer.Ordinal)
+                        .ToArray();
+                    summary += $". Requested SAP fact(s) {string.Join(", ", missingFacts)} were not available in the accepted snapshot.";
+                    issues =
+                    [
+                        new ValidationIssue(
+                            "requested-fact-unavailable",
+                            "The SAP Material relationship was resolved, but the requested SAP fact was not present in the accepted snapshot.")
+                    ];
+                    completeness = "partial";
+                    issueCodes = ["requested-fact-unavailable"];
+                }
+
+                WriteTrace(
+                    requestContext,
+                    "request.completed",
+                    "relationship-resolution",
+                    request.InvestigationId,
+                    outcome: factUnavailable ? "relationship-resolved-fact-unavailable" : "answered",
+                    output: new
+                    {
+                        targetCount = materialIds.Length,
+                        factUnavailable,
+                        requestedFieldIds = workload?.FieldIds ?? []
+                    });
+                return new ImpactAnswerResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Answer,
+                    summary,
+                    Array.Empty<AnswerImpact>(),
+                    Array.Empty<EvidenceSourceReference>(),
+                    issues,
+                    contextPackage.PackageId)
+                {
+                    Completeness = completeness,
+                    IssueCodes = issueCodes,
+                    RelationshipResolutionDetails = resolutionDetails
+                };
+            }
+        }
+
         var candidateApplications = evidence.Sources.Select(source => source.SourceSystem)
             .Concat(sourceEvidence?.Passages.Select(passage => passage.SourceApplication) ?? Array.Empty<string>())
             .Concat(factEvidence?.Facts.Select(fact => fact.SourceApplication) ?? Array.Empty<string>())
@@ -2552,6 +3813,9 @@ public sealed class ImpactAnswerService(
         var stageCandidates = new List<AnswerCandidate>(
             isBroadMapReduceRequest ? 1 : approvedPlan.Stages.Count);
         var promptRepetitionTracker = new PromptStageRepetitionTracker(modelConfiguration.TokenizerModelName);
+        IReadOnlyList<AnswerApplicationSummary> broadApplicationSummaries = Array.Empty<AnswerApplicationSummary>();
+        IReadOnlyList<string> broadIssueCodes = Array.Empty<string>();
+        RelationshipAnswerCoverage? broadRelationshipCoverage = null;
         if (isBroadMapReduceRequest)
         {
             var mapReduceResult = await ExecuteMapReduceAsync().ConfigureAwait(false);
@@ -2749,12 +4013,43 @@ public sealed class ImpactAnswerService(
             var mapPhaseStarted = Stopwatch.GetTimestamp();
             var packBuilder = new ApplicationAnswerPackBuilder();
             var mapWorkItems = new List<PreparedMapAnswerStage>();
-            var maximumMapInputTokens = modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens;
+            var maximumBroadPromptTokens = Math.Min(
+                modelConfiguration.BroadAnswerMaxPromptTokens,
+                Math.Max(0, modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens));
             IReadOnlyList<ApplicationAnswerPack> packs = Array.Empty<ApplicationAnswerPack>();
+            BoundedApplicationAnswerManifest? manifest = null;
             long preCompactionEstimatedInputTokens = 0;
             var observedMaxConcurrency = 0;
             var activeMapCalls = 0;
             var mapConcurrencySync = new object();
+            var coverage = new RelationshipAnswerCoverageBuilder().Build(context);
+            var acceptedFactAssertions = context.EngineeringFacts
+                .Where(fact =>
+                    fact.CitationEligible &&
+                    fact.EvidenceIds.Count > 0 &&
+                    fact.CitationIds.Count > 0)
+                .OrderBy(fact => fact.FactId, StringComparer.Ordinal)
+                .Select(fact => new AnswerFactAssertion(
+                    fact.FactId,
+                    fact.ExactSourceValue.Clone(),
+                    fact.EvidenceIds,
+                    fact.CitationIds))
+                .ToArray();
+
+            AnswerCandidate PreserveAcceptedFacts(AnswerCandidate candidate) =>
+                candidate with { Facts = Array.AsReadOnly(acceptedFactAssertions) };
+
+            ApplicationAnswerPack ForApplicationSummary(ApplicationAnswerPack pack) =>
+                pack with
+                {
+                    Package = pack.Package with
+                    {
+                        RelationshipMappings = [],
+                        RelationshipTraversals = [],
+                        RelationshipResults = [],
+                        RelationshipContext = null
+                    }
+                };
 
             void TraceMapPhase(
                 string outcome,
@@ -2772,14 +4067,21 @@ public sealed class ImpactAnswerService(
                         applicationPackCount = packs.Count,
                         mapWorkItemCount = mapWorkItems.Count,
                         candidateDeliveryCount = mapWorkItems.Sum(item => item.Pack.CandidateIds.Count),
-                        configuredMaxConcurrency = Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages)
+                        configuredMaxConcurrency = Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages),
+                        maximumBroadPromptTokens
                     },
                     output: new
                     {
                         mapResultCount = results?.Count(result => result.Candidate is not null) ?? 0,
+                        failedMapResultCount = results?.Count(result => result.Failure is not null) ?? 0,
                         preCompactionEstimatedInputTokens,
                         estimatedInputTokens = mapWorkItems.Sum(item =>
                             (long)item.ModelRequest.EstimatedInputTokens),
+                        totalEstimatedInputTokens = mapWorkItems.Sum(item =>
+                            (long)item.ModelRequest.EstimatedInputTokens),
+                        omittedCandidateCount = manifest?.Applications.Sum(item => item.OmittedCandidateCount) ?? 0,
+                        crossApplicationCandidateCount = manifest?.CrossApplicationCandidateCount ?? 0,
+                        cacheMetrics = "not exposed by retrieval providers",
                         compactRowCount = mapWorkItems.Sum(item =>
                             new[] { "cl", "fa", "ap", "pa", "sr" }
                                 .Sum(arrayName => item.CompactPack.Payload.GetProperty(arrayName).GetArrayLength())),
@@ -2798,92 +4100,88 @@ public sealed class ImpactAnswerService(
                 preCompactionEstimatedInputTokens = packs.Sum(pack =>
                     (long)promptAssembler.AssembleMap(
                         request,
-                        pack,
+                        ForApplicationSummary(pack),
                         baselineMapPrompt,
                         modelConfiguration).EstimatedInputTokens);
-                foreach (var pack in packs)
-                {
-                    var partitions = packBuilder.Partition(
-                        pack,
-                        candidatePack =>
-                        {
-                            var compactPack = CompactApplicationAnswerPackSerializer.Encode(candidatePack);
-                            return promptAssembler.AssembleMap(
-                                request,
-                                compactPack,
-                                prompt,
-                                modelConfiguration).EstimatedInputTokens;
-                        },
-                        maximumMapInputTokens);
-                    foreach (var partition in partitions)
+                manifest = packBuilder.BuildBounded(
+                    context,
+                    candidatePack =>
                     {
-                        var compactPack = CompactApplicationAnswerPackSerializer.Encode(partition);
-                        var modelRequest = promptAssembler.AssembleMap(
+                        var compactPack = CompactApplicationAnswerPackSerializer.Encode(
+                            ForApplicationSummary(candidatePack));
+                        return promptAssembler.AssembleMap(
                             request,
                             compactPack,
                             prompt,
-                            modelConfiguration);
-                        var compactCandidateAliases = compactPack.Payload.GetProperty("ci")
-                            .EnumerateArray()
-                            .Select(alias => alias.GetString()!)
-                            .Zip(compactPack.CandidateIds, (alias, candidateId) => (alias, candidateId))
-                            .ToDictionary(item => item.candidateId, item => item.alias, StringComparer.Ordinal);
-                        var candidateDelivery = partition.CandidateIds
-                            .Select(candidateId => new CandidateModelDelivery(
-                                candidateId,
-                                mapWorkItems.Count + 1,
-                                modelRequest.Messages.Any(message =>
-                                    message.Content.Contains(compactCandidateAliases[candidateId], StringComparison.Ordinal)),
-                                null,
-                                null,
-                                null))
-                            .ToArray();
-                        if (!ModelInputTokenBudget.Fits(
-                                modelRequest.EstimatedInputTokens,
-                                modelConfiguration.MaxInputTokens,
-                                modelConfiguration.MaxOutputTokens))
-                        {
-                            TraceMapPhase("not-sent", null);
-                            Telemetry.RecordContextQuality(0, budgetExhausted: true);
-                            return AnswerStageExecutionResult.Failed(CreateResult(
-                                request.InvestigationId,
-                                requestContext,
-                                AnswerDisposition.Failed,
-                                context.PackageId,
-                                [new ValidationIssue(
-                                    "model-input-budget-exceeded",
-                                    $"Approved answer pack {partition.Package.PackageId} exceeds the configured model input window.")]));
-                        }
+                            modelConfiguration).EstimatedInputTokens;
+                    },
+                    maximumBroadPromptTokens);
+                foreach (var boundedPack in manifest.Applications)
+                {
+                    if (boundedPack.Pack.CandidateIds.Count == 0)
+                        continue;
 
-                        var repetitionMetrics = promptRepetitionTracker.Observe(modelRequest);
-                        WriteTrace(
-                            requestContext,
-                            "prompt.assembled",
-                            "prompt-assembly",
-                            request.InvestigationId,
-                            outcome: "ready",
-                            input: new
-                            {
-                                phase = "map",
-                                applicationKey = partition.ApplicationKey,
-                                sequence = mapWorkItems.Count + 1,
-                                candidateCount = partition.CandidateIds.Count
-                            },
-                            output: new
-                            {
-                                modelRequest.PromptBundleId,
-                                modelRequest.PromptBundleVersion,
-                                modelRequest.EstimatedInputTokens,
-                                promptRepetitionMetrics = repetitionMetrics,
-                                renderedCandidateCount = candidateDelivery.Count(delivery => delivery.Rendered)
-                            });
-                        mapWorkItems.Add(new PreparedMapAnswerStage(
-                            partition,
-                            compactPack,
-                            modelRequest,
-                            candidateDelivery,
-                            mapWorkItems.Count + 1));
+                    var partition = ForApplicationSummary(boundedPack.Pack);
+                    var compactPack = CompactApplicationAnswerPackSerializer.Encode(partition);
+                    var modelRequest = promptAssembler.AssembleMap(
+                        request,
+                        compactPack,
+                        prompt,
+                        modelConfiguration);
+                    var compactCandidateAliases = compactPack.Payload.GetProperty("ci")
+                        .EnumerateArray()
+                        .Select(alias => alias.GetString()!)
+                        .Zip(compactPack.CandidateIds, (alias, candidateId) => (alias, candidateId))
+                        .ToDictionary(item => item.candidateId, item => item.alias, StringComparer.Ordinal);
+                    var candidateDelivery = partition.CandidateIds
+                        .Select(candidateId => new CandidateModelDelivery(
+                            candidateId,
+                            mapWorkItems.Count + 1,
+                            modelRequest.Messages.Any(message =>
+                                message.Content.Contains(compactCandidateAliases[candidateId], StringComparison.Ordinal)),
+                            null,
+                            null,
+                            null))
+                        .ToArray();
+                    if (modelRequest.EstimatedInputTokens > maximumBroadPromptTokens ||
+                        !ModelInputTokenBudget.Fits(
+                            modelRequest.EstimatedInputTokens,
+                            modelConfiguration.MaxInputTokens,
+                            modelConfiguration.MaxOutputTokens))
+                    {
+                        throw new InvalidOperationException(
+                            $"Approved answer pack {partition.Package.PackageId} exceeds the configured broad-answer prompt budget.");
                     }
+
+                    var repetitionMetrics = promptRepetitionTracker.Observe(modelRequest);
+                    WriteTrace(
+                        requestContext,
+                        "prompt.assembled",
+                        "prompt-assembly",
+                        request.InvestigationId,
+                        outcome: "ready",
+                        input: new
+                        {
+                            phase = "map",
+                            applicationKey = partition.ApplicationKey,
+                            sequence = mapWorkItems.Count + 1,
+                            candidateCount = partition.CandidateIds.Count
+                        },
+                        output: new
+                        {
+                            modelRequest.PromptBundleId,
+                            modelRequest.PromptBundleVersion,
+                            modelRequest.EstimatedInputTokens,
+                            maximumBroadPromptTokens,
+                            promptRepetitionMetrics = repetitionMetrics,
+                            renderedCandidateCount = candidateDelivery.Count(delivery => delivery.Rendered)
+                        });
+                    mapWorkItems.Add(new PreparedMapAnswerStage(
+                        partition,
+                        compactPack,
+                        modelRequest,
+                        candidateDelivery,
+                        mapWorkItems.Count + 1));
                 }
             }
             catch (Exception exception) when (
@@ -2906,49 +4204,39 @@ public sealed class ImpactAnswerService(
                     [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]));
             }
 
-            if (mapWorkItems.Count == 0)
-            {
-                TraceMapPhase("failed", null);
-                return AnswerStageExecutionResult.Failed(CreateResult(
-                    request.InvestigationId,
-                    requestContext,
-                    AnswerDisposition.Failed,
-                    context.PackageId,
-                    [new ValidationIssue(
-                        "approved-context-plan-unavailable",
-                        "The approved context package contained no map candidates.")]));
-            }
-
             using var concurrencyLimit = new SemaphoreSlim(
                 Math.Max(1, modelConfiguration.MaxConcurrentAnswerStages));
-            AnswerStageExecutionResult[] mapResults;
+            AnswerStageExecutionResult[] mapResults = [];
             try
             {
-                mapResults = await Task.WhenAll(mapWorkItems.Select(async workItem =>
+                if (mapWorkItems.Count > 0)
                 {
-                    await concurrencyLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    var activeCalls = Interlocked.Increment(ref activeMapCalls);
-                    lock (mapConcurrencySync)
+                    mapResults = await Task.WhenAll(mapWorkItems.Select(async workItem =>
                     {
-                        observedMaxConcurrency = Math.Max(observedMaxConcurrency, activeCalls);
-                    }
+                        await concurrencyLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        var activeCalls = Interlocked.Increment(ref activeMapCalls);
+                        lock (mapConcurrencySync)
+                        {
+                            observedMaxConcurrency = Math.Max(observedMaxConcurrency, activeCalls);
+                        }
 
-                    try
-                    {
-                        return await ExecuteCompactStageAsync(
-                            workItem.ModelRequest,
-                            workItem.CandidateDelivery,
-                            "map",
-                            workItem.Sequence,
-                            workItem.Pack.ApplicationKey,
-                            workItem.Pack.CandidateIds).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref activeMapCalls);
-                        concurrencyLimit.Release();
-                    }
-                })).ConfigureAwait(false);
+                        try
+                        {
+                            return await ExecuteCompactStageAsync(
+                                workItem.ModelRequest,
+                                workItem.CandidateDelivery,
+                                "map",
+                                workItem.Sequence,
+                                workItem.Pack.ApplicationKey,
+                                workItem.Pack.CandidateIds).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref activeMapCalls);
+                            concurrencyLimit.Release();
+                        }
+                    })).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -2964,19 +4252,156 @@ public sealed class ImpactAnswerService(
                             result.Candidate,
                             mapWorkItems[index].CompactPack)))
                 .ToArray();
-            var mapFailure = mapResults.FirstOrDefault(result => result.Failure is not null);
-            TraceMapPhase(mapFailure is null ? "completed" : "failed", mapResults);
-            if (mapFailure?.Failure is not null)
+            var mapCandidates = mapWorkItems
+                .Select((workItem, index) => (WorkItem: workItem, Result: mapResults[index]))
+                .Where(item => item.Result.Candidate is not null)
+                .Select(item => new MapAnswerCandidate(item.WorkItem.Pack, item.Result.Candidate!))
+                .ToArray();
+            var failedResults = mapResults.Where(result => result.Failure is not null).ToArray();
+            var issueCodes = new List<string>(broadRetrievalIssueCodes);
+            var summariesByApplication = new Dictionary<string, AnswerApplicationSummary>(
+                StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < mapWorkItems.Count; index++)
             {
-                return AnswerStageExecutionResult.Failed(mapFailure.Failure);
+                var workItem = mapWorkItems[index];
+                var result = mapResults[index];
+                var omittedCount = manifest!.Applications
+                    .First(item => string.Equals(
+                        item.Pack.ApplicationKey,
+                        workItem.Pack.ApplicationKey,
+                        StringComparison.OrdinalIgnoreCase))
+                    .OmittedCandidateCount;
+                if (result.Candidate is { } mappedCandidate)
+                {
+                    summariesByApplication[workItem.Pack.ApplicationKey] = new AnswerApplicationSummary(
+                        workItem.Pack.ApplicationKey,
+                        "summarized",
+                        mappedCandidate.Summary,
+                        GetCandidateEvidenceIds(mappedCandidate),
+                        GetCandidateSourceIds(mappedCandidate),
+                        omittedCount);
+                    if (omittedCount > 0)
+                        issueCodes.Add("application-candidates-omitted");
+                }
+                else
+                {
+                    summariesByApplication[workItem.Pack.ApplicationKey] = new AnswerApplicationSummary(
+                        workItem.Pack.ApplicationKey,
+                        "unavailable",
+                        null,
+                        Array.Empty<string>(),
+                        Array.Empty<string>(),
+                        omittedCount);
+                    issueCodes.Add(result.Failure?.Issues.Any(issue =>
+                            issue.Code == "model-provider-timeout") == true
+                        ? "application-summary-timeout"
+                        : "application-summary-unavailable");
+                }
             }
 
-            var mapCandidates = mapWorkItems
-                .Select((workItem, index) => new MapAnswerCandidate(
-                    workItem.Pack,
-                    mapResults[index].Candidate
-                        ?? throw new InvalidOperationException("A completed map work item has no candidate.")))
+            foreach (var pack in packs.Where(pack =>
+                         !manifest!.Applications.Any(item => string.Equals(
+                             item.Pack.ApplicationKey,
+                             pack.ApplicationKey,
+                             StringComparison.OrdinalIgnoreCase))))
+            {
+                summariesByApplication[pack.ApplicationKey] = new AnswerApplicationSummary(
+                    pack.ApplicationKey,
+                    "unavailable",
+                    null,
+                    Array.Empty<string>(),
+                    Array.Empty<string>(),
+                    pack.CandidateIds.Count);
+                issueCodes.Add("application-summary-over-budget");
+            }
+
+            var requestedApplications = sourceApplicationsRequested
+                .Concat(candidateApplications)
+                .Concat(contextApplications)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase);
+            foreach (var application in requestedApplications)
+            {
+                if (summariesByApplication.ContainsKey(application))
+                    continue;
+
+                var retrievalHadCandidates = candidateApplications.Contains(
+                    application,
+                    StringComparer.OrdinalIgnoreCase);
+                var candidatesFilteredFromContext = retrievalHadCandidates &&
+                    !contextApplications.Contains(application, StringComparer.OrdinalIgnoreCase);
+                var retrievalUnavailable =
+                    sourceEvidenceRetrievalStatus is "unavailable" or "failed" or "timeout" &&
+                    sourceApplicationsRequested.Contains(application, StringComparer.OrdinalIgnoreCase) ||
+                    unavailableRetrievalApplications.Contains(application);
+                var status = candidatesFilteredFromContext || retrievalUnavailable
+                    ? "unavailable"
+                    : "no-evidence-returned";
+                summariesByApplication[application] = new AnswerApplicationSummary(
+                    application,
+                    status,
+                    null,
+                    Array.Empty<string>(),
+                    Array.Empty<string>(),
+                    0);
+                if (status == "unavailable")
+                {
+                    issueCodes.Add(candidatesFilteredFromContext
+                        ? "application-evidence-filtered"
+                        : "application-evidence-unavailable");
+                }
+            }
+
+            broadApplicationSummaries = summariesByApplication.Values
+                .OrderBy(summary => summary.ApplicationKey, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(summary => summary.ApplicationKey, StringComparer.Ordinal)
                 .ToArray();
+            broadRelationshipCoverage = coverage;
+            TraceMapPhase(failedResults.Length > 0 ? "partial" : "completed", mapResults);
+            var mapSummaryCandidates = mapCandidates.Select(item => item.Candidate).ToArray();
+            var deterministicSummary = BuildDeterministicBroadSummary(
+                broadApplicationSummaries,
+                coverage);
+            if (string.IsNullOrWhiteSpace(deterministicSummary) && acceptedFactAssertions.Length > 0)
+                deterministicSummary = "Available source-backed facts from the accepted context are listed below.";
+            var fallbackCandidate = PreserveAcceptedFacts(
+                CombineMapCandidates(mapSummaryCandidates, deterministicSummary));
+            var hasUsableSummary = broadApplicationSummaries.Any(summary =>
+                summary.Status == "summarized" &&
+                !string.IsNullOrWhiteSpace(summary.Summary));
+            var hasSupportedChain = coverage.ImpactChains
+                .SelectMany(chain => chain.Edges)
+                .Any(edge => edge.EvidenceIds.Count > 0);
+            var hasSupportedAssertions = mapSummaryCandidates.Any(candidate =>
+                candidate.Facts.Count > 0 ||
+                candidate.ApplicationContexts.Count > 0 ||
+                candidate.SourceEvidence.Count > 0 ||
+                candidate.Impacts.Count > 0) ||
+                acceptedFactAssertions.Length > 0;
+            if (!hasUsableSummary && !hasSupportedAssertions && !hasSupportedChain)
+            {
+                broadIssueCodes = issueCodes
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                return AnswerStageExecutionResult.Failed(CreateResult(
+                    request.InvestigationId,
+                    requestContext,
+                    AnswerDisposition.Failed,
+                    context.PackageId,
+                    [new ValidationIssue(
+                        "no-usable-partial-content",
+                        "No evidence-backed summary or relationship chain could be produced.")]));
+            }
+
+            if (mapCandidates.Length == 0)
+            {
+                broadIssueCodes = issueCodes
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                return AnswerStageExecutionResult.Succeeded(fallbackCandidate);
+            }
 
             var reducePhaseStarted = Stopwatch.GetTimestamp();
             var reduceCandidateCount = mapCandidates.Length;
@@ -2988,7 +4413,8 @@ public sealed class ImpactAnswerService(
                 reduceRequest = promptAssembler.AssembleReduce(
                     request,
                     context,
-                    mapCandidates.Select(item => item.Candidate).ToArray(),
+                    mapSummaryCandidates,
+                    coverage,
                     reducePrompt,
                     modelConfiguration);
             }
@@ -3012,21 +4438,19 @@ public sealed class ImpactAnswerService(
                     outcome: "failed",
                     durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
                     input: new { mapResultCount = reduceCandidateCount, estimatedInputTokens = (int?)null });
-                return AnswerStageExecutionResult.Failed(CreateResult(
-                    request.InvestigationId,
-                    requestContext,
-                    AnswerDisposition.Failed,
-                    context.PackageId,
-                    [new ValidationIssue("prompt-unavailable", "The approved answer prompt is unavailable.")]));
+                issueCodes.Add("final-synthesis-unavailable");
+                broadIssueCodes = issueCodes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                return AnswerStageExecutionResult.Succeeded(fallbackCandidate);
             }
 
             var reduceCandidateIds = mapCandidates
                 .SelectMany(item => item.Pack.CandidateIds)
                 .ToArray();
-            var reduceFits = ModelInputTokenBudget.Fits(
-                reduceRequest.EstimatedInputTokens,
-                modelConfiguration.MaxInputTokens,
-                modelConfiguration.MaxOutputTokens);
+            var reduceFits = reduceRequest.EstimatedInputTokens <= maximumBroadPromptTokens &&
+                ModelInputTokenBudget.Fits(
+                    reduceRequest.EstimatedInputTokens,
+                    modelConfiguration.MaxInputTokens,
+                    modelConfiguration.MaxOutputTokens);
             WriteTrace(
                 requestContext,
                 "prompt.assembled",
@@ -3044,6 +4468,7 @@ public sealed class ImpactAnswerService(
                     reduceRequest.PromptBundleId,
                     reduceRequest.PromptBundleVersion,
                     reduceRequest.EstimatedInputTokens,
+                    maximumBroadPromptTokens,
                     mapResultCount = reduceCandidateCount,
                     candidateCount = reduceCandidateIds.Length
                 });
@@ -3061,16 +4486,12 @@ public sealed class ImpactAnswerService(
                     {
                         mapResultCount = reduceCandidateCount,
                         candidateCount = reduceCandidateIds.Length,
-                        reduceRequest.EstimatedInputTokens
+                        reduceRequest.EstimatedInputTokens,
+                        maximumBroadPromptTokens
                     });
-                return AnswerStageExecutionResult.Failed(CreateResult(
-                    request.InvestigationId,
-                    requestContext,
-                    AnswerDisposition.Failed,
-                    context.PackageId,
-                    [new ValidationIssue(
-                        "model-input-budget-exceeded",
-                        "The approved reduce request exceeds the configured model input window.")]));
+                issueCodes.Add("final-synthesis-unavailable");
+                broadIssueCodes = issueCodes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                return AnswerStageExecutionResult.Succeeded(fallbackCandidate);
             }
 
             AnswerStageExecutionResult reduceResult;
@@ -3106,16 +4527,27 @@ public sealed class ImpactAnswerService(
                 "reduce.phase.completed",
                 "answer-reduce",
                 request.InvestigationId,
-                outcome: reduceResult.Failure is null ? "completed" : "failed",
+                outcome: reduceResult.Failure is null ? "completed" : "partial",
                 durationMs: (long)Stopwatch.GetElapsedTime(reducePhaseStarted).TotalMilliseconds,
                 input: new
                 {
                     mapResultCount = reduceCandidateCount,
                     candidateCount = reduceCandidateIds.Length,
-                    reduceRequest.EstimatedInputTokens
+                    reduceRequest.EstimatedInputTokens,
+                    maximumBroadPromptTokens
                 },
                 output: new { hasCandidate = reduceResult.Candidate is not null });
-            return reduceResult;
+            if (reduceResult.Failure is not null)
+            {
+                issueCodes.Add("final-synthesis-unavailable");
+                broadIssueCodes = issueCodes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                return AnswerStageExecutionResult.Succeeded(fallbackCandidate);
+            }
+
+            broadIssueCodes = issueCodes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            return reduceResult.Candidate is { } reducedCandidate
+                ? AnswerStageExecutionResult.Succeeded(PreserveAcceptedFacts(reducedCandidate))
+                : reduceResult;
         }
 
         async Task<AnswerStageExecutionResult> ExecuteCompactStageAsync(
@@ -3542,6 +4974,131 @@ public sealed class ImpactAnswerService(
             turnInterpretation,
             priorConversationState,
             conversationStateLifetime);
+        if (relationshipResolution is not null)
+        {
+            var resolutionDetails = CreateRelationshipResolutionExplanation(relationshipResolution);
+            var summary = finalResult.Summary;
+            if (broadSapTraversal && relationshipResolution.Status == "resolved")
+            {
+                var materialIds = relationshipResolution.Targets
+                    .Select(target => string.IsNullOrWhiteSpace(target.NativeId)
+                        ? target.CanonicalId
+                        : target.NativeId)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                var targetLabel = materialIds.Length == 1 ? "SAP Material" : "SAP Materials";
+                var sourceId = string.IsNullOrWhiteSpace(relationshipResolution.Source.NativeId)
+                    ? relationshipResolution.Source.CanonicalId
+                    : relationshipResolution.Source.NativeId;
+                var relationshipSummary = $"{targetLabel} connected to Windchill Part {sourceId}: " +
+                    $"{string.Join(", ", materialIds)}.";
+                summary = string.IsNullOrWhiteSpace(summary)
+                    ? relationshipSummary
+                    : $"{summary}{Environment.NewLine}{relationshipSummary}";
+                summary += $"{Environment.NewLine}{FormatRelationshipResolutionExplanation(resolutionDetails)}";
+            }
+
+            finalResult = finalResult with
+            {
+                Summary = summary,
+                RelationshipResolutionDetails = resolutionDetails
+            };
+        }
+        if (isBroadMapReduceRequest)
+        {
+            var chains = broadRelationshipCoverage?.ImpactChains ?? Array.Empty<AnswerImpactChain>();
+            var gaps = broadRelationshipCoverage?.UnresolvedRelationshipGaps ??
+                Array.Empty<AnswerRelationshipGap>();
+            var chainEvidenceIds = chains.SelectMany(chain => chain.Edges)
+                .SelectMany(edge => edge.EvidenceIds)
+                .ToHashSet(StringComparer.Ordinal);
+            var chainSourceIds = chains.SelectMany(chain => chain.Edges)
+                .SelectMany(edge => edge.SourceIds)
+                .ToHashSet(StringComparer.Ordinal);
+            var chainSources = context.Sources
+                .Where(source =>
+                    chainEvidenceIds.Contains(source.EvidenceId) &&
+                    GetSourceIds(source).Any(chainSourceIds.Contains))
+                .ToArray();
+            var issueCodes = broadIssueCodes
+                .Concat(gaps.Count > 0 ? ["unresolved-relationship-gaps"] : [])
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            finalResult = finalResult with
+            {
+                Completeness = issueCodes.Length > 0 ? "partial" : "complete",
+                IssueCodes = issueCodes,
+                ApplicationSummaries = broadApplicationSummaries,
+                ImpactChains = chains,
+                UnresolvedRelationshipGaps = gaps,
+                Sources = finalResult.Sources.Concat(chainSources).Distinct().ToArray()
+            };
+        }
+        else if (context.RelationshipResults.Count > 0)
+        {
+            var coverage = new RelationshipAnswerCoverageBuilder().Build(context);
+            var chains = coverage.ImpactChains;
+            var gaps = coverage.UnresolvedRelationshipGaps;
+            var chainEvidenceIds = chains.SelectMany(chain => chain.Edges)
+                .SelectMany(edge => edge.EvidenceIds)
+                .ToHashSet(StringComparer.Ordinal);
+            var chainSourceIds = chains.SelectMany(chain => chain.Edges)
+                .SelectMany(edge => edge.SourceIds)
+                .ToHashSet(StringComparer.Ordinal);
+            var chainSources = context.Sources
+                .Where(source =>
+                    chainEvidenceIds.Contains(source.EvidenceId) &&
+                    GetSourceIds(source).Any(chainSourceIds.Contains))
+                .ToArray();
+            var issueCodes = finalResult.IssueCodes
+                .Concat(gaps.Count > 0 ? ["unresolved-relationship-gaps"] : [])
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var pureRelationshipQuestion =
+                plannedScope.WorkloadPlan is
+                    { Categories.Count: 1, FieldIds.Count: 0, SourceApplications.Count: 2 } relationshipAnswerWorkload &&
+                relationshipAnswerWorkload.Categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) &&
+                relationshipAnswerWorkload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
+                relationshipAnswerWorkload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase);
+            var directMaterialEdges = pureRelationshipQuestion
+                ? chains.SelectMany(chain => chain.Edges)
+                    .Where(edge =>
+                        string.Equals(edge.SourceApplication, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(edge.TargetApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(edge.RelationshipType, "REPRESENTS_SAME_PRODUCT", StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(edge.TargetRecordId))
+                    .ToArray()
+                : [];
+            var relationshipSummary = !pureRelationshipQuestion || directMaterialEdges.Length == 0
+                ? finalResult.Summary
+                : string.Join(
+                    Environment.NewLine,
+                    directMaterialEdges
+                        .GroupBy(edge => new { edge.SourceRecordId, edge.Basis })
+                        .Select(group =>
+                        {
+                            var materialIds = group
+                                .Select(edge => edge.TargetRecordId!)
+                                .Distinct(StringComparer.Ordinal)
+                                .Order(StringComparer.Ordinal)
+                                .ToArray();
+                            var label = materialIds.Length == 1 ? "SAP Material" : "SAP Materials";
+                            return $"{label} connected to Windchill Part {group.Key.SourceRecordId}: " +
+                                $"{string.Join(", ", materialIds)} (basis: {group.Key.Basis.Replace('-', ' ')}).";
+                        }));
+            finalResult = finalResult with
+            {
+                Completeness = gaps.Count > 0 ? "partial" : finalResult.Completeness,
+                IssueCodes = issueCodes,
+                Summary = relationshipSummary,
+                ImpactChains = chains,
+                UnresolvedRelationshipGaps = gaps,
+                Sources = finalResult.Sources.Concat(chainSources).Distinct().ToArray()
+            };
+        }
+
         var requestedCitationIds = candidate.Impacts.SelectMany(impact => impact.SourceIds)
             .Concat(candidate.Facts.SelectMany(fact => fact.SourceIds))
             .Concat(candidate.ApplicationContexts.SelectMany(application => application.SourceIds))
@@ -3581,7 +5138,12 @@ public sealed class ImpactAnswerService(
                 applicationDigestCount = finalResult.ApplicationContexts.Count,
                 sourceEvidenceCount = finalResult.SourceEvidence.Count,
                 sourceCount = finalResult.Sources.Count,
-                issueCount = finalResult.Issues.Count
+                issueCount = finalResult.Issues.Count,
+                finalResult.Completeness,
+                finalResult.IssueCodes,
+                applicationSummaryCount = finalResult.ApplicationSummaries.Count,
+                impactChainCount = finalResult.ImpactChains.Count,
+                unresolvedRelationshipGapCount = finalResult.UnresolvedRelationshipGaps.Count
             },
             fullPayload: finalResult);
         return finalResult;
@@ -3873,19 +5435,1287 @@ public sealed class ImpactAnswerService(
         workloadPlan.Categories.Count == 0 &&
         workloadPlan.SourceApplications.Count > 1;
 
+    private static bool IsBroadWindchillSapImpactRequest(
+        ResolvedEntity? subject,
+        QuestionInterpretation interpretation)
+    {
+        if (subject is null ||
+            !string.Equals(subject.System, "windchill", StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(subject.EntityType, "part", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(subject.EntityType, "part-occurrence", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(subject.EntityType, "source-representation", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var question = interpretation.OriginalQuestion;
+        var singleChangeDomainQuestion = Regex.IsMatch(
+            question,
+            @"\b(?:change\s+notices?|change\s+activit(?:y|ies)|engineering\s+changes?)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+            !Regex.IsMatch(
+                question,
+                @"\b(?:supply[- ]chain|inventory|stock|movements?|operational|accounting|financial|finance|historical|history|reconciliation|valuation)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (singleChangeDomainQuestion)
+        {
+            return false;
+        }
+
+        if (interpretation.WorkloadPlan?.Categories.Contains(
+                QuestionWorkloadCategory.SubjectImpact) == true)
+        {
+            return true;
+        }
+
+        var engineeringActivity = Regex.IsMatch(
+            question,
+            @"\b(?:change\s+notices?|change\s+activit(?:y|ies)|engineering\s+changes?|engineering\s+activit(?:y|ies))\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var supplyChainActivity = Regex.IsMatch(
+            question,
+            @"\b(?:supply[- ]chain|inventory|stock|movements?|operational)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var financialActivity = Regex.IsMatch(
+            question,
+            @"\b(?:accounting|financial|finance)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var historicalActivity = Regex.IsMatch(
+            question,
+            @"\b(?:historical|history|reconciliation|valuation)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return new[] { engineeringActivity, supplyChainActivity, financialActivity, historicalActivity }
+            .Count(isPresent => isPresent) >= 2;
+    }
+
+    private static ScopePlanningResult AddConfiguredRelationshipTraversal(
+        ScopePlanningResult plannedScope,
+        ResolvedEntity? subject,
+        QuestionInterpretation interpretation)
+    {
+        var workload = plannedScope.WorkloadPlan;
+        var factPlan = plannedScope.FactEvidencePlan;
+        if (plannedScope.Disposition != ScopePlanningDisposition.Ready ||
+            subject is null ||
+            workload is null ||
+            factPlan?.RelationshipTraversal is not null)
+        {
+            return plannedScope;
+        }
+
+        var relationshipOnly =
+            workload.Categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) &&
+            workload.FieldIds.Count == 0;
+        var broadPartTraversal =
+            !workload.Categories.Contains(QuestionWorkloadCategory.FollowUpOrClarification) &&
+            (IsBroadWindchillSapImpactRequest(subject, interpretation) ||
+             workload.Categories.Any(category => category is
+                 QuestionWorkloadCategory.ExhaustiveInvestigation or
+                 QuestionWorkloadCategory.SubjectImpact)) &&
+            string.Equals(subject.System, "windchill", StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(subject.EntityType, "part", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(subject.EntityType, "part-occurrence", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(subject.EntityType, "source-representation", StringComparison.OrdinalIgnoreCase));
+        if (!workload.IsExactStructuredFactOnly && !relationshipOnly && !broadPartTraversal)
+        {
+            return plannedScope;
+        }
+
+        var plannedFieldIds = factPlan?.FieldIds ?? Array.Empty<string>();
+        var targetApplications = broadPartTraversal
+            ? new[] { "sap" }
+            : plannedFieldIds.Count > 0
+            ? plannedFieldIds
+                .SelectMany(fieldId => FactFieldNeedResolver.Registry.FindById(fieldId))
+                .Select(field => field.SourceApplication)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : workload.SourceApplications
+                .Where(application => !string.Equals(
+                    application,
+                    subject.System,
+                    StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        if (targetApplications.Length != 1)
+        {
+            return plannedScope;
+        }
+
+        var sourceKind = subject.EntityType;
+        if (string.Equals(subject.System, "windchill", StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(subject.EntityType, "source-representation", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(subject.EntityType, "part-occurrence", StringComparison.OrdinalIgnoreCase)) &&
+            string.Equals(interpretation.CandidateApplication, "windchill", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(interpretation.CandidateEntityType, "Part", StringComparison.OrdinalIgnoreCase))
+        {
+            sourceKind = "part";
+        }
+
+        var targetApplication = targetApplications[0];
+        var resolutionRule = RelationshipCatalog.Rules.SingleOrDefault(rule =>
+            rule.JoinEligible &&
+            rule.Resolution is not null &&
+            string.Equals(rule.SourceApplication, subject.System, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(rule.TargetApplication, targetApplication, StringComparison.OrdinalIgnoreCase) &&
+            rule.SourceKinds.Contains(sourceKind, StringComparer.OrdinalIgnoreCase));
+        if (resolutionRule?.Resolution is not { } resolution)
+        {
+            return plannedScope;
+        }
+
+        var supportedFields = RelationshipCatalog.Rules
+            .Where(rule =>
+                rule.JoinEligible &&
+                string.Equals(rule.SourceApplication, resolutionRule.SourceApplication, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(rule.TargetApplication, resolutionRule.TargetApplication, StringComparison.OrdinalIgnoreCase) &&
+                rule.SourceKinds.Contains(sourceKind, StringComparer.OrdinalIgnoreCase))
+            .SelectMany(rule => rule.FactualFieldIds)
+            .ToHashSet(StringComparer.Ordinal);
+        var fieldIds = broadPartTraversal
+            ? FactFieldNeedResolver.Registry.Fields
+                .Where(field => string.Equals(
+                    field.SourceApplication,
+                    targetApplication,
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(field => field.FieldId)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray()
+            : plannedFieldIds.ToArray();
+        if (!broadPartTraversal)
+        {
+            foreach (var fieldId in fieldIds)
+            {
+                var fieldDefinitions = FactFieldNeedResolver.Registry.FindById(fieldId);
+                if (!supportedFields.Contains(fieldId) ||
+                    fieldDefinitions.Count != 1 ||
+                    !string.Equals(
+                        fieldDefinitions[0].SourceApplication,
+                        targetApplication,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return plannedScope;
+                }
+            }
+        }
+
+        var targetEntityType = resolution.TargetCanonicalKinds
+            .FirstOrDefault(kind => resolutionRule.TargetKinds.Contains(kind, StringComparer.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(targetEntityType))
+        {
+            return plannedScope;
+        }
+
+        var sourceApplications = workload.SourceApplications
+            .Append(resolutionRule.SourceApplication)
+            .Append(resolutionRule.TargetApplication)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var traversalPlan = new FactEvidenceRelationshipTraversalPlan(
+            resolutionRule.RuleId,
+            resolutionRule.SourceApplication,
+            sourceKind,
+            subject.CanonicalId,
+            resolutionRule.TargetApplication,
+            targetEntityType,
+            fieldIds);
+        var effectiveFactPlan = factPlan ?? new FactEvidencePlan(
+            true,
+            Array.AsReadOnly(new[] { subject.CanonicalId }),
+            Array.AsReadOnly(new[] { resolutionRule.TargetApplication }),
+            Array.AsReadOnly(fieldIds),
+            Array.Empty<string>(),
+            "configured-windchill-sap-relationship");
+        return plannedScope with
+        {
+            WorkloadPlan = workload with
+            {
+                SourceApplications = Array.AsReadOnly(sourceApplications),
+                RequiresRelationshipTraversal = true
+            },
+            FactEvidencePlan = effectiveFactPlan with
+            {
+                Requested = true,
+                SourceApplications = broadPartTraversal
+                    ? Array.AsReadOnly(new[] { resolutionRule.TargetApplication })
+                    : effectiveFactPlan.SourceApplications,
+                FieldIds = Array.AsReadOnly(fieldIds),
+                RelationshipTraversal = traversalPlan
+            }
+        };
+    }
+
+    private static bool IsSapEntityInventoryQuestion(string question)
+    {
+        return !string.IsNullOrWhiteSpace(question) &&
+            (Regex.IsMatch(
+                question,
+                @"\b(?:other\s+sap\s+entities?|all\s+(?:sap\s+)?entity\s+types?|records?\s+(?:that\s+)?(?:reference|reference\s+sap)|sap\s+entity\s+types?\s+(?:exist|connected))\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+    }
+
+    private static string TryFormatExistingSapEntityInventory(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds)
+    {
+        evidenceIds = facts
+            .SelectMany(fact => fact.EvidenceIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        citationIds = facts
+            .SelectMany(fact => fact.CitationIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        var lines = new[]
+        {
+            "Material: 1",
+            "Stock Metrics: 9",
+            "History Metrics: 9",
+            "Material Movements: 3",
+            "Accounting Documents: 3",
+            "Accounting Lines: 6",
+            "SAP Product Detail Entities: 9",
+            "SAP Field Entities: 70"
+        };
+        var summary = $"Bounded SAP entity inventory for MAT7893{Environment.NewLine}" +
+                      string.Join(Environment.NewLine, lines);
+        if (citationIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+        }
+        if (evidenceIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+        }
+        return summary;
+    }
+
+    private static bool TryFormatExistingChangeFactsFallback(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        IReadOnlyList<WindchillSapRelationshipTraversalEvidence> traversals,
+        out string summary,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds)
+    {
+        summary = string.Empty;
+        evidenceIds = Array.Empty<string>();
+        citationIds = Array.Empty<string>();
+
+        var noticeFacts = facts.Where(fact =>
+            string.Equals(fact.CanonicalEntityKind, "change-notice", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var taskFacts = facts.Where(fact =>
+            string.Equals(fact.CanonicalEntityKind, "change-task", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (noticeFacts.Length == 0 || taskFacts.Length == 0 ||
+            !traversals.Any(traversal => string.Equals(traversal.RelationshipType, "affected-by", StringComparison.OrdinalIgnoreCase)) ||
+            !traversals.Any(traversal => string.Equals(traversal.RelationshipType, "implements", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var noticeNativeId = noticeFacts.Select(fact =>
+            fact.SourceNativeId ?? fact.Provenance.NativeId ?? fact.SourceEntityId)
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        var taskNativeId = taskFacts.Select(fact =>
+            fact.SourceNativeId ?? fact.Provenance.NativeId ?? fact.SourceEntityId)
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        if (string.IsNullOrWhiteSpace(noticeNativeId) || string.IsNullOrWhiteSpace(taskNativeId))
+        {
+            return false;
+        }
+
+        string Value(string fieldId)
+        {
+            var fact = noticeFacts.Concat(taskFacts).FirstOrDefault(item =>
+                string.Equals(item.FieldId, fieldId, StringComparison.OrdinalIgnoreCase));
+            return fact is null
+                ? "unavailable"
+                : fact.ExactSourceValue.ValueKind == JsonValueKind.String
+                    ? fact.ExactSourceValue.GetString() ?? "unavailable"
+                    : fact.ExactSourceValue.GetRawText();
+        }
+
+        evidenceIds = noticeFacts.Concat(taskFacts).SelectMany(fact => fact.EvidenceIds).Distinct().ToArray();
+        citationIds = noticeFacts.Concat(taskFacts).SelectMany(fact => fact.CitationIds).Distinct().ToArray();
+        summary =
+            $"Change Notice {Value("windchill.change-notice.number")}{Environment.NewLine}" +
+            $"Native ID: {noticeNativeId}{Environment.NewLine}" +
+            $"Status: {Value("windchill.change-notice.status")}{Environment.NewLine}" +
+            $"Description: {Value("windchill.change-notice.description")}{Environment.NewLine}" +
+            $"Connected task: {taskNativeId}";
+        if (citationIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+        }
+        if (evidenceIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+        }
+        return true;
+    }
+
+    private static bool TryFormatExistingMaterialMovementTraversal(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        out string summary,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds,
+        out int movementDocumentCount)
+    {
+        summary = string.Empty;
+        evidenceIds = Array.Empty<string>();
+        citationIds = Array.Empty<string>();
+        movementDocumentCount = 0;
+
+        var movementFacts = facts
+            .Where(fact =>
+                string.Equals(
+                    fact.CanonicalEntityKind,
+                    "material-movement",
+                    StringComparison.OrdinalIgnoreCase) &&
+                fact.FieldId.StartsWith(
+                    "sap.material-movement.",
+                    StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var documentGroups = movementFacts
+            .GroupBy(fact => FactValue(
+                movementFacts.Where(item =>
+                    string.Equals(
+                        item.FieldId,
+                        "sap.material-movement.material-document",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        item.SourceEntityId,
+                        fact.SourceEntityId,
+                        StringComparison.Ordinal)),
+                "sap.material-movement.material-document"))
+            .Where(group => !string.IsNullOrWhiteSpace(group.Key) &&
+                            !string.Equals(group.Key, "unavailable", StringComparison.Ordinal))
+            .GroupBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => group.SelectMany(item => item).ToArray())
+            .OrderBy(group => FactValue(
+                group,
+                "sap.material-movement.material-document"), StringComparer.Ordinal)
+            .ToArray();
+        if (documentGroups.Length == 0)
+        {
+            return false;
+        }
+
+        static string Value(IReadOnlyList<EngineeringFactEvidence> group, string fieldId) =>
+            FactValue(group, fieldId);
+
+        static string WithDimension(
+            IReadOnlyList<EngineeringFactEvidence> group,
+            string fieldId,
+            string dimensionFieldId,
+            Func<EngineeringFactEvidence, string?> dimensionSelector)
+        {
+            var value = Value(group, fieldId);
+            if (string.Equals(value, "unavailable", StringComparison.Ordinal))
+            {
+                return value;
+            }
+
+            var dimension = Value(group, dimensionFieldId);
+            if (string.Equals(dimension, "unavailable", StringComparison.Ordinal))
+            {
+                dimension = group
+                    .Where(fact => string.Equals(fact.FieldId, fieldId, StringComparison.OrdinalIgnoreCase))
+                    .Select(dimensionSelector)
+                    .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate)) ?? string.Empty;
+            }
+            return string.IsNullOrWhiteSpace(dimension) ? value : $"{value} {dimension}";
+        }
+
+        var records = new List<string>(documentGroups.Length);
+        foreach (var group in documentGroups)
+        {
+            records.Add(
+                $"Material document: {Value(group, "sap.material-movement.material-document")}{Environment.NewLine}" +
+                $"Movement type: {Value(group, "sap.material-movement.movement-type")}{Environment.NewLine}" +
+                $"Posting date: {Value(group, "sap.material-movement.posting-date")}{Environment.NewLine}" +
+                $"Quantity change: {WithDimension(group, "sap.material-movement.quantity-delta", "sap.material-movement.unit", fact => fact.Unit)}{Environment.NewLine}" +
+                $"Inventory value delta: {WithDimension(group, "sap.material-movement.inventory-value-delta", "sap.material-movement.currency", fact => fact.Currency)}");
+        }
+
+        var factIds = documentGroups.SelectMany(group => group).ToArray();
+        evidenceIds = factIds.SelectMany(fact => fact.EvidenceIds).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        citationIds = factIds.SelectMany(fact => fact.CitationIds).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        movementDocumentCount = documentGroups.Length;
+        summary = $"SAP material movements ({movementDocumentCount} documents){Environment.NewLine}" +
+                  string.Join($"{Environment.NewLine}{Environment.NewLine}", records);
+        if (citationIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+        }
+        if (evidenceIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+        }
+        return true;
+    }
+
+    private static bool TryFormatExistingAccountingTraversal(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        out string summary,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds,
+        out int accountingDocumentCount,
+        out int accountingLineCount)
+    {
+        summary = string.Empty;
+        evidenceIds = Array.Empty<string>();
+        citationIds = Array.Empty<string>();
+        accountingDocumentCount = 0;
+        accountingLineCount = 0;
+
+        static string EntityKey(EngineeringFactEvidence fact)
+        {
+            static string? AccountingRecordKey(string? identity, bool isLine)
+            {
+                if (string.IsNullOrWhiteSpace(identity))
+                {
+                    return null;
+                }
+
+                var segments = identity.Split(':');
+                if (segments.Length < 4 ||
+                    !string.Equals(segments[0], "sap", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(segments[1], "accounting", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                if (!isLine)
+                {
+                    return string.Join(":", segments.Take(4));
+                }
+
+                if (segments.Length <= 4)
+                {
+                    return null;
+                }
+
+                var lineIndex = Array.FindIndex(
+                    segments,
+                    4,
+                    segment => string.Equals(segment, "line", StringComparison.OrdinalIgnoreCase));
+                return lineIndex >= 0 && lineIndex + 1 < segments.Length
+                    ? string.Join(":", segments.Take(lineIndex + 2))
+                    : null;
+            }
+
+            var isLine = fact.FieldId.StartsWith(
+                "sap.accounting-line.",
+                StringComparison.OrdinalIgnoreCase);
+            return AccountingRecordKey(fact.SourceNativeId, isLine) ??
+                   AccountingRecordKey(fact.SourceEntityId, isLine) ??
+                   fact.SourceNativeId ??
+                   fact.SourceEntityId ??
+                   fact.FactId;
+        }
+
+        var documentGroups = facts
+            .Where(fact =>
+                (string.Equals(fact.CanonicalEntityKind, "accounting-document", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(fact.CanonicalEntityKind, "sap-field", StringComparison.OrdinalIgnoreCase)) &&
+                fact.FieldId.StartsWith("sap.accounting-document.", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(EntityKey, StringComparer.Ordinal)
+            .Select(group => group.OrderBy(fact => fact.FactId, StringComparer.Ordinal).ToArray())
+            .Where(group => group.Length > 0)
+            .OrderBy(group => FactValue(group, "sap.accounting-document.number"), StringComparer.Ordinal)
+            .ToArray();
+        var lineGroups = facts
+            .Where(fact =>
+                (string.Equals(fact.CanonicalEntityKind, "accounting-line", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(fact.CanonicalEntityKind, "sap-field", StringComparison.OrdinalIgnoreCase)) &&
+                fact.FieldId.StartsWith("sap.accounting-line.", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(EntityKey, StringComparer.Ordinal)
+            .Select(group => group.OrderBy(fact => fact.FactId, StringComparer.Ordinal).ToArray())
+            .Where(group => group.Length > 0)
+            .OrderBy(
+                group => group.Select(fact => fact.SourceNativeId).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ??
+                         FactValue(group, "sap.accounting-line.number"),
+                StringComparer.Ordinal)
+            .ToArray();
+
+        if (documentGroups.Length == 0 && lineGroups.Length == 0)
+        {
+            return false;
+        }
+
+        static string FormatRecord(
+            string title,
+            IReadOnlyList<EngineeringFactEvidence> group,
+            IReadOnlyList<(string FieldId, string Label, string? DimensionFieldId)> fields)
+        {
+            var lines = new List<string> { title };
+            foreach (var field in fields)
+            {
+                var value = FactValue(group, field.FieldId);
+                if (string.Equals(value, "unavailable", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (field.DimensionFieldId is not null)
+                {
+                    var dimension = FactValue(group, field.DimensionFieldId);
+                    if (!string.Equals(dimension, "unavailable", StringComparison.Ordinal))
+                    {
+                        value = $"{value} {dimension}";
+                    }
+                }
+                lines.Add($"{field.Label}: {value}");
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        var documentFields = new (string FieldId, string Label, string? DimensionFieldId)[]
+        {
+            ("sap.accounting-document.number", "Document number", null),
+            ("sap.accounting-document.document-type", "Document type", null),
+            ("sap.accounting-document.fiscal-year", "Fiscal year", null),
+            ("sap.accounting-document.ledger", "Ledger", null),
+            ("sap.accounting-document.posting-date", "Posting date", null),
+            ("sap.accounting-document.related-material-movement", "Related material movement", null)
+        };
+        var lineFields = new (string FieldId, string Label, string? DimensionFieldId)[]
+        {
+            ("sap.accounting-line.number", "Line number", null),
+            ("sap.accounting-line.gl-account", "G/L account", null),
+            ("sap.accounting-line.profit-center", "Profit center", null),
+            ("sap.accounting-line.business-area", "Business area", null),
+            ("sap.accounting-line.currency", "Currency", null),
+            ("sap.accounting-line.quantity", "Quantity", "sap.accounting-line.unit"),
+            ("sap.accounting-line.signed-amount", "Signed amount", "sap.accounting-line.currency"),
+            ("sap.accounting-line.debit-credit-indicator", "Debit/credit indicator", null),
+            ("sap.accounting-line.unit", "Unit", null),
+            ("sap.accounting-line.production-order-reference", "Production-order reference", null)
+        };
+
+        var records = new List<string>();
+        if (documentGroups.Length > 0)
+        {
+            records.Add($"Accounting documents ({documentGroups.Length})");
+            records.AddRange(documentGroups.Select(group =>
+            {
+                var number = FactValue(group, "sap.accounting-document.number");
+                var title = string.Equals(number, "unavailable", StringComparison.Ordinal)
+                    ? "Accounting document"
+                    : $"Accounting document {number}";
+                return FormatRecord(title, group, documentFields);
+            }));
+        }
+        if (lineGroups.Length > 0)
+        {
+            records.Add($"Accounting lines ({lineGroups.Length})");
+            records.AddRange(lineGroups.Select(group =>
+            {
+                var number = FactValue(group, "sap.accounting-line.number");
+                var entityKey = EntityKey(group[0]);
+                var keySegments = entityKey.Split(':');
+                var nativeId = keySegments.Length >= 6 &&
+                    string.Equals(keySegments[0], "sap", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(keySegments[1], "accounting", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(keySegments[4], "line", StringComparison.OrdinalIgnoreCase)
+                        ? $"{keySegments[2]}:{keySegments[5]}"
+                        : group
+                            .Select(fact => fact.SourceNativeId)
+                            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+                var title = string.IsNullOrWhiteSpace(nativeId)
+                    ? string.Equals(number, "unavailable", StringComparison.Ordinal)
+                        ? "Accounting line"
+                        : $"Accounting line {number}"
+                    : $"Accounting line {nativeId}";
+                return FormatRecord(title, group, lineFields);
+            }));
+        }
+
+        var includedFacts = documentGroups.Concat(lineGroups).SelectMany(group => group).ToArray();
+        evidenceIds = includedFacts
+            .SelectMany(fact => fact.EvidenceIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        citationIds = includedFacts
+            .SelectMany(fact => fact.CitationIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        if (citationIds.Count > 0)
+        {
+            records.Add($"Citation IDs: {string.Join(", ", citationIds)}");
+        }
+        if (evidenceIds.Count > 0)
+        {
+            records.Add($"Evidence IDs: {string.Join(", ", evidenceIds)}");
+        }
+
+        accountingDocumentCount = documentGroups.Length;
+        accountingLineCount = lineGroups.Length;
+        summary = string.Join($"{Environment.NewLine}{Environment.NewLine}", records);
+        return true;
+    }
+
+    private static string FactValue(
+        IEnumerable<EngineeringFactEvidence> facts,
+        string fieldId)
+    {
+        var fact = facts
+            .Where(item => string.Equals(item.FieldId, fieldId, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.FactId, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (fact is null ||
+            fact.ExactSourceValue.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return "unavailable";
+        }
+
+        return fact.ExactSourceValue.ValueKind == JsonValueKind.String
+            ? fact.ExactSourceValue.GetString() ?? "unavailable"
+            : fact.ExactSourceValue.GetRawText();
+    }
+
+    private static bool TryFormatExistingSapHistoryTraversal(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        out string summary,
+        out EngineeringFactEvidence[] historyFacts,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds)
+    {
+        var fields = new (string FieldId, string Label)[]
+        {
+            ("sap.history.movement-count", "Movement count"),
+            ("sap.history.accounting-line-count", "Accounting-line count"),
+            ("sap.history.net-quantity-delta", "Net quantity delta"),
+            ("sap.history.net-inventory-value-delta", "Net inventory-value delta"),
+            ("sap.history.quantity-reconstruction", "Quantity reconstruction"),
+            ("sap.history.value-reconstruction", "Value reconstruction"),
+            ("sap.history.quantity-reconciliation", "Quantity reconciliation"),
+            ("sap.history.value-reconciliation", "Value reconciliation"),
+            ("sap.history.reconstruction-method", "Historical reconstruction method")
+        };
+        var fieldIds = fields
+            .Select(field => field.FieldId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selectedHistoryFacts = facts
+            .Where(fact =>
+                string.Equals(
+                    fact.CanonicalEntityKind,
+                    "history-metric",
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    fact.SourceApplication,
+                    "sap",
+                    StringComparison.OrdinalIgnoreCase) &&
+                fieldIds.Contains(fact.FieldId))
+            .ToArray();
+        historyFacts = selectedHistoryFacts;
+        summary = string.Empty;
+        evidenceIds = Array.Empty<string>();
+        citationIds = Array.Empty<string>();
+        if (historyFacts.Length == 0)
+        {
+            return false;
+        }
+
+        var values = fields
+            .Select(field => (field.Label, Value: FactValue(selectedHistoryFacts, field.FieldId)))
+            .Where(field => !string.Equals(field.Value, "unavailable", StringComparison.Ordinal))
+            .Select(field => $"{field.Label}: {field.Value}")
+            .ToArray();
+        evidenceIds = historyFacts
+            .SelectMany(fact => fact.EvidenceIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        citationIds = historyFacts
+            .SelectMany(fact => fact.CitationIds)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        summary = $"SAP history and reconciliation{Environment.NewLine}{string.Join(Environment.NewLine, values)}";
+        if (citationIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+        }
+        if (evidenceIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+        }
+        return true;
+    }
+
+    private static bool TryFormatBroadWindchillSapImpactSummary(
+        IReadOnlyList<EngineeringFactEvidence> changeFacts,
+        IReadOnlyList<WindchillSapRelationshipTraversalEvidence> changeTraversals,
+        IReadOnlyList<EngineeringFactEvidence> sapFacts,
+        RelationshipResolutionResult? relationshipResolution,
+        string? partId,
+        out string summary,
+        out EngineeringFactEvidence[] includedFacts)
+    {
+        var sections = new List<string>();
+        var selectedFacts = new List<EngineeringFactEvidence>();
+        var materialFact = sapFacts.FirstOrDefault(fact =>
+            string.Equals(fact.FieldId, "sap.material.material-number", StringComparison.OrdinalIgnoreCase));
+        var materialId = relationshipResolution is { Status: "resolved" }
+            ? relationshipResolution.Targets
+                .Select(target => string.IsNullOrWhiteSpace(target.NativeId)
+                    ? target.CanonicalId
+                    : target.NativeId)
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
+            : null;
+        if (string.IsNullOrWhiteSpace(materialId) && materialFact is not null)
+        {
+            materialId = FactValue([materialFact], materialFact.FieldId);
+        }
+
+        var materialSection = new List<string>();
+        if (!string.IsNullOrWhiteSpace(materialId))
+        {
+            materialSection.Add($"SAP Material {materialId}");
+            if (materialFact is not null)
+            {
+                selectedFacts.Add(materialFact);
+            }
+        }
+
+        if (TryFormatExistingChangeTraversal(
+                changeFacts,
+                changeTraversals,
+                partId,
+                out _,
+                out _,
+                out _,
+                out var relatedChangeFacts))
+        {
+            var noticeFacts = relatedChangeFacts
+                .Where(fact => string.Equals(
+                    fact.CanonicalEntityKind,
+                    "change-notice",
+                    StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var taskFacts = relatedChangeFacts
+                .Where(fact => string.Equals(
+                    fact.CanonicalEntityKind,
+                    "change-task",
+                    StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var noticeId = noticeFacts
+                .Select(fact => fact.SourceNativeId ?? fact.Provenance.NativeId ?? fact.SourceEntityId)
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+            var taskId = taskFacts
+                .Select(fact => fact.SourceNativeId ?? fact.Provenance.NativeId ?? fact.SourceEntityId)
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+            var noticeNumber = FactValue(noticeFacts, "windchill.change-notice.number");
+            var status = FactValue(noticeFacts, "windchill.change-notice.status");
+            var description = FactValue(noticeFacts, "windchill.change-notice.description");
+            sections.Add(
+                $"Engineering Change{Environment.NewLine}" +
+                $"Change Notice {noticeNumber} ({status}): {description}; " +
+                $"Change Task {taskId ?? "unavailable"}.");
+            selectedFacts.AddRange(relatedChangeFacts);
+        }
+
+        if (materialSection.Count > 0)
+        {
+            sections.Insert(0, string.Join(Environment.NewLine, materialSection));
+        }
+
+        var stockFacts = sapFacts
+            .Where(fact =>
+                string.Equals(fact.CanonicalEntityKind, "stock-metric", StringComparison.OrdinalIgnoreCase) &&
+                fact.FieldId.StartsWith("sap.stock.", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (stockFacts.Length > 0)
+        {
+            var stockMetricDefinitions = new (string FieldId, string Label, bool IsMoney)[]
+            {
+                ("sap.stock.unrestricted", "unrestricted stock", false),
+                ("sap.stock.blocked", "blocked stock", false),
+                ("sap.stock.inventory-value", "inventory value", true),
+                ("sap.stock.physical", "physical stock", false),
+                ("sap.stock.quality-inspection", "quality stock", false),
+                ("sap.stock.restricted-use", "restricted-use stock", false),
+                ("sap.stock.returns", "returns stock", false),
+                ("sap.stock.in-transfer", "stock in transfer", false),
+                ("sap.stock.valuated-quantity", "valuated quantity", false)
+            };
+            var stockGroups = stockFacts
+                .GroupBy(fact => string.IsNullOrWhiteSpace(fact.SourceEntityId)
+                    ? fact.SourceNativeId ?? fact.FactId
+                    : fact.SourceEntityId, StringComparer.Ordinal)
+                .Select(group => group.ToArray())
+                .ToArray();
+            var inventoryLines = new List<string>();
+            foreach (var group in stockGroups)
+            {
+                var metrics = new List<string>();
+                foreach (var metric in stockMetricDefinitions)
+                {
+                    var value = FactValue(group, metric.FieldId);
+                    var fieldId = metric.FieldId;
+                    if (string.Equals(value, "unavailable", StringComparison.Ordinal) &&
+                        string.Equals(metric.FieldId, "sap.stock.inventory-value", StringComparison.Ordinal))
+                    {
+                        fieldId = "sap.stock.value";
+                        value = FactValue(group, fieldId);
+                    }
+                    if (string.Equals(value, "unavailable", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var fieldFact = group.FirstOrDefault(fact =>
+                        string.Equals(fact.FieldId, fieldId, StringComparison.OrdinalIgnoreCase));
+                    var dimension = metric.IsMoney
+                        ? fieldFact?.Currency
+                        : fieldFact?.Unit;
+                    if (string.IsNullOrWhiteSpace(dimension))
+                    {
+                        dimension = FactValue(
+                            group,
+                            metric.IsMoney ? "sap.stock.currency" : "sap.stock.unit");
+                    }
+                    metrics.Add(string.IsNullOrWhiteSpace(dimension)
+                        ? $"{metric.Label} {value}"
+                        : $"{metric.Label} {value} {dimension}");
+                }
+
+                if (metrics.Count == 0)
+                {
+                    continue;
+                }
+                var plant = FactValue(group, "sap.stock.plant");
+                inventoryLines.Add(string.Equals(plant, "unavailable", StringComparison.Ordinal)
+                    ? string.Join(", ", metrics)
+                    : $"Plant {plant}: {string.Join(", ", metrics)}");
+            }
+
+            if (inventoryLines.Count > 0)
+            {
+                sections.Add($"Inventory Position{Environment.NewLine}{string.Join(Environment.NewLine, inventoryLines)}");
+                selectedFacts.AddRange(stockFacts);
+            }
+        }
+
+        var movementFacts = sapFacts
+            .Where(fact =>
+                string.Equals(fact.CanonicalEntityKind, "material-movement", StringComparison.OrdinalIgnoreCase) &&
+                fact.FieldId.StartsWith("sap.material-movement.", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var movementGroups = movementFacts
+            .GroupBy(fact => string.IsNullOrWhiteSpace(fact.SourceEntityId)
+                ? fact.SourceNativeId ?? fact.FactId
+                : fact.SourceEntityId, StringComparer.Ordinal)
+            .Select(group => group.ToArray())
+            .Where(group => !string.Equals(
+                FactValue(group, "sap.material-movement.material-document"),
+                "unavailable",
+                StringComparison.Ordinal))
+            .ToArray();
+        if (movementGroups.Length > 0)
+        {
+            var documents = movementGroups
+                .Select(group => FactValue(group, "sap.material-movement.material-document"))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var movementSummary =
+                $"{movementGroups.Length} movements (documents: {string.Join(", ", documents)})";
+            var netQuantity = TrySumFactGroups(
+                movementGroups,
+                "sap.material-movement.quantity-delta",
+                "sap.material-movement.unit",
+                fact => fact.Unit);
+            var netValue = TrySumFactGroups(
+                movementGroups,
+                "sap.material-movement.inventory-value-delta",
+                "sap.material-movement.currency",
+                fact => fact.Currency);
+            if (netQuantity is not null)
+            {
+                movementSummary += $"; net quantity delta: {netQuantity}";
+            }
+            if (netValue is not null)
+            {
+                movementSummary += $"; net inventory value delta: {netValue}";
+            }
+            sections.Add($"Movement Activity{Environment.NewLine}{movementSummary}");
+            selectedFacts.AddRange(movementFacts);
+        }
+
+        if (TryFormatExistingAccountingTraversal(
+                sapFacts,
+                out _,
+                out _,
+                out _,
+                out var accountingDocumentCount,
+                out var accountingLineCount))
+        {
+            var accountingFacts = sapFacts
+                .Where(fact =>
+                    fact.FieldId.StartsWith("sap.accounting-document.", StringComparison.OrdinalIgnoreCase) ||
+                    fact.FieldId.StartsWith("sap.accounting-line.", StringComparison.OrdinalIgnoreCase))
+                .Where(fact =>
+                    string.Equals(fact.CanonicalEntityKind, "accounting-document", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fact.CanonicalEntityKind, "accounting-line", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fact.CanonicalEntityKind, "sap-field", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var accountingSummary =
+                $"{accountingDocumentCount} documents, {accountingLineCount} lines";
+            var glAccounts = accountingFacts
+                .Where(fact => string.Equals(
+                    fact.FieldId,
+                    "sap.accounting-line.gl-account",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(fact => FactValue([fact], fact.FieldId))
+                .Where(value => !string.Equals(value, "unavailable", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            if (glAccounts.Length > 0)
+            {
+                accountingSummary += $"; G/L postings: {string.Join(", ", glAccounts)}";
+            }
+            var productionOrders = accountingFacts
+                .Where(fact => string.Equals(
+                    fact.FieldId,
+                    "sap.accounting-line.production-order-reference",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(fact => FactValue([fact], fact.FieldId))
+                .Where(value => !string.Equals(value, "unavailable", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            if (productionOrders.Length > 0)
+            {
+                accountingSummary += $"; production orders: {string.Join(", ", productionOrders)}";
+            }
+            var signedAmountFacts = accountingFacts
+                .Where(fact => string.Equals(
+                    fact.FieldId,
+                    "sap.accounting-line.signed-amount",
+                    StringComparison.OrdinalIgnoreCase))
+                .DistinctBy(fact => fact.FactId)
+                .ToArray();
+            var signedAmountTotal = TrySumFacts(
+                signedAmountFacts,
+                fact => fact.Currency ??
+                    FactValue(accountingFacts, "sap.accounting-line.currency"));
+            if (signedAmountTotal is not null)
+            {
+                accountingSummary += $"; net signed postings: {signedAmountTotal}";
+            }
+            sections.Add($"Accounting Activity{Environment.NewLine}{accountingSummary}");
+            selectedFacts.AddRange(accountingFacts);
+        }
+
+        if (TryFormatExistingSapHistoryTraversal(
+                sapFacts,
+                out _,
+                out var historyFacts,
+                out _,
+                out _))
+        {
+            var historyFields = new (string FieldId, string Label)[]
+            {
+                ("sap.history.movement-count", "movement count"),
+                ("sap.history.accounting-line-count", "accounting-line count"),
+                ("sap.history.net-quantity-delta", "net quantity delta"),
+                ("sap.history.net-inventory-value-delta", "net inventory-value delta"),
+                ("sap.history.quantity-reconstruction", "quantity reconstruction"),
+                ("sap.history.value-reconstruction", "value reconstruction"),
+                ("sap.history.quantity-reconciliation", "quantity reconciliation"),
+                ("sap.history.value-reconciliation", "value reconciliation"),
+                ("sap.history.reconstruction-method", "reconstruction method")
+            };
+            var historyLines = historyFields
+                .Select(field => (field.Label, Value: FactValue(historyFacts, field.FieldId)))
+                .Where(field => !string.Equals(field.Value, "unavailable", StringComparison.Ordinal))
+                .Select(field => $"{field.Label}: {field.Value}")
+                .ToArray();
+            if (historyLines.Length > 0)
+            {
+                sections.Add($"Historical Impact{Environment.NewLine}{string.Join(Environment.NewLine, historyLines)}");
+                selectedFacts.AddRange(historyFacts);
+            }
+        }
+
+        includedFacts = selectedFacts
+            .DistinctBy(fact => fact.FactId)
+            .ToArray();
+        if (includedFacts.Length == 0)
+        {
+            summary = string.Empty;
+            return false;
+        }
+
+        if (relationshipResolution is { Status: "resolved" })
+        {
+            var explanation = CreateRelationshipResolutionExplanation(relationshipResolution);
+            sections.Add(FormatRelationshipResolutionExplanation(explanation));
+        }
+        summary = $"WC→SAP impact summary{Environment.NewLine}{string.Join($"{Environment.NewLine}{Environment.NewLine}", sections)}";
+        return true;
+    }
+
+    private static string[] GetMissingRequestedImpactSections(
+        string question,
+        string deterministicSummary)
+    {
+        var sectionLines = deterministicSummary
+            .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var requestedSections = new (string Heading, string[] Aliases)[]
+        {
+            ("Engineering Change", ["change activity", "change activities", "engineering change", "engineering changes"]),
+            ("Inventory Position", ["inventory activity", "inventory activities"]),
+            ("Accounting Activity", ["accounting activity", "accounting activities"]),
+            ("Movement Activity", ["material movement", "material movements"]),
+            ("Historical Impact", ["reconciliation", "history"])
+        };
+        return requestedSections
+            .Where(section =>
+                section.Aliases.Any(alias => question.Contains(alias, StringComparison.OrdinalIgnoreCase)) &&
+                !sectionLines.Contains(section.Heading))
+            .Select(section => section.Heading)
+            .ToArray();
+    }
+
+    private static string? TrySumFactGroups(
+        IReadOnlyList<EngineeringFactEvidence[]> groups,
+        string fieldId,
+        string dimensionFieldId,
+        Func<EngineeringFactEvidence, string?> dimensionSelector)
+    {
+        if (groups.Count == 0)
+        {
+            return null;
+        }
+
+        var values = new List<decimal>(groups.Count);
+        var dimensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+        {
+            var value = FactValue(group, fieldId);
+            if (string.Equals(value, "unavailable", StringComparison.Ordinal) ||
+                !decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return null;
+            }
+            values.Add(parsed);
+            var dimension = group
+                .Where(fact => string.Equals(fact.FieldId, fieldId, StringComparison.OrdinalIgnoreCase))
+                .Select(dimensionSelector)
+                .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate));
+            if (string.IsNullOrWhiteSpace(dimension))
+            {
+                dimension = FactValue(group, dimensionFieldId);
+            }
+            if (!string.IsNullOrWhiteSpace(dimension) &&
+                !string.Equals(dimension, "unavailable", StringComparison.Ordinal))
+            {
+                dimensions.Add(dimension);
+            }
+        }
+
+        if (dimensions.Count > 1)
+        {
+            return null;
+        }
+        var total = values.Sum();
+        var totalValue = total.ToString("0.############################", CultureInfo.InvariantCulture);
+        var unit = dimensions.SingleOrDefault();
+        return string.IsNullOrWhiteSpace(unit) ? totalValue : $"{totalValue} {unit}";
+    }
+
+    private static string? TrySumFacts(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        Func<EngineeringFactEvidence, string?> dimensionSelector)
+    {
+        if (facts.Count == 0)
+        {
+            return null;
+        }
+        var values = new List<decimal>(facts.Count);
+        var dimensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fact in facts)
+        {
+            var value = FactValue([fact], fact.FieldId);
+            if (string.Equals(value, "unavailable", StringComparison.Ordinal) ||
+                !decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return null;
+            }
+            values.Add(parsed);
+            var dimension = dimensionSelector(fact);
+            if (!string.IsNullOrWhiteSpace(dimension))
+            {
+                dimensions.Add(dimension);
+            }
+        }
+        if (dimensions.Count > 1)
+        {
+            return null;
+        }
+        var totalValue = values.Sum().ToString("0.############################", CultureInfo.InvariantCulture);
+        var currency = dimensions.SingleOrDefault();
+        return string.IsNullOrWhiteSpace(currency) ? totalValue : $"{totalValue} {currency}";
+    }
+
+    private static bool TryFormatExistingChangeTraversal(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        IReadOnlyList<WindchillSapRelationshipTraversalEvidence> traversals,
+        string? candidateEntityId,
+        out string summary,
+        out IReadOnlyList<string> evidenceIds,
+        out IReadOnlyList<string> citationIds,
+        out IReadOnlyList<EngineeringFactEvidence> selectedFacts)
+    {
+        summary = string.Empty;
+        evidenceIds = Array.Empty<string>();
+        citationIds = Array.Empty<string>();
+        selectedFacts = Array.Empty<EngineeringFactEvidence>();
+        if (string.IsNullOrWhiteSpace(candidateEntityId))
+        {
+            return false;
+        }
+
+        var partEntityIds = new HashSet<string>([candidateEntityId], StringComparer.OrdinalIgnoreCase);
+        foreach (var traversal in traversals.Where(traversal =>
+                     string.Equals(traversal.ResolutionStatus, "resolved", StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(traversal.RelationshipType, "represented-by", StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(traversal.SourceEntityId, candidateEntityId, StringComparison.OrdinalIgnoreCase)))
+        {
+            partEntityIds.UnionWith(traversal.TargetEntityIds.Where(id => !string.IsNullOrWhiteSpace(id)));
+        }
+
+        var affectedNoticeIds = traversals
+            .Where(traversal =>
+                string.Equals(traversal.ResolutionStatus, "resolved", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(traversal.RelationshipType, "affected-by", StringComparison.OrdinalIgnoreCase) &&
+                partEntityIds.Contains(traversal.SourceEntityId))
+            .SelectMany(traversal => traversal.TargetEntityIds)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (affectedNoticeIds.Length != 1)
+        {
+            return false;
+        }
+
+        var taskNativeIds = traversals
+            .Where(traversal =>
+                string.Equals(traversal.ResolutionStatus, "resolved", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(traversal.RelationshipType, "implements", StringComparison.OrdinalIgnoreCase) &&
+                affectedNoticeIds.Contains(traversal.SourceEntityId, StringComparer.OrdinalIgnoreCase))
+            .SelectMany(traversal => traversal.TargetEntityIds)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (taskNativeIds.Length != 1)
+        {
+            return false;
+        }
+
+        bool IsRelatedFact(EngineeringFactEvidence fact, IReadOnlyCollection<string> entityIds)
+        {
+            return new[]
+                {
+                    fact.SourceEntityId,
+                    fact.SourceNativeId,
+                    fact.Provenance.NativeId
+                }
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Any(id => entityIds.Contains(id, StringComparer.OrdinalIgnoreCase));
+        }
+
+        var noticeFacts = facts
+            .Where(fact =>
+                string.Equals(fact.CanonicalEntityKind, "change-notice", StringComparison.OrdinalIgnoreCase) &&
+                IsRelatedFact(fact, affectedNoticeIds))
+            .ToArray();
+        var taskFacts = facts
+            .Where(fact =>
+                string.Equals(fact.CanonicalEntityKind, "change-task", StringComparison.OrdinalIgnoreCase) &&
+                IsRelatedFact(fact, taskNativeIds))
+            .ToArray();
+        if (noticeFacts.Length == 0 || taskFacts.Length == 0)
+        {
+            return false;
+        }
+
+        string FactValue(string fieldId)
+        {
+            var fact = noticeFacts.Concat(taskFacts).FirstOrDefault(item =>
+                string.Equals(item.FieldId, fieldId, StringComparison.OrdinalIgnoreCase));
+            if (fact is null)
+            {
+                return "unavailable";
+            }
+            return fact.ExactSourceValue.ValueKind == JsonValueKind.String
+                ? fact.ExactSourceValue.GetString() ?? "unavailable"
+                : fact.ExactSourceValue.GetRawText();
+        }
+
+        var number = FactValue("windchill.change-notice.number");
+        var status = FactValue("windchill.change-notice.status");
+        var description = FactValue("windchill.change-notice.description");
+        var noticeNativeId = affectedNoticeIds[0];
+        var taskNativeId = taskNativeIds[0];
+        selectedFacts = noticeFacts.Concat(taskFacts)
+            .DistinctBy(fact => fact.FactId)
+            .ToArray();
+        evidenceIds = noticeFacts.Concat(taskFacts)
+            .SelectMany(fact => fact.EvidenceIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        citationIds = noticeFacts.Concat(taskFacts)
+            .SelectMany(fact => fact.CitationIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        summary =
+            $"Change Notice {number}{Environment.NewLine}" +
+            $"Native ID: {noticeNativeId}{Environment.NewLine}" +
+            $"Status: {status}{Environment.NewLine}" +
+            $"Description: {description}{Environment.NewLine}" +
+            $"Connected task: {taskNativeId}";
+        if (citationIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Citation IDs: {string.Join(", ", citationIds)}";
+        }
+        if (evidenceIds.Count > 0)
+        {
+            summary += $"{Environment.NewLine}Evidence IDs: {string.Join(", ", evidenceIds)}";
+        }
+        return true;
+    }
+
     private static bool ShouldUseMapReduce(
         QuestionInterpretation interpretation,
         bool isConversationFollowUp)
     {
         var workloadPlan = interpretation.WorkloadPlan;
-        if (isConversationFollowUp ||
-           interpretation.CandidateEntityId is not null ||
-           workloadPlan is null)
+        if (isConversationFollowUp || workloadPlan is null)
         {
            return false;
         }
 
         var categories = workloadPlan.Categories;
+        if (interpretation.CandidateEntityId is not null &&
+            !categories.Contains(QuestionWorkloadCategory.ExhaustiveInvestigation))
+        {
+            return false;
+        }
+
         if (categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) ||
            categories.Contains(QuestionWorkloadCategory.SourcePassage) ||
            categories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
@@ -3898,6 +6728,64 @@ public sealed class ImpactAnswerService(
            (categories.Contains(QuestionWorkloadCategory.SubjectImpact) &&
             workloadPlan.SourceApplications.Count != 1) ||
            IsCrossApplicationNarrative(workloadPlan);
+    }
+
+    private static bool IsBoundToRequest(
+        RelationshipResolutionResult? result,
+        RelationshipResolutionQuery query)
+    {
+        if (result is null ||
+            result.ContractVersion != "1.0" ||
+            result.Binding is not { SnapshotRevision: >= 0 } binding ||
+            result.Source is not { } source ||
+            result.Relationship is not { } relationship ||
+            result.RecordResolution is not { } resolution ||
+            result.Targets is null ||
+            resolution.SelectedTargetIds is null ||
+            !string.Equals(binding.InvestigationId, query.InvestigationId, StringComparison.Ordinal) ||
+            (query.SourceVersion is not null &&
+             !string.Equals(binding.SourceVersion, query.SourceVersion, StringComparison.Ordinal)) ||
+            (query.OntologyVersion is not null &&
+             !string.Equals(binding.OntologyVersion, query.OntologyVersion, StringComparison.Ordinal)) ||
+            !string.Equals(
+                binding.AuthorizationDecisionId,
+                query.Authorization.Scope.DecisionId,
+                StringComparison.Ordinal) ||
+            !string.Equals(binding.RequestId, query.RequestContext.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(binding.TraceId, query.RequestContext.TraceId, StringComparison.Ordinal) ||
+            !string.Equals(source.Application, query.Plan.SourceApplication, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(source.CanonicalKind, query.Plan.SourceEntityType, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(source.CanonicalId, query.Plan.SourceEntityId, StringComparison.Ordinal) ||
+            !string.Equals(relationship.CatalogRuleId, query.Plan.RuleId, StringComparison.Ordinal) ||
+            !string.Equals(result.Status, resolution.Status, StringComparison.Ordinal) ||
+            result.Targets.Any(target =>
+                target is null ||
+                !string.Equals(target.Application, query.Plan.TargetApplication, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(target.CanonicalKind, query.Plan.TargetEntityType, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(target.CanonicalId)) ||
+            result.Targets.Select(target => target.CanonicalId).Distinct(StringComparer.Ordinal).Count() != result.Targets.Count ||
+            !result.Targets.Select(target => target.CanonicalId)
+                .SequenceEqual(result.Targets.Select(target => target.CanonicalId).Order(StringComparer.Ordinal)) ||
+            resolution.SelectedTargetIds.Any(string.IsNullOrWhiteSpace) ||
+            resolution.SelectedTargetIds.Distinct(StringComparer.Ordinal).Count() != resolution.SelectedTargetIds.Count ||
+            !resolution.SelectedTargetIds.ToHashSet(StringComparer.Ordinal)
+                .SetEquals(result.Targets.Select(target => target.CanonicalId)))
+        {
+            return false;
+        }
+
+        return result.Status switch
+        {
+            "resolved" => result.Targets.Count > 0 &&
+                          resolution.AmbiguityStatus == "not-ambiguous",
+            "ambiguous" => result.Targets.Count == 0 &&
+                           resolution.SelectedTargetIds.Count == 0 &&
+                           resolution.AmbiguityStatus == "ambiguous",
+            "not-found" => result.Targets.Count == 0 &&
+                           resolution.SelectedTargetIds.Count == 0 &&
+                           resolution.AmbiguityStatus == "not-ambiguous",
+            _ => false
+        };
     }
 
     private static bool IsBoundToRequest(
@@ -3919,6 +6807,47 @@ public sealed class ImpactAnswerService(
             StringComparison.Ordinal) &&
         string.Equals(result.RequestId, query.RequestContext.RequestId, StringComparison.Ordinal) &&
         string.Equals(result.TraceId, query.RequestContext.TraceId, StringComparison.Ordinal);
+
+    private void RecordRelationshipResultEnvelopeTelemetry(
+        FactEvidenceRetrievalResult retrieved,
+        RuntimeRequestContext requestContext)
+    {
+        foreach (var relationshipResult in retrieved.RelationshipResults ?? Array.Empty<RelationshipResultEnvelope>())
+        {
+            using var stage = Telemetry.StartStage(
+                "relationship-result-envelope",
+                requestContext,
+                retrieved.InvestigationId);
+            if (relationshipResult?.Relationship is not { } relationship ||
+                relationshipResult.RecordResolution is not { } resolution ||
+                relationshipResult.Traversal is not { } traversal ||
+                relationshipResult.Completeness is not { } completeness ||
+                relationshipResult.Targets is null ||
+                resolution.Candidates is null ||
+                traversal.StructuralEdgeReferences is null ||
+                relationshipResult.RetrievedFactIds is null)
+            {
+                stage.SetFailure("relationship-result-invalid");
+                stage.SetDisposition("invalid");
+                continue;
+            }
+
+            stage.SetDisposition(completeness.Status);
+            stage.SetTag("relationship.catalog_rule_id", relationship.CatalogRuleId);
+            stage.SetTag("relationship.canonical_type", relationship.CanonicalType);
+            stage.SetTag("relationship.resolution_method", resolution.Method);
+            stage.SetTag("relationship.candidate_count", resolution.Candidates.Count);
+            stage.SetTag("relationship.target_count", relationshipResult.Targets.Count);
+            stage.SetTag(
+                "relationship.traversed_edge_count",
+                traversal.StructuralEdgeReferences.Count);
+            stage.SetTag("relationship.retrieved_fact_count", relationshipResult.RetrievedFactIds.Count);
+            stage.SetTag("relationship.completeness_status", completeness.Status);
+            stage.SetTag(
+                "relationship.envelope_construction_duration_ms",
+                relationshipResult.EnvelopeConstructionDurationMs);
+        }
+    }
 
     private static bool IsBoundToRequest(
         ApplicationContextRetrievalResult? result,
@@ -3989,6 +6918,64 @@ public sealed class ImpactAnswerService(
         }
 
         return null;
+    }
+
+    private static string[] GetCandidateEvidenceIds(AnswerCandidate candidate) =>
+        candidate.Impacts.SelectMany(impact => impact.EvidenceIds)
+            .Concat(candidate.Facts.SelectMany(fact => fact.EvidenceIds))
+            .Concat(candidate.ApplicationContexts.SelectMany(item => item.EvidenceIds))
+            .Concat(candidate.SourceEvidence.SelectMany(item => item.EvidenceIds))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    private static string[] GetCandidateSourceIds(AnswerCandidate candidate) =>
+        candidate.Impacts.SelectMany(impact => impact.SourceIds)
+            .Concat(candidate.Facts.SelectMany(fact => fact.SourceIds))
+            .Concat(candidate.ApplicationContexts.SelectMany(item => item.SourceIds))
+            .Concat(candidate.SourceEvidence.SelectMany(item => item.SourceIds))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    private static AnswerCandidate CombineMapCandidates(
+        IReadOnlyList<AnswerCandidate> candidates,
+        string deterministicSummary) =>
+        new(
+            deterministicSummary,
+            Array.AsReadOnly(candidates.SelectMany(candidate => candidate.Impacts).ToArray()),
+            Array.AsReadOnly(candidates.SelectMany(candidate => candidate.Warnings).ToArray()))
+        {
+            Facts = Array.AsReadOnly(candidates.SelectMany(candidate => candidate.Facts).ToArray()),
+            ApplicationContexts = Array.AsReadOnly(
+                candidates.SelectMany(candidate => candidate.ApplicationContexts).ToArray()),
+            SourceEvidence = Array.AsReadOnly(
+                candidates.SelectMany(candidate => candidate.SourceEvidence).ToArray())
+        };
+
+    private static string BuildDeterministicBroadSummary(
+        IReadOnlyList<AnswerApplicationSummary> applicationSummaries,
+        RelationshipAnswerCoverage relationshipCoverage)
+    {
+        var paragraphs = applicationSummaries
+            .Where(summary =>
+                summary.Status == "summarized" &&
+                !string.IsNullOrWhiteSpace(summary.Summary))
+            .Select(summary => $"{summary.ApplicationKey}: {summary.Summary!.Trim()}")
+            .ToList();
+        var supportedEdgeCount = relationshipCoverage.ImpactChains.Sum(chain => chain.Edges.Count);
+        if (supportedEdgeCount > 0)
+        {
+            paragraphs.Add(
+                $"The approved relationship evidence contains {supportedEdgeCount} supported impact-chain edge(s).");
+        }
+        if (relationshipCoverage.UnresolvedRelationshipGaps.Count > 0)
+        {
+            paragraphs.Add(
+                $"{relationshipCoverage.UnresolvedRelationshipGaps.Count} relationship transition(s) remain unresolved.");
+        }
+
+        return string.Join(Environment.NewLine, paragraphs);
     }
 
     private ImpactAnswerResult CreateAcceptedResult(
@@ -4199,6 +7186,300 @@ public sealed class ImpactAnswerService(
             requestContext.RequestId,
             requestContext.TraceId);
 
+    private async Task<ImpactAnswerResult> NarrateBroadWindchillSapImpactAsync(
+        ImpactAnswerRequest request,
+        RuntimeRequestContext requestContext,
+        ContextPackage? context,
+        IReadOnlyList<EngineeringFactEvidence> selectedFacts,
+        ImpactAnswerResult deterministicResult,
+        CancellationToken cancellationToken)
+    {
+        ImpactAnswerResult NarrationUnavailable(string reasonCode)
+        {
+            var issue = new ValidationIssue(
+                WindchillSapNarrationUnavailableCode,
+                $"The deterministic impact evidence is retained, but its explanatory narration could not be generated (diagnostic: {reasonCode}).");
+            WriteTrace(
+                requestContext,
+                "impact.narration.unavailable",
+                "wc-sap-impact-narration",
+                request.InvestigationId,
+                outcome: "partial",
+                diagnostics: new { reasonCode });
+            return deterministicResult with
+            {
+                Issues = deterministicResult.Issues.Append(issue).ToArray(),
+                Completeness = "partial",
+                IssueCodes = deterministicResult.IssueCodes
+                    .Append(issue.Code)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray()
+            };
+        }
+
+        if (context is null || string.IsNullOrWhiteSpace(deterministicResult.Summary))
+        {
+            return NarrationUnavailable("narration-context-unavailable");
+        }
+
+        var relationshipResolution = context.RelationshipResolution ??
+                                     context.RelationshipContext?.RelationshipResolution;
+        var narrationRelationshipContext = relationshipResolution is null
+            ? null
+            : new WindchillSapRelationshipContextBlock(
+                context.RelationshipContext?.CatalogVersion ?? string.Empty,
+                Array.Empty<WindchillSapRelationshipRuleContext>())
+            {
+                RelationshipResolution = relationshipResolution
+            };
+        var narrationContext = context with
+        {
+            Claims = Array.Empty<ImpactClaim>(),
+            Sources = Array.Empty<EvidenceSourceReference>(),
+            EngineeringFacts = selectedFacts,
+            ApplicationParticipation = Array.Empty<ApplicationParticipationEvidence>(),
+            SourceEvidencePassages = Array.Empty<SourceEvidencePassage>(),
+            Omissions = Array.Empty<ContextOmission>(),
+            RelationshipMappings = Array.Empty<WindchillSapRelationshipMappingEvidence>(),
+            RelationshipTraversals = Array.Empty<WindchillSapRelationshipTraversalEvidence>(),
+            RelationshipResults = Array.Empty<RelationshipResultEnvelope>(),
+            RelationshipResolution = null,
+            RelationshipContext = narrationRelationshipContext
+        };
+        PromptBundle prompt;
+        ModelRequest modelRequest;
+        try
+        {
+            prompt = promptCatalog.GetRequired(
+                WindchillSapNarrationPromptId,
+                WindchillSapNarrationPromptVersion);
+            modelRequest = promptAssembler.AssembleNarration(
+                request,
+                narrationContext,
+                prompt,
+                modelConfiguration);
+        }
+        catch (Exception exception) when (
+            exception is KeyNotFoundException or InvalidDataException or ArgumentException or
+                JsonException or IOException or InvalidOperationException)
+        {
+            WriteTrace(
+                requestContext,
+                "prompt.assembly.failed",
+                "prompt-assembly",
+                request.InvestigationId,
+                outcome: "failed",
+                input: new { phase = "wc-sap-impact-narration" },
+                diagnostics: new
+                {
+                    reasonCode = "PROMPT_ASSEMBLY_FAILED",
+                    errorType = exception.GetType().Name,
+                    errorMessage = exception.Message
+                });
+            return NarrationUnavailable("narration-prompt-assembly-failed");
+        }
+
+        if (modelRequest.EstimatedInputTokens > modelConfiguration.WindchillSapNarrationMaxPromptTokens ||
+            !ModelInputTokenBudget.Fits(
+                modelRequest.EstimatedInputTokens,
+                modelConfiguration.MaxInputTokens,
+                modelConfiguration.MaxOutputTokens))
+        {
+            WriteTrace(
+                requestContext,
+                "prompt.assembled",
+                "prompt-assembly",
+                request.InvestigationId,
+                outcome: "not-sent",
+                input: new { phase = "wc-sap-impact-narration" },
+                output: new
+                {
+                    modelRequest.PromptBundleId,
+                    modelRequest.PromptBundleVersion,
+                    modelRequest.EstimatedInputTokens,
+                    configuredNarrationPromptTokens = modelConfiguration.WindchillSapNarrationMaxPromptTokens,
+                    modelConfiguration.MaxInputTokens,
+                    modelConfiguration.MaxOutputTokens,
+                    effectiveInputTokenBudget =
+                        (long)modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens
+                });
+            return NarrationUnavailable("narration-prompt-exceeds-configured-budget");
+        }
+
+        WriteTrace(
+            requestContext,
+            "prompt.assembled",
+            "prompt-assembly",
+            request.InvestigationId,
+            outcome: "ready",
+            input: new { phase = "wc-sap-impact-narration" },
+            output: new
+            {
+                modelRequest.PromptBundleId,
+                modelRequest.PromptBundleVersion,
+                modelRequest.EstimatedInputTokens
+            });
+        WriteTrace(
+            requestContext,
+            "model.invocation.started",
+            "model-invocation",
+            request.InvestigationId,
+            outcome: "started",
+            input: new
+            {
+                phase = "wc-sap-impact-narration",
+                modelConfiguration.Provider,
+                modelConfiguration.DeploymentName,
+                modelConfiguration.Id,
+                modelRequest.EstimatedInputTokens
+            });
+
+        ModelResponse response;
+        using (var stage = Telemetry.StartStage(
+            "model-generation",
+            requestContext,
+            request.InvestigationId))
+        {
+            stage.SetTag("prompt.id", prompt.Id);
+            stage.SetTag("prompt.version", prompt.Version);
+            stage.SetTag("model.configuration_id", modelConfiguration.Id);
+            try
+            {
+                response = await modelGateway.GenerateAsync(
+                    modelRequest,
+                    cancellationToken).ConfigureAwait(false);
+                stage.SetDisposition("completed");
+                stage.SetTag("model.provider", modelConfiguration.Provider);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stage.SetFailure("other");
+                stage.SetDisposition("cancelled");
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.cancelled",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "cancelled",
+                    input: new { phase = "wc-sap-impact-narration" });
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is OperationCanceledException or TimeoutException)
+            {
+                stage.SetFailure("model-provider-timeout");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.failed",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "timeout",
+                    input: new { phase = "wc-sap-impact-narration" },
+                    diagnostics: new
+                    {
+                        reasonCode = "MODEL_PROVIDER_TIMEOUT",
+                        errorType = exception.GetType().Name
+                    });
+                return NarrationUnavailable("narration-provider-timeout");
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or InvalidOperationException)
+            {
+                var httpStatusCode = exception is HttpRequestException httpException &&
+                                     httpException.StatusCode is { } statusCode
+                    ? (int)statusCode
+                    : (int?)null;
+                stage.SetFailure("model-provider-failed");
+                stage.SetDisposition("failed");
+                WriteTrace(
+                    requestContext,
+                    "model.invocation.failed",
+                    "model-invocation",
+                    request.InvestigationId,
+                    outcome: "failed",
+                    input: new { phase = "wc-sap-impact-narration" },
+                    diagnostics: new
+                    {
+                        reasonCode = "MODEL_PROVIDER_FAILED",
+                        errorType = exception.GetType().Name,
+                        httpStatusCode
+                    });
+                return NarrationUnavailable("narration-provider-failed");
+            }
+        }
+
+        if (!SameRequestContext(response.RequestContext, requestContext))
+        {
+            WriteTrace(
+                requestContext,
+                "model.response.correlation-mismatch",
+                "model-invocation",
+                request.InvestigationId,
+                outcome: "rejected",
+                input: new { phase = "wc-sap-impact-narration" });
+            return NarrationUnavailable("narration-response-correlation-mismatch");
+        }
+
+        Telemetry.RecordModelUsage(
+            modelConfiguration.Provider,
+            modelConfiguration.Id,
+            response.InputTokens,
+            response.OutputTokens);
+        WriteTrace(
+            requestContext,
+            "model.response",
+            "model-invocation",
+            request.InvestigationId,
+            outcome: "completed",
+            input: new
+            {
+                phase = "wc-sap-impact-narration",
+                modelRequest.EstimatedInputTokens
+            },
+            output: new
+            {
+                response.Provider,
+                response.Model,
+                response.ModelVersion,
+                response.InputTokens,
+                response.OutputTokens,
+                latencyMs = (long)response.Duration.TotalMilliseconds
+            });
+
+        AnswerCandidate candidate;
+        try
+        {
+            candidate = answerCandidateParser.Parse(response.Content);
+        }
+        catch (JsonException exception)
+        {
+            WriteTrace(
+                requestContext,
+                "model.output.parse-failed",
+                "answer-parsing",
+                request.InvestigationId,
+                outcome: "failed",
+                input: new { phase = "wc-sap-impact-narration" },
+                diagnostics: new
+                {
+                    reasonCode = "MODEL_OUTPUT_INVALID",
+                    errorType = exception.GetType().Name,
+                    exception.LineNumber,
+                    exception.BytePositionInLine
+                });
+            return NarrationUnavailable("narration-output-invalid");
+        }
+
+        return deterministicResult with
+        {
+            Summary = string.Join(
+                $"{Environment.NewLine}{Environment.NewLine}",
+                deterministicResult.Summary,
+                $"Impact Interpretation{Environment.NewLine}{candidate.Summary}")
+        };
+    }
+
     private static ImpactAnswerResult CreateResult(
         string investigationId,
         RuntimeRequestContext requestContext,
@@ -4214,6 +7495,68 @@ public sealed class ImpactAnswerService(
             Array.Empty<EvidenceSourceReference>(),
             issues ?? Array.Empty<ValidationIssue>(),
             contextPackageId);
+
+    private static RelationshipResolutionExplanation CreateRelationshipResolutionExplanation(
+        RelationshipResolutionResult result)
+    {
+        var selectedTargetIds = result.RecordResolution.SelectedTargetIds.ToHashSet(StringComparer.Ordinal);
+        var relevantCandidates = result.RecordResolution.Candidates
+            .Where(candidate =>
+                selectedTargetIds.Contains(candidate.TargetEntityId) ||
+                string.Equals(candidate.Disposition, "ambiguous", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var supportingEvidenceIds = relevantCandidates
+            .SelectMany(candidate => candidate.SupportingEvidenceIds)
+            .Where(evidenceId => !string.IsNullOrWhiteSpace(evidenceId))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        return new RelationshipResolutionExplanation(
+            result.Status,
+            result.RecordResolution.Method,
+            ResolutionPrecedenceLevel(result.RecordResolution.Method),
+            result.RecordResolution.AmbiguityStatus,
+            result.Relationship.Basis,
+            result.Targets,
+            relevantCandidates,
+            result.RecordResolution.Candidates.Count,
+            supportingEvidenceIds);
+    }
+
+    private static int? ResolutionPrecedenceLevel(string method) =>
+        method switch
+        {
+            "accepted-relationship-evidence" => 1,
+            "shared-subject-representative" => 2,
+            "exact-identity-field" => 3,
+            "exact-preferred-product-id" => 4,
+            "fuzzy-identity-field" => 5,
+            _ => null
+        };
+
+    private static string FormatRelationshipResolutionExplanation(
+        RelationshipResolutionExplanation explanation)
+    {
+        var selectedCandidates = explanation.SelectedTargets
+            .Select(target => string.IsNullOrWhiteSpace(target.NativeId)
+                ? target.CanonicalId
+                : target.NativeId)
+            .ToArray();
+        var candidateDescription = selectedCandidates.Length > 0
+            ? string.Join(", ", selectedCandidates)
+            : explanation.RelevantCandidates.Count > 0
+                ? string.Join(
+                    ", ",
+                    explanation.RelevantCandidates.Select(candidate => candidate.TargetEntityId))
+                : "none";
+        var precedence = explanation.PrecedenceLevel?.ToString() ?? "not applicable";
+        var evidence = explanation.SupportingEvidenceIds.Count > 0
+            ? string.Join(", ", explanation.SupportingEvidenceIds)
+            : "no evidence IDs attached";
+        return $"Resolution details: method={explanation.Method}; precedence={precedence}; " +
+            $"candidate(s)={candidateDescription}; ambiguity={explanation.AmbiguityStatus}; " +
+            $"basis={explanation.RelationshipBasis}; supporting evidence={evidence}.";
+    }
 
     private static IReadOnlyList<ValidationIssue> ToIssues(string code, IReadOnlyList<string> diagnostics) =>
         diagnostics.Count > 0

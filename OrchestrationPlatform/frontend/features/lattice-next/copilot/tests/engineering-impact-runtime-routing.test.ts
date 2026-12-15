@@ -385,6 +385,220 @@ describe("engineering impact runtime routing", () => {
     expect(answer.answer).toContain("Indirect paths are not available in the current evidence package.");
   });
 
+  it("renders partial coverage, supported chains with citations, and unresolved relationship gaps", () => {
+    const answer = mapEngineeringImpactRuntimeCall({
+      status: "response",
+      response: {
+        investigationId: "INV-123",
+        requestContext: { requestId: "request-1", traceId: "trace-1" },
+        disposition: "Answer",
+        completeness: "partial",
+        issueCodes: ["application-summary-unavailable"],
+        summary: "A useful partial answer.",
+        impacts: [{
+          claimId: "impact-1",
+          explanation: "The linked material may require engineering review.",
+          evidenceIds: ["impact-evidence"],
+          sourceIds: ["impact-citation"],
+        }],
+        facts: [{
+          factId: "blocked-stock-fact",
+          exactValue: 0,
+          exactValueJson: "0",
+          evidenceIds: ["stock-evidence"],
+          sourceIds: ["stock-citation"],
+          displayMetadata: {
+            displayLabel: "Blocked stock",
+            sourceApplication: "SAP",
+            sourceFieldName: "blockedStock",
+            sourceNativeId: "MAT-200",
+            unit: "EA",
+            currency: null,
+            precision: 0,
+          },
+        }],
+        applicationContexts: [{
+          candidateId: "windchill-participation",
+          evidenceIds: ["participation-evidence"],
+          sourceIds: ["participation-citation"],
+        }],
+        applicationSummaries: [{
+          applicationKey: "Configit",
+          status: "unavailable",
+          summary: null,
+          evidenceIds: [],
+          sourceIds: [],
+          omittedCandidateCount: 0,
+        }, {
+          applicationKey: "SAP",
+          status: "no-evidence-returned",
+          summary: null,
+          evidenceIds: [],
+          sourceIds: [],
+          omittedCandidateCount: 1,
+        }, {
+          applicationKey: "Windchill",
+          status: "summarized",
+          summary: "Part WT-100 is connected to SAP material MAT-200.",
+          evidenceIds: ["edge-evidence"],
+          sourceIds: ["citation-1"],
+          omittedCandidateCount: 0,
+        }],
+        impactChains: [{
+          status: "supported",
+          edges: [{
+            sourceApplication: "Windchill",
+            sourceRecordId: "WT-100",
+            targetApplication: "SAP",
+            targetRecordId: "MAT-200",
+            relationshipType: "material-association",
+            basis: "Selected relationship envelope",
+            status: "accepted",
+            evidenceIds: ["edge-evidence"],
+            sourceIds: ["citation-1"],
+          }],
+        }],
+        unresolvedRelationshipGaps: [{
+          sourceApplication: "Windchill",
+          targetApplication: "Configit",
+          status: "unresolved",
+          reasonCode: "relationship-not-established",
+        }],
+        sources: [{
+          evidenceId: "edge-evidence",
+          sourceType: "record",
+          sourceSystem: "SAP",
+          recordId: "MAT-200",
+          provenanceId: "edge-provenance",
+          authority: "PLM Brain",
+          provider: "SAP",
+          authorizationDecisionId: "decision-1",
+          citationId: "citation-1",
+        }, {
+          evidenceId: "impact-evidence",
+          sourceType: "record",
+          sourceSystem: "Windchill",
+          recordId: "WT-100",
+          provenanceId: "impact-provenance",
+          authority: "PLM Brain",
+          provider: "Windchill",
+          authorizationDecisionId: "decision-1",
+          citationId: "impact-citation",
+        }, {
+          evidenceId: "stock-evidence",
+          sourceType: "record",
+          sourceSystem: "SAP",
+          recordId: "MAT-200",
+          provenanceId: "stock-provenance",
+          authority: "PLM Brain",
+          provider: "SAP",
+          authorizationDecisionId: "decision-1",
+          citationId: "stock-citation",
+        }, {
+          evidenceId: "participation-evidence",
+          sourceType: "record",
+          sourceSystem: "Windchill",
+          recordId: "WT-100",
+          provenanceId: "participation-provenance",
+          authority: "PLM Brain",
+          provider: "Windchill",
+          authorizationDecisionId: "decision-1",
+          citationId: "participation-citation",
+        }],
+        issues: [],
+      },
+    }, 7);
+
+    expect(answer.answer).toContain("Partial answer:");
+    expect(answer.answer).toContain("Completeness: partial.");
+    expect(answer.answer).toContain("Potential engineering implications:");
+    expect(answer.answer).toContain("Source facts:\nBlocked stock: 0 EA (SAP MAT-200)");
+    expect(answer.answer).toContain("Application participation:");
+    expect(answer.answer).toContain("Coverage issue codes: application-summary-unavailable");
+    expect(answer.answer).toContain("Configit: Summary unavailable");
+    expect(answer.answer).toContain(
+      "No evidence was returned; this does not establish that there are no impacts.",
+    );
+    expect(answer.answer).toContain("1 candidate was omitted to meet the prompt budget.");
+    expect(answer.answer).toContain("Windchill WT-100 -> SAP MAT-200 via material-association.");
+    expect(answer.answer).toContain("Basis: Selected relationship envelope. Status: accepted.");
+    expect(answer.answer).toContain("(cite:source:citation-1)");
+    expect(answer.answer).toContain("relationship not established (unresolved)");
+    expect(answer.citations).toContainEqual(expect.objectContaining({
+      citationId: "cite:source:citation-1",
+      label: "SAP MAT-200",
+    }));
+    expect(answer.runtime).toMatchObject({
+      completeness: "partial",
+      issueCodes: ["application-summary-unavailable"],
+      impactChains: [{ status: "supported" }],
+      unresolvedRelationshipGaps: [{ reasonCode: "relationship-not-established" }],
+    });
+    expect(answer.runtime?.applicationSummaries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ applicationKey: "Configit", status: "unavailable" }),
+    ]));
+  });
+
+  it("renders explicit empty relationship coverage without claiming there are no impacts", () => {
+    const answer = mapEngineeringImpactRuntimeCall({
+      status: "response",
+      response: {
+        investigationId: "INV-123",
+        requestContext: { requestId: "request-1", traceId: "trace-1" },
+        disposition: "Answer",
+        completeness: "partial",
+        issueCodes: ["relationship-evidence-unavailable"],
+        summary: "Some application evidence was summarized.",
+        impacts: [],
+        applicationSummaries: [{
+          applicationKey: "Configit",
+          status: "summarized",
+          summary: "Configuration evidence was reviewed.",
+          evidenceIds: ["configit-evidence"],
+          sourceIds: [],
+          omittedCandidateCount: 0,
+        }],
+        impactChains: [],
+        unresolvedRelationshipGaps: [],
+        sources: [],
+        issues: [],
+      },
+    }, 7);
+
+    expect(answer.answer).toContain("Completeness: partial.");
+    expect(answer.answer).toContain("Supported relationship chains:");
+    expect(answer.answer).toContain("No supported chain is established");
+    expect(answer.answer).toContain("Unresolved relationship gaps:");
+    expect(answer.answer).toContain("does not establish that other relationships do not exist");
+    expect(answer.answer.toLowerCase()).not.toContain("no impacts");
+  });
+
+  it("shows a safe narration failure diagnostic while preserving the generic issue code", () => {
+    const answer = mapEngineeringImpactRuntimeCall({
+      status: "response",
+      response: {
+        investigationId: "INV-123",
+        requestContext: { requestId: "request-1", traceId: "trace-1" },
+        disposition: "Answer",
+        completeness: "partial",
+        issueCodes: ["wc-sap-narration-unavailable"],
+        summary: "WC→SAP impact summary SAP Material MAT-200.",
+        impacts: [],
+        sources: [],
+        issues: [{
+          code: "wc-sap-narration-unavailable",
+          message: "The deterministic impact evidence is retained (diagnostic: narration-provider-failed).",
+        }],
+      },
+    }, 7);
+
+    expect(answer.answer).toContain("diagnostic: narration-provider-failed");
+    expect(answer.runtime).toMatchObject({
+      issueCodes: ["wc-sap-narration-unavailable"],
+      issues: [{ code: "wc-sap-narration-unavailable" }],
+    });
+  });
+
   it("maps exact facts and application participation only when their response sources are present", () => {
     const answer = mapEngineeringImpactRuntimeCall({
       status: "response",

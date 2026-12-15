@@ -182,4 +182,59 @@ public sealed record FactEvidenceRetrievalResult(
     IReadOnlyList<EngineeringFactEvidence> Facts)
 {
     public IReadOnlyList<string> AuthoritativeEntityIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<WindchillSapRelationshipTraversalEvidence> RelationshipTraversals { get; init; } =
+        Array.Empty<WindchillSapRelationshipTraversalEvidence>();
+    public IReadOnlyList<RelationshipResultEnvelope> RelationshipResults { get; init; } =
+        Array.Empty<RelationshipResultEnvelope>();
+}
+
+public sealed record WindchillSapRelationshipTraversalEvidence
+{
+    public string RuleId { get; init; } = string.Empty;
+    public string RelationshipType { get; init; } = string.Empty;
+    public string RelationshipBasis { get; init; } = string.Empty;
+    public string ResolutionStatus { get; init; } = string.Empty;
+    public string ResolutionMethod { get; init; } = string.Empty;
+    public double? ResolutionScore { get; init; }
+    public long? ResolutionDurationMs { get; init; }
+    public string AmbiguityStatus { get; init; } = string.Empty;
+    public IReadOnlyList<WindchillSapRelationshipTraversalCandidate> CandidatesConsidered { get; init; } =
+        Array.Empty<WindchillSapRelationshipTraversalCandidate>();
+    public string SourceApplication { get; init; } = string.Empty;
+    public string SourceEntityType { get; init; } = string.Empty;
+    public string SourceEntityId { get; init; } = string.Empty;
+    public string TargetApplication { get; init; } = string.Empty;
+    public string TargetEntityType { get; init; } = string.Empty;
+    public IReadOnlyList<string> TargetEntityIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<WindchillSapRelationshipTraversalStep> TraversalPath { get; init; } =
+        Array.Empty<WindchillSapRelationshipTraversalStep>();
+    public IReadOnlyList<string> SourceEvidenceIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> RequestedFieldIds { get; init; } = Array.Empty<string>();
+
+    public int? SnapshotRevision { get; init; }
+    public string? AuthorizationDecisionId { get; init; }
+    public IReadOnlyList<WindchillSapRelationshipTargetFacts> TargetFacts { get; init; } =
+        Array.Empty<WindchillSapRelationshipTargetFacts>();
+}
+
+public sealed record WindchillSapRelationshipTraversalCandidate
+{
+    public string EntityId { get; init; } = string.Empty;
+    public double? Score { get; init; }
+    public string? MatchedFieldPair { get; init; }
+}
+
+public sealed record WindchillSapRelationshipTraversalStep
+{
+    public string Application { get; init; } = string.Empty;
+    public string EntityType { get; init; } = string.Empty;
+    public string? EntityId { get; init; }
+}
+
+public sealed record WindchillSapRelationshipTargetFacts
+{
+    public string EntityId { get; init; } = string.Empty;
+    public IReadOnlyList<string> RelatedFactEntityIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<EngineeringFactEvidence> Facts { get; init; } =
+        Array.Empty<EngineeringFactEvidence>();
 }

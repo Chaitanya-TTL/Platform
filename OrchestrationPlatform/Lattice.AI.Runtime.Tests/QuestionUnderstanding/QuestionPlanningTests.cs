@@ -89,6 +89,22 @@ public sealed class QuestionPlanningTests
     }
 
     [Fact]
+    public void Interpret_ResolvesSapStockForAnExplicitWindchillPart()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the unrestricted stock for Windchill Part OR:wt.part.WTPart:1717121?"),
+            RequestContext());
+
+        Assert.Equal(["sap.stock.unrestricted"], result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("sap", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(QuestionWorkloadCategory.ExactStructuredFact, result.WorkloadPlan.Categories);
+        Assert.Empty(result.ClarificationReasons);
+    }
+
+    [Fact]
     public void Interpret_DoesNotTreatPlantFilterAsASecondRequestedStockField()
     {
         var result = _interpreter.Interpret(
@@ -124,6 +140,168 @@ public sealed class QuestionPlanningTests
         Assert.Equal(
             ["sap.stock.blocked", "sap.stock.plant"],
             Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan).FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesAvailableSapInventoryAsUnrestrictedStock()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the available SAP inventory for Windchill Part 0000003874?"),
+            RequestContext());
+
+        Assert.Equal(["sap.stock.unrestricted"], result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ExpandsStockByPlantToStockFactsAndDimensions()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Show the stock by plant for SAP Material MAT7893."),
+            RequestContext());
+
+        Assert.Contains("sap.stock.plant", result.WorkloadPlan.FieldIds);
+        Assert.Contains("sap.stock.blocked", result.WorkloadPlan.FieldIds);
+        Assert.Contains("sap.stock.unrestricted", result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain("sap.stock.unit", result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain("sap.stock.currency", result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain("sap.stock.record-kind", result.WorkloadPlan.FieldIds);
+    }
+
+    [Theory]
+    [InlineData("What is the latest version in Windchill?", "windchill.part.latest")]
+    [InlineData("What is the latest change task in Windchill?", "windchill.change-task.latest")]
+    public void Interpret_ResolvesSpecificLatestAliasesWithoutMatchingRawSourceFieldNames(
+        string question,
+        string fieldId)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Equal([fieldId], result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Plan_DoesNotRequestFactsForGenericLatestMentionWithoutARequestedField()
+    {
+        var interpretation = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Did the latest canonical grouping change make the runtime resolve the Windchill Part, locate the existing envelope, select MAT7893, and use that Material to retrieve 0 EA blocked stock at plant 1001?"),
+            RequestContext());
+        var scope = new ScopePlanner().Plan(
+            interpretation,
+            null,
+            new AuthorizationScope(
+                "tenant-1",
+                "subject-1",
+                "policy-1",
+                "decision-1",
+                new HashSet<string> { "investigation:read-impact-evidence" },
+                DateTimeOffset.UtcNow.AddMinutes(1)),
+            RequestContext());
+
+        Assert.Empty(interpretation.WorkloadPlan.FieldIds);
+        Assert.Null(scope.FactEvidencePlan);
+    }
+
+    [Fact]
+    public void Interpret_ClassifiesSubjectQuestionWithoutARegisteredField()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the display name for Windchill Part 0000003874?"),
+            RequestContext());
+
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+        Assert.Contains(
+            QuestionWorkloadCategory.NoRequestedFact,
+            result.WorkloadPlan.Categories);
+    }
+
+    [Fact]
+    public void Interpret_PlansRelationshipOnlyQuestionWithoutBroadEvidenceCategories()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Windchill Part OR:wt.part.WTPart:1717121 connected to SAP Material?"),
+            RequestContext());
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            result.WorkloadPlan.Categories);
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("sap", result.WorkloadPlan.SourceApplications);
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.ExhaustiveInvestigation,
+            result.WorkloadPlan.Categories);
+    }
+
+    [Theory]
+    [InlineData(
+        "What SAP Material is connected to Windchill Part OR:wt.part.WTPart:1717121?",
+        false)]
+    [InlineData(
+        "For Windchill Part OR:wt.part.WTPart:1717121, what SAP Material is connected to it, and for each plant what is the exact blocked stock value and unit?",
+        true)]
+    public void Plan_KeepsExactWindchillSapQuestionsOnTheNarrowFactPath(
+        string question,
+        bool includesStockFacts)
+    {
+        var interpretation = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var plan = new ScopePlanner().Plan(
+            interpretation,
+            new ResolvedEntity("windchill", "Part", "canonical-part-1", "Part"),
+            new AuthorizationScope(
+                "tenant-1",
+                "subject-1",
+                "policy-1",
+                "decision-1",
+                new HashSet<string> { "investigation:read-impact-evidence" },
+                DateTimeOffset.UtcNow.AddMinutes(1)),
+            RequestContext());
+
+        Assert.Equal("OR:wt.part.WTPart:1717121", interpretation.CandidateEntityId);
+        Assert.Equal("windchill", interpretation.CandidateApplication);
+        Assert.Equal("Part", interpretation.CandidateEntityType);
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.ExhaustiveInvestigation,
+            interpretation.WorkloadPlan.Categories);
+        Assert.True(plan.FactEvidencePlan?.Requested);
+        Assert.Equal(["canonical-part-1"], plan.FactEvidencePlan?.LinkedEntityIds);
+        Assert.Equal(
+            ["OR:wt.part.WTPart:1717121"],
+            plan.FactEvidencePlan?.ExactIdentifiers);
+
+        if (includesStockFacts)
+        {
+            Assert.Contains(
+                QuestionWorkloadCategory.ExactStructuredFact,
+                interpretation.WorkloadPlan.Categories);
+            Assert.Equal(
+                ["sap.stock.blocked", "sap.stock.plant", "sap.stock.value", "sap.stock.unit"],
+                interpretation.WorkloadPlan.FieldIds);
+            Assert.Contains("sap.stock.blocked", plan.FactEvidencePlan!.FieldIds);
+            Assert.Contains("sap.stock.plant", plan.FactEvidencePlan.FieldIds);
+            Assert.Contains("sap.stock.value", plan.FactEvidencePlan.FieldIds);
+            Assert.Contains("sap.stock.unit", plan.FactEvidencePlan.FieldIds);
+        }
+        else
+        {
+            Assert.Contains(
+                QuestionWorkloadCategory.RelationshipExplanation,
+                interpretation.WorkloadPlan.Categories);
+            Assert.Empty(plan.FactEvidencePlan!.FieldIds);
+        }
     }
 
     [Fact]
@@ -183,6 +361,55 @@ public sealed class QuestionPlanningTests
             QuestionWorkloadCategory.ExhaustiveInvestigation,
             result.WorkloadPlan.Categories);
         Assert.Empty(result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_PlansAllSapFactsAsAnExhaustiveRequest()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Provide all SAP facts associated with Windchill Part OR:wt.part.WTPart:1717121?"),
+            RequestContext());
+
+        Assert.Contains(
+            QuestionWorkloadCategory.ExhaustiveInvestigation,
+            result.WorkloadPlan.Categories);
+        Assert.Contains("sap", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Empty(result.WorkloadPlan.FieldIds);
+        Assert.Equal("OR:wt.part.WTPart:1717121", result.CandidateEntityId);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("?")]
+    public void Interpret_ExcludesTrailingSentencePunctuationFromWindchillPartId(string punctuation)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"Provide all SAP facts for Windchill Part OR:wt.part.WTPart:1717121{punctuation}"),
+            RequestContext());
+
+        Assert.Equal("OR:wt.part.WTPart:1717121", result.CandidateEntityId);
+        Assert.Equal("windchill", result.CandidateApplication);
+        Assert.Equal("Part", result.CandidateEntityType);
+    }
+
+    [Fact]
+    public void Interpret_PlansRelationshipSelectionQuestionsAsRelationshipExplanations()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Why was SAP Material MAT7893 selected for Windchill Part OR:wt.part.WTPart:1717121? Show the resolution method."),
+            RequestContext());
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            result.WorkloadPlan.Categories);
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("sap", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]

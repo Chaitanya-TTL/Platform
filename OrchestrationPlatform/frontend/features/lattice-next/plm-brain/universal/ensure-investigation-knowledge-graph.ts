@@ -14,6 +14,7 @@ export function ensureInvestigationKnowledgeGraph(snapshot: InvestigationSnapsho
   const existingGraph = canonicalSnapshot.value.knowledgeGraph;
   if (
     existingGraph?.schemaVersion === "1.0" &&
+    existingGraph.investigationId === String(snapshot.identity.investigationId) &&
     existingGraph.snapshotRevision === canonicalSnapshot.revision &&
     existingGraph.confidenceMetadata.maxTraversalDepth >= Math.max(
       COPILOT_RETRIEVAL_CONFIG.maxTraversalDepth,

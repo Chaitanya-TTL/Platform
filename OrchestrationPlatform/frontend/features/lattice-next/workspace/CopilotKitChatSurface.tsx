@@ -122,12 +122,58 @@ function isCopilotAnswer(value: unknown): value is CopilotAnswer {
     (runtime.contextPackageId === undefined || typeof runtime.contextPackageId === "string") &&
     (runtime.diagnosticCode === undefined || typeof runtime.diagnosticCode === "string") &&
     (runtime.semanticSupportStatus === undefined || typeof runtime.semanticSupportStatus === "string") &&
+    (runtime.completeness === undefined ||
+      runtime.completeness === "complete" || runtime.completeness === "partial") &&
+    (runtime.issueCodes === undefined || isStringArray(runtime.issueCodes)) &&
     (runtime.issues === undefined || (
       Array.isArray(runtime.issues) &&
       runtime.issues.every((issue) =>
         isRecord(issue) &&
         typeof issue.code === "string" &&
         (issue.claimId === undefined || issue.claimId === null || typeof issue.claimId === "string"),
+      )
+    )) &&
+    (runtime.applicationSummaries === undefined || (
+      Array.isArray(runtime.applicationSummaries) &&
+      runtime.applicationSummaries.every((summary) =>
+        isRecord(summary) &&
+        typeof summary.applicationKey === "string" &&
+        ["summarized", "unavailable", "no-evidence-returned"].includes(String(summary.status)) &&
+        (summary.summary === null || typeof summary.summary === "string") &&
+        isStringArray(summary.evidenceIds) &&
+        isStringArray(summary.sourceIds) &&
+        Number.isSafeInteger(summary.omittedCandidateCount) &&
+        Number(summary.omittedCandidateCount) >= 0,
+      )
+    )) &&
+    (runtime.impactChains === undefined || (
+      Array.isArray(runtime.impactChains) &&
+      runtime.impactChains.every((chain) =>
+        isRecord(chain) &&
+        typeof chain.status === "string" &&
+        Array.isArray(chain.edges) &&
+        chain.edges.every((edge) =>
+          isRecord(edge) &&
+          typeof edge.sourceApplication === "string" &&
+          typeof edge.sourceRecordId === "string" &&
+          typeof edge.targetApplication === "string" &&
+          (edge.targetRecordId === null || typeof edge.targetRecordId === "string") &&
+          (edge.relationshipType === null || typeof edge.relationshipType === "string") &&
+          typeof edge.basis === "string" &&
+          typeof edge.status === "string" &&
+          isStringArray(edge.evidenceIds) &&
+          isStringArray(edge.sourceIds),
+        ),
+      )
+    )) &&
+    (runtime.unresolvedRelationshipGaps === undefined || (
+      Array.isArray(runtime.unresolvedRelationshipGaps) &&
+      runtime.unresolvedRelationshipGaps.every((gap) =>
+        isRecord(gap) &&
+        typeof gap.sourceApplication === "string" &&
+        typeof gap.targetApplication === "string" &&
+        typeof gap.status === "string" &&
+        typeof gap.reasonCode === "string",
       )
     ))
   );

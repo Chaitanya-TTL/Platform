@@ -13,14 +13,24 @@ public sealed class PlmBrainFactEvidenceRetriever(IPlmBrainClient client) : IFac
         FactEvidenceQuery query,
         CancellationToken cancellationToken)
     {
-        var response = await client.RetrieveFactEvidenceAsync(
-            query.InvestigationId,
-            query.Plan,
-            query.SourceVersion,
-            query.OntologyVersion,
-            query.Authorization,
-            query.RequestContext,
-            cancellationToken);
+        PlmBrainFactEvidenceResponse response;
+        try
+        {
+            response = await client.RetrieveFactEvidenceAsync(
+                query.InvestigationId,
+                query.Plan,
+                query.SourceVersion,
+                query.OntologyVersion,
+                query.Authorization,
+                query.RequestContext,
+                cancellationToken);
+        }
+        catch (PlmBrainServiceException exception)
+        {
+            throw new FactEvidenceUnavailableException(
+                "The protected fact-evidence service rejected the request.",
+                exception.ReasonCode);
+        }
 
         var result = response.Evidence;
         ValidateBinding(

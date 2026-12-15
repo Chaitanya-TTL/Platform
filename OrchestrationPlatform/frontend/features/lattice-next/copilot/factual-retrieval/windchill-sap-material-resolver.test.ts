@@ -59,7 +59,14 @@ const resolve = (
   targets: IntelligenceEntity[],
   evidence: Parameters<typeof resolveWindchillSapMaterial>[2] = [],
   options: Partial<WindchillSapMaterialResolverConfig> = {},
-) => resolveWindchillSapMaterial(source, targets, evidence, { ...config, ...options });
+  subjectRepresentativeTargetIds: readonly string[] = [],
+) => resolveWindchillSapMaterial(
+  source,
+  targets,
+  evidence,
+  { ...config, ...options },
+  subjectRepresentativeTargetIds,
+);
 
 describe("resolveWindchillSapMaterial", () => {
   it("normalizes only the deprecated shared-product relationship alias", () => {
@@ -80,6 +87,7 @@ describe("resolveWindchillSapMaterial", () => {
       targetEntityId: target.id,
       relationshipType: "REPRESENTS_SAME_PRODUCT_AS",
       relationshipBasis: config.relationshipBasis,
+      evidenceIds: ["approved-relationship-evidence-40"],
     }])).toMatchObject({
       status: "resolved",
       resolutionMethod: "accepted-relationship-evidence",
@@ -254,6 +262,74 @@ describe("resolveWindchillSapMaterial", () => {
     });
   });
 
+  it("resolves a backend-derived Windchill Part only through accepted relationship evidence", () => {
+    const sourceEntity = entity("wc:subject:42", "windchill", "OR:wt.part.WTPart:42", {}, "part");
+    const source = {
+      ...sourceEntity,
+      provenance: {
+        ...sourceEntity.provenance,
+        authority: "backend-derived" as const,
+      },
+    };
+    const target = entity(
+      "sap:material:42",
+      "sap",
+      "MAT-42",
+      {},
+      "source-representation",
+    );
+
+    expect(resolve(source, [target], [{
+      sourceEntityId: source.id,
+      targetEntityId: target.id,
+      relationshipType: config.relationshipType,
+      relationshipBasis: config.relationshipBasis,
+      evidenceIds: ["approved-project-assumption-42"],
+    }])).toMatchObject({
+      status: "resolved",
+      resolutionMethod: "accepted-relationship-evidence",
+      targetEntityIds: [target.id],
+      supportingEvidenceIds: ["approved-project-assumption-42"],
+      candidates: [{
+        targetEntityId: target.id,
+        disposition: "selected",
+        supportingEvidenceIds: ["approved-project-assumption-42"],
+      }],
+    });
+  });
+
+  it("does not use identifier fallback for a backend-derived Windchill Part", () => {
+    const sourceEntity = entity("wc:subject:43", "windchill", "OR:wt.part.WTPart:43", {
+      partNumber: text("MAT-43"),
+    });
+    const source = {
+      ...sourceEntity,
+      provenance: {
+        ...sourceEntity.provenance,
+        authority: "backend-derived" as const,
+      },
+    };
+    const target = entity("sap:material:43", "sap", "MAT-43", {
+      materialNumber: text("MAT-43"),
+    });
+
+    const withoutRelationshipEvidence = resolve(source, [target]);
+    const withoutEvidenceId = resolve(source, [target], [{
+      sourceEntityId: source.id,
+      targetEntityId: target.id,
+      relationshipType: config.relationshipType,
+      relationshipBasis: config.relationshipBasis,
+    }]);
+
+    for (const result of [withoutRelationshipEvidence, withoutEvidenceId]) {
+      expect(result).toMatchObject({
+        status: "unresolved",
+        resolutionMethod: "none",
+        targetEntityIds: [],
+      });
+    }
+  });
+
   it("resolves a fuzzy identity only when it meets the configured threshold", () => {
     const source = entity("wc:part:1", "windchill", "OR:wt.part.WTPart:1", {
       partNumber: text("WC-STEER-001"),
@@ -381,6 +457,76 @@ describe("resolveWindchillSapMaterial", () => {
           disposition: "rejected",
           rejectionReason: "no-accepted-relationship-evidence",
         },
+      ],
+    });
+  });
+
+  it("prefers an explicit accepted pair mapping over a shared-subject representative", () => {
+    const source = entity("wc:part:10", "windchill", "OR:wt.part.WTPart:10");
+    const explicitTarget = entity("sap:material:10", "sap", "MAT-10");
+    const subjectTarget = entity("sap:material:11", "sap", "MAT-11");
+
+    expect(resolve(source, [explicitTarget, subjectTarget], [{
+      sourceEntityId: source.id,
+      targetEntityId: explicitTarget.id,
+      relationshipType: config.relationshipType,
+      relationshipBasis: config.relationshipBasis,
+      evidenceIds: ["approved-pair-10"],
+    }], {}, [subjectTarget.id])).toMatchObject({
+      status: "resolved",
+      resolutionMethod: "accepted-relationship-evidence",
+      targetEntityIds: [explicitTarget.id],
+    });
+  });
+
+  it("resolves one shared-subject SAP representative before identity matching", () => {
+    const source = entity("wc:part:11", "windchill", "OR:wt.part.WTPart:11", {
+      partNumber: text("WC-11"),
+    });
+    const target = entity("sap:material:11", "sap", "MAT-11");
+
+    expect(resolve(source, [target], [], {}, [target.id])).toMatchObject({
+      status: "resolved",
+      resolutionMethod: "shared-subject-representative",
+      targetEntityIds: [target.id],
+      resolutionScore: null,
+      ambiguityStatus: "not-ambiguous",
+    });
+  });
+
+  it("accepts a backend-derived source when it is a member of the accepted subject", () => {
+    const source = entity("wc:part:14", "windchill", "OR:wt.part.WTPart:14");
+    const target = entity("sap:material:14", "sap", "MAT-14");
+    const backendDerivedSource: IntelligenceEntity = {
+      ...source,
+      provenance: { ...source.provenance, authority: "backend-derived" },
+    };
+
+    expect(resolve(backendDerivedSource, [target], [], {}, [target.id])).toMatchObject({
+      status: "resolved",
+      resolutionMethod: "shared-subject-representative",
+      targetEntityIds: [target.id],
+    });
+  });
+
+  it("returns ambiguous for multiple same-subject SAP representatives without identity tie-breaking", () => {
+    const source = entity("wc:part:12", "windchill", "OR:wt.part.WTPart:12", {
+      partNumber: text("MATCH"),
+    });
+    const first = entity("sap:material:12", "sap", "MAT-12", {
+      materialNumber: text("MATCH"),
+    });
+    const second = entity("sap:material:13", "sap", "MAT-13");
+
+    expect(resolve(source, [first, second], [], {}, [second.id, first.id])).toMatchObject({
+      status: "ambiguous",
+      resolutionMethod: "shared-subject-representative",
+      targetEntityIds: [],
+      resolutionScore: null,
+      ambiguityStatus: "ambiguous",
+      candidates: [
+        { targetEntityId: first.id, disposition: "ambiguous" },
+        { targetEntityId: second.id, disposition: "ambiguous" },
       ],
     });
   });

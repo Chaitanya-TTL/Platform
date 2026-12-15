@@ -14,6 +14,7 @@ using Lattice.AI.Runtime.FactEvidence;
 using Lattice.AI.Runtime.Generation;
 using Lattice.AI.Runtime.Prompts;
 using Lattice.AI.Runtime.QuestionUnderstanding;
+using Lattice.AI.Runtime.Relationships;
 using Lattice.AI.Runtime.ScopePlanning;
 using Lattice.AI.Runtime.SourceEvidence;
 using Lattice.AI.Runtime.Telemetry;
@@ -123,6 +124,8 @@ public static class AiRuntimeServiceCollectionExtensions
                 options.MaxInputTokens)
             {
                 TokenizerModelName = options.TokenizerModelName,
+                BroadAnswerMaxPromptTokens = options.BroadAnswerMaxPromptTokens,
+                WindchillSapNarrationMaxPromptTokens = options.WindchillSapNarrationMaxPromptTokens,
                 MaxConcurrentAnswerStages = options.MaxConcurrentAnswerStages,
                 EnableRequestBrief = options.EnableRequestBrief
             };
@@ -199,6 +202,7 @@ public static class AiRuntimeServiceCollectionExtensions
         services.AddTransient<IEngineeringEvidenceSource, PlmBrainEngineeringEvidenceSource>();
         services.AddTransient<ISourceEvidenceRetriever, PlmBrainSourceEvidenceRetriever>();
         services.AddTransient<IFactEvidenceRetriever, PlmBrainFactEvidenceRetriever>();
+        services.AddTransient<IRelationshipResolutionRetriever, PlmBrainRelationshipResolutionRetriever>();
         services.AddTransient<IApplicationContextRetriever, PlmBrainApplicationContextRetriever>();
 
         if (environment.IsDevelopment())

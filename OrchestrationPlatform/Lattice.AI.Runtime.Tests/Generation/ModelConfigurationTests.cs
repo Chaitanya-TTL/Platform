@@ -24,6 +24,8 @@ public sealed class ModelConfigurationTests
                 ["AiRuntime:DeploymentName"] = "test-deployment",
                 ["AiRuntime:MaxOutputTokens"] = "1536",
                 ["AiRuntime:MaxInputTokens"] = "12288",
+                ["AiRuntime:BroadAnswerMaxPromptTokens"] = "18000",
+                ["AiRuntime:WindchillSapNarrationMaxPromptTokens"] = "40000",
                 ["AiRuntime:MaxConcurrentAnswerStages"] = "3",
                 ["AiRuntime:EnableRequestBrief"] = "false"
             })
@@ -41,6 +43,8 @@ public sealed class ModelConfigurationTests
 
         Assert.Equal(1536, modelConfiguration.MaxOutputTokens);
         Assert.Equal(12288, modelConfiguration.MaxInputTokens);
+        Assert.Equal(18000, modelConfiguration.BroadAnswerMaxPromptTokens);
+        Assert.Equal(40000, modelConfiguration.WindchillSapNarrationMaxPromptTokens);
         Assert.Equal(3, modelConfiguration.MaxConcurrentAnswerStages);
         Assert.False(modelConfiguration.EnableRequestBrief);
         Assert.Equal("gpt-4o", modelConfiguration.TokenizerModelName);
@@ -73,6 +77,10 @@ public sealed class ModelConfigurationTests
         Assert.Equal(2, modelConfiguration.MaxConcurrentAnswerStages);
         Assert.True(modelConfiguration.EnableRequestBrief);
         Assert.Equal("gpt-4o", modelConfiguration.TokenizerModelName);
+        Assert.Equal(20000, options.BroadAnswerMaxPromptTokens);
+        Assert.Equal(20000, modelConfiguration.BroadAnswerMaxPromptTokens);
+        Assert.Equal(40000, options.WindchillSapNarrationMaxPromptTokens);
+        Assert.Equal(40000, modelConfiguration.WindchillSapNarrationMaxPromptTokens);
     }
 
     [Fact]
@@ -89,6 +97,74 @@ public sealed class ModelConfigurationTests
         var exception = Assert.Throws<InvalidOperationException>(options.Validate);
 
         Assert.Contains("MaxConcurrentAnswerStages", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20001)]
+    public void AiRuntimeOptions_RejectsBroadAnswerPromptBudgetsOutsideSupportedRange(int budget)
+    {
+        var options = new AiRuntimeOptions
+        {
+            Endpoint = "https://runtime.example.test",
+            DeploymentName = "test-deployment",
+            MaxInputTokens = 4096,
+            BroadAnswerMaxPromptTokens = budget
+        };
+
+        var exception = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("BroadAnswerMaxPromptTokens", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20000)]
+    public void AiRuntimeOptions_AcceptsBroadAnswerPromptBudgetsWithinSupportedRange(int budget)
+    {
+        var options = new AiRuntimeOptions
+        {
+            Endpoint = "https://runtime.example.test",
+            DeploymentName = "test-deployment",
+            MaxInputTokens = 4096,
+            BroadAnswerMaxPromptTokens = budget
+        };
+
+        options.Validate();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(40001)]
+    public void AiRuntimeOptions_RejectsWindchillSapNarrationPromptBudgetsOutsideSupportedRange(int budget)
+    {
+        var options = new AiRuntimeOptions
+        {
+            Endpoint = "https://runtime.example.test",
+            DeploymentName = "test-deployment",
+            MaxInputTokens = 4096,
+            WindchillSapNarrationMaxPromptTokens = budget
+        };
+
+        var exception = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("WindchillSapNarrationMaxPromptTokens", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(40000)]
+    public void AiRuntimeOptions_AcceptsWindchillSapNarrationPromptBudgetsWithinSupportedRange(int budget)
+    {
+        var options = new AiRuntimeOptions
+        {
+            Endpoint = "https://runtime.example.test",
+            DeploymentName = "test-deployment",
+            MaxInputTokens = 4096,
+            WindchillSapNarrationMaxPromptTokens = budget
+        };
+
+        options.Validate();
     }
 
     [Theory]

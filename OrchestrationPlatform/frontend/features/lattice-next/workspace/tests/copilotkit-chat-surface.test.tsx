@@ -374,6 +374,36 @@ describe("CopilotKit investigation chat surface", () => {
         contextPackageId: "context-1",
         semanticSupportStatus: "partial",
         issues: [{ code: "partial-evidence", claimId: "impact-1" }],
+        completeness: "partial",
+        issueCodes: ["application-summary-unavailable"],
+        applicationSummaries: [{
+          applicationKey: "SAP",
+          status: "unavailable",
+          summary: null,
+          evidenceIds: [],
+          sourceIds: [],
+          omittedCandidateCount: 0,
+        }],
+        impactChains: [{
+          status: "supported",
+          edges: [{
+            sourceApplication: "Windchill",
+            sourceRecordId: "WT-100",
+            targetApplication: "SAP",
+            targetRecordId: "MAT-200",
+            relationshipType: "material-association",
+            basis: "Selected relationship envelope",
+            status: "accepted",
+            evidenceIds: ["edge-evidence"],
+            sourceIds: ["source-citation"],
+          }],
+        }],
+        unresolvedRelationshipGaps: [{
+          sourceApplication: "Windchill",
+          targetApplication: "Configit",
+          status: "unresolved",
+          reasonCode: "relationship-not-established",
+        }],
       },
     };
 

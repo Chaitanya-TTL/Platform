@@ -51,6 +51,7 @@ Every relationship must distinguish between:
 
 - explicit source facts;
 - domain-owner confirmations;
+- explicitly approved project assumptions;
 - deterministic rule derivations;
 - deterministic calculations;
 - potential impact paths; and
@@ -58,7 +59,11 @@ Every relationship must distinguish between:
 
 ### 2.4 Do not infer relationships from similar names alone
 
-Matching labels, descriptions, or field names are candidate signals, not proof. A relationship requires approved evidence.
+Matching labels, descriptions, or field names are candidate signals, not proof.
+A relationship requires approved evidence or an explicitly approved project
+assumption. For the Windchill Part-to-SAP Material retrieval path, the project
+assumption accepts the business relationship; separately resolving the SAP
+Material record is still required before retrieving SAP facts.
 
 ### 2.5 Store one semantic edge and expose an inverse traversal
 
@@ -110,7 +115,12 @@ the original values and paths together with mapping ID, mapping reference,
 verification basis, and handshake evidence ID; it does not accept a
 relationship independently of these checks. Missing evidence produces an
 unresolved evaluation, never a relationship based only on names or
-co-occurrence.
+co-occurrence. This evidence-evaluation rule does not override the accepted
+project assumption for the bounded `WC_PART_TO_SAP_MATERIAL` query-time
+traversal: the Part-to-Material business relationship is accepted independently
+of record-resolution confidence. Exact identity fields, an exact shared
+`preferredProductId`, or high-confidence fuzzy matching may locate a target
+Material, but do not determine whether the business relationship exists.
 
 ```lattice-relationship-ontology
 {
@@ -125,13 +135,15 @@ co-occurrence.
       "targetApplications": ["sap"],
       "targetKinds": ["material", "material-master", "source-representation"],
       "forward": {
-        "type": "operationally-represented-as",
-        "meaning": "The Windchill engineering part has an evidence-backed operational SAP material representation."
+        "type": "represents-same-product",
+        "meaning": "Under the approved project assumption, the Windchill Part and related SAP Material represent the same product; target-record resolution is separate."
       },
       "inverse": {
-        "type": "operational-representation-of",
-        "meaning": "The SAP material is the evidence-backed operational representation of the Windchill engineering part."
+        "type": "same-product-as",
+        "meaning": "Under the approved project assumption, the SAP Material and related Windchill Part represent the same product; target-record resolution is separate."
       },
+      "relationshipBasis": "approved-project-assumption",
+      "recordResolution": "Resolve a SAP Material through the versioned Windchill-SAP catalog; never compare cross-system IDs for equality.",
       "impactTraversal": true,
       "evidenceRules": [
         {
@@ -585,15 +597,24 @@ Windchill Part
 SAP Material
 ```
 
-Default classification when domain mapping is approved:
+The business relationship is accepted under the project assumption
+`approved-project-assumption`; it does not require a separate verified
+cross-system mapping. Windchill Part IDs and SAP Material IDs remain distinct.
+The query-time resolver locates target records in this order: accepted
+relationship evidence, exact supported identity fields, exact shared
+`preferredProductId`, then high-confidence fuzzy matching over approved
+identity fields. The configured fuzzy threshold is 0.92 with an ambiguity
+delta of 0.03. A fuzzy score measures record-selection confidence only.
+Ambiguous or unresolved target records do not trigger broad retrieval.
 
 ```text
-status: CONFIRMED
-strength: STRONG
-evidenceType: DOMAIN_OWNER_CONFIRMED
+relationship: REPRESENTS_SAME_PRODUCT
+basis: approved-project-assumption
 ```
 
-Use `SOURCE_EXPLICIT` instead when the connection is directly extracted from an authoritative integration mapping or shared controlled identifier.
+Exact identity fields, a shared preferred product ID, or accepted relationship
+evidence may help locate the corresponding SAP Material record. They do not
+create or strengthen the business relationship.
 
 #### Operational data
 

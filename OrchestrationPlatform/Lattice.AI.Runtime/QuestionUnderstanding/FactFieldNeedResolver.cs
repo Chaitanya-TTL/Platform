@@ -83,7 +83,51 @@ internal static class FactFieldNeedResolver
                 entry.Value.FieldIds,
                 entry.Value.SourceApplications))
             .ToArray();
-        var mostSpecificMatches = matches
+        var unambiguousFieldContexts = matches
+            .Where(match => match.FieldIds.Count == 1)
+            .SelectMany(match => match.FieldIds)
+            .SelectMany(registry.FindById)
+            .ToArray();
+        var contextResolvedMatches = matches
+            .Select(match =>
+            {
+                if (match.FieldIds.Count <= 1 || unambiguousFieldContexts.Length == 0)
+                {
+                    return match;
+                }
+
+                var matchingFields = match.FieldIds
+                    .SelectMany(registry.FindById)
+                    .ToArray();
+                var contextualFields = matchingFields
+                    .Where(field => unambiguousFieldContexts.Any(context =>
+                        string.Equals(
+                            context.SourceApplication,
+                            field.SourceApplication,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        context.CanonicalEntityKinds.Any(contextKind =>
+                            field.CanonicalEntityKinds.Contains(
+                                contextKind,
+                                StringComparer.OrdinalIgnoreCase))))
+                    .ToArray();
+                if (contextualFields.Length == 0 ||
+                    contextualFields.Length == matchingFields.Length)
+                {
+                    return match;
+                }
+
+                return match with
+                {
+                    FieldIds = contextualFields
+                        .Select(field => field.FieldId)
+                        .ToHashSet(StringComparer.Ordinal),
+                    SourceApplications = contextualFields
+                        .Select(field => field.SourceApplication)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                };
+            })
+            .ToArray();
+        var mostSpecificMatches = contextResolvedMatches
             .Where(match => !matches.Any(other =>
                 other.Length > match.Length &&
                 other.Start <= match.Start &&
@@ -145,7 +189,6 @@ internal static class FactFieldNeedResolver
 
     private static IEnumerable<string> FieldAliases(FactualFieldDefinition field) =>
         field.Aliases
-            .Concat(field.SourceFieldNames)
             .Concat(field.SourceDisplayLabels)
             .Append(field.DisplayLabel);
 

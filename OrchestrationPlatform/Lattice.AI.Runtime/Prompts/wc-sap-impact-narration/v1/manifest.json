@@ -1,0 +1,10 @@
+{
+  "id": "wc-sap-impact-narration",
+  "version": "v1",
+  "outputSchemaVersion": "answer-v2",
+  "requiredSections": [
+    "system-policy.md",
+    "domain-guidance.md",
+    "impact-task.md"
+  ]
+}
