@@ -67,7 +67,11 @@ export async function searchEngineeringSource(source: EnterpriseSource, query: s
   const started = Date.now();
   if (!query) return Response.json(result(source, "failed", 0, { error: "Enter a product name or ID." }), { status: 400 });
   const requestId = crypto.randomUUID();
-  const sourceTimeoutMs = getSourceSearchTimeoutMs(source);
+  const isWindchill = source === "windchill";
+  const sourceTimeoutMs = isWindchill ? getSourceSearchTimeoutMs(source) : 30_000;
+  const clientTimeoutMs = isWindchill
+    ? getSourceSearchTimeoutMs(source, SOURCE_SEARCH_TIMEOUT_GRACE_MS)
+    : 30_000;
   const body = {
     schemaVersion: "1.0",
     requestId,
@@ -89,7 +93,7 @@ export async function searchEngineeringSource(source: EnterpriseSource, query: s
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(getSourceSearchTimeoutMs(source, SOURCE_SEARCH_TIMEOUT_GRACE_MS)),
+      signal: AbortSignal.timeout(clientTimeoutMs),
     });
     const payload = await response.json() as ApiDiscoveryResult;
     const outcome = payload.sources?.[0];
