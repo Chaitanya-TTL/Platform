@@ -45,20 +45,34 @@ describe("Windchill-SAP relationship catalog", () => {
     );
     expect(rule).toBeDefined();
     expect(rule?.joinStrategy).toBe(
-      "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
     );
     expect(rule?.joinEligible).toBe(true);
     expect(rule?.relationshipKind).toBe("RELATED_PRODUCT_RECORD");
   });
 
-  it("uses calibrated high-confidence fuzzy matching only as an exact-first fallback", () => {
+  it("retains every fuzzy field-mapping candidate without a score gate", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_SAP_PART_MATERIAL",
     );
     expect(rule?.allowedUse).toContain("exact");
-    expect(rule?.allowedUse).toContain("calibrated high-confidence fuzzy");
+    expect(rule?.allowedUse).toContain("retain every fuzzy candidate");
     expect(rule?.limitations).toContain(
-      "Low-confidence or multiple similarly plausible fuzzy matches remain unresolved/ambiguous.",
+      "Fuzzy scores are descriptive only and do not filter, rank, or cap candidates.",
+    );
+    expect(rule?.joinStrategy).toBe(
+      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
+    );
+  });
+
+  it("supports direct Change Notice number to SAP material document mapping", () => {
+    const rule = windchillSapRelationshipCatalog.rules.find(
+      (candidate) => candidate.ruleId === "WC_CHANGE_TO_SAP_MOVEMENT",
+    );
+    expect(rule?.factualFieldIds).toContain("windchill.change-notice.number");
+    expect(rule?.factualFieldIds).toContain("sap.material-movement.material-document");
+    expect(rule?.joinStrategy).toBe(
+      "change-notice-number-to-material-document-or-affected-part-path",
     );
   });
 
@@ -110,10 +124,12 @@ describe("Windchill-SAP relationship catalog", () => {
     );
 
     expect(partMaterial?.joinStrategy).toBe(
-      "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
     );
     expect(partStock?.joinStrategy).toBe("cross-application-product-identity-or-preferred-product-id");
-    expect(changeMovement?.joinStrategy).toBe("affected-part-product-identity-and-preferred-product-id");
+    expect(changeMovement?.joinStrategy).toBe(
+      "change-notice-number-to-material-document-or-affected-part-path",
+    );
     expect(preferredProduct?.joinEligible).toBe(true);
     expect(materialType?.evidenceStatus).toBe("mapping-required");
   });

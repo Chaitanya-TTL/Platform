@@ -13,6 +13,307 @@ public sealed class QuestionPlanningTests
     private readonly QuestionInterpreter _interpreter = new();
 
     [Fact]
+    public void ResolveFieldIds_PlansExplicitAndAttributeLedWindchillConfigitQuestions()
+    {
+        const string explicitQuestion =
+            "For Windchill Part 0000003874, what is the Configit rule expression?";
+        const string attributeLedQuestion =
+            "What is this part's rule expression?";
+
+        foreach (var question in new[] { explicitQuestion, attributeLedQuestion })
+        {
+            var applications = FactFieldNeedResolver.ResolveApplications(question);
+            var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+            Assert.Contains("windchill", applications);
+            Assert.Contains("configit", applications);
+            Assert.Contains("windchill.part.identity", fieldIds);
+            Assert.Contains("configit.rule.expression", fieldIds);
+            Assert.Contains("configit.rule.identity", fieldIds);
+            Assert.DoesNotContain("configit.feature.identity", fieldIds);
+        }
+    }
+
+    [Fact]
+    public void IsWindchillAllApplicationRequest_RequiresAllApplicationsAndWindchillAnchor()
+    {
+        var method = typeof(FactFieldNeedResolver).GetMethod(
+            "IsWindchillAllApplicationRequest",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        bool IsAllApplicationRequest(string question, IReadOnlyList<string> applications) =>
+            (bool)method!.Invoke(null, [question, applications])!;
+
+        var applications = new[] { "Windchill", "Codebeamer", "Configit", "SAP" };
+        Assert.True(IsAllApplicationRequest(
+            "For Windchill Part 0000003874, show its fields across Codebeamer, Configit, and SAP.",
+            applications));
+        Assert.True(IsAllApplicationRequest(
+            "For Windchill Part OR:wt.part.WTPart:1717121, show its fields across Codebeamer, Configit, and SAP.",
+            applications));
+        Assert.True(IsAllApplicationRequest(
+            "For 0000003874, show its fields across Codebeamer, Configit, and SAP.",
+            applications));
+        foreach (var missingApplication in applications)
+        {
+            Assert.False(IsAllApplicationRequest(
+                "For Windchill Part 0000003874, show its fields across Codebeamer, Configit, and SAP.",
+                applications.Except([missingApplication], StringComparer.OrdinalIgnoreCase).ToArray()));
+        }
+
+        Assert.False(IsAllApplicationRequest(
+            "For Windchill Part, show its fields across Codebeamer, Configit, and SAP.",
+            applications));
+    }
+
+    [Fact]
+    public void Interpret_ResolvesFieldsForWindchillAllApplicationRequest()
+    {
+        const string question =
+            "For Windchill Part OR:wt.part.WTPart:1717121, show the Codebeamer requirement title and status, the Configit rule expression and enabled value, and the SAP material number, unrestricted stock, plant, and unit.";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Equal(
+            ["codebeamer", "configit", "sap", "windchill"],
+            workload.SourceApplications.Order(StringComparer.OrdinalIgnoreCase));
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("requirement.status", workload.FieldIds);
+        Assert.Contains("configit.rule.expression", workload.FieldIds);
+        Assert.Contains("configit.rule.enabled", workload.FieldIds);
+        Assert.Contains("sap.material.material-number", workload.FieldIds);
+        Assert.Contains("sap.stock.unrestricted", workload.FieldIds);
+        Assert.Contains("sap.stock.plant", workload.FieldIds);
+        Assert.Contains("sap.stock.unit", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_DoesNotExpandWindchillPairRequestsToOtherApplications()
+    {
+        var pairRequests = new[]
+        {
+            (
+                "For Windchill Part 0000003874, what is the Configit rule expression?",
+                new[] { "windchill", "configit" }),
+            (
+                "Which requirements are linked to Windchill Part OR:wt.part.WTPart:1717121?",
+                new[] { "windchill", "codebeamer" }),
+            (
+                "What is the unrestricted stock for the SAP Material connected to Windchill Part OR:wt.part.WTPart:1717121? Include plant and unit.",
+                new[] { "windchill", "sap" })
+        };
+
+        foreach (var (question, expectedApplications) in pairRequests)
+        {
+            var result = _interpreter.Interpret(
+                new ImpactAnswerRequest("investigation-1", question),
+                RequestContext());
+            var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+            Assert.Equal(
+                expectedApplications.Order(StringComparer.OrdinalIgnoreCase),
+                workload.SourceApplications.Order(StringComparer.OrdinalIgnoreCase));
+            Assert.All(workload.FieldIds, fieldId =>
+                Assert.Contains(
+                    FactFieldNeedResolver.Registry.FindById(fieldId),
+                    field => expectedApplications.Contains(
+                        field.SourceApplication,
+                        StringComparer.OrdinalIgnoreCase)));
+        }
+    }
+
+    [Fact]
+    public void ResolveFieldIds_DoesNotAddPairDefaultsToAllApplicationRequests()
+    {
+        const string question =
+            "For Windchill Part 0000003874, show linked Codebeamer requirement title and status, the Configit rule expression and enabled value, and the SAP material number, unrestricted stock, plant, and unit.";
+        var applications = new[] { "windchill", "codebeamer", "configit", "sap" };
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question, applications);
+
+        Assert.DoesNotContain("codebeamer.requirement.requirement-id", fieldIds);
+        Assert.DoesNotContain("requirement.native-id", fieldIds);
+        Assert.DoesNotContain("configit.work-item.identity", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_ResolvesEveryConfigitFieldFromItsRegisteredAlias()
+    {
+        var configitFields = FactFieldNeedResolver.Registry.Fields
+            .Where(field => string.Equals(
+                field.SourceApplication,
+                "configit",
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        Assert.Equal(44, configitFields.Length);
+        foreach (var field in configitFields)
+        {
+            var alias = field.Aliases.FirstOrDefault() ?? field.DisplayLabel;
+            var question = $"For Windchill Part 0000003874, what is the Configit {alias}?";
+            var resolved = FactFieldNeedResolver.ResolveFieldIds(question);
+
+            Assert.Contains(field.FieldId, resolved);
+            Assert.Contains("windchill.part.identity", resolved);
+        }
+    }
+
+    [Theory]
+    [InlineData(
+        "For Windchill Part 0000003874, show the Configit rule expressions and family codes.",
+        "configit.rule.expression",
+        "configit.family.code")]
+    [InlineData(
+        "For part 0000003874, compare rule expressions with family codes.",
+        "configit.rule.expression",
+        "configit.family.code")]
+    [InlineData(
+        "What rule descriptions and feature descriptions are available for part 0000003874?",
+        "configit.rule.description",
+        "configit.feature.description")]
+    public void ResolveFieldIds_RecognizesPluralConfigitFieldAliasesInWindchillQuestions(
+        string question,
+        string expectedFirstField,
+        string expectedSecondField)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("configit", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("windchill.part.identity", result.WorkloadPlan.FieldIds);
+        Assert.Contains(expectedFirstField, result.WorkloadPlan.FieldIds);
+        Assert.Contains(expectedSecondField, result.WorkloadPlan.FieldIds);
+        Assert.Contains(QuestionWorkloadCategory.ExactStructuredFact, result.WorkloadPlan.Categories);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_MapsUnqualifiedDescriptionsForBarePartConfigitQuestions()
+    {
+        const string question =
+            "For `0000003874`, compare the available descriptions with the enabled values. Keep values separate if the records cannot be reliably linked.";
+
+        var applications = FactFieldNeedResolver.ResolveApplications(question);
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("windchill", applications);
+        Assert.Contains("configit", applications);
+        Assert.Contains("windchill.part.identity", fieldIds);
+        Assert.Contains("configit.rule.description", fieldIds);
+        Assert.Contains("configit.rule.enabled", fieldIds);
+        Assert.DoesNotContain("configit.product-model.description", fieldIds);
+        Assert.DoesNotContain("configit.family.description", fieldIds);
+        Assert.DoesNotContain("configit.feature.description", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_MapsAttributeLedWorkItemStatusAndIdsForBarePartNumber()
+    {
+        const string question =
+            "I’m looking at part `0000003874`—what statuses and IDs are recorded for its work items? Keep each status tied to its own item.";
+
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("configit", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("windchill.part.identity", result.WorkloadPlan.FieldIds);
+        Assert.Contains("configit.work-item.status", result.WorkloadPlan.FieldIds);
+        Assert.Contains("configit.work-item.native-id", result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain("configit.rule.enabled", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_MapsOnOffValueToRuleEnabledWithoutProductDetailValue()
+    {
+        const string question =
+            "For part `0000003874`, compare each rule expression with its on/off value. Keep records separate and cite the values.";
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("configit.rule.expression", fieldIds);
+        Assert.Contains("configit.rule.enabled", fieldIds);
+        Assert.DoesNotContain("configit.product-detail.value", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_DoesNotTreatEnabledValueAsProductDetailValue()
+    {
+        const string question =
+            "For Windchill Part `0000003874`, list each Configit candidate’s family code and rule-enabled value; mark any missing values.";
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("configit.family.code", fieldIds);
+        Assert.Contains("configit.rule.enabled", fieldIds);
+        Assert.DoesNotContain("configit.product-detail.value", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_DoesNotTreatFamilyCodesAsRuleCodes()
+    {
+        const string question =
+            "For part `0000003874`, what feature descriptions and family codes are present? If a description is missing, say so without dropping the codes.";
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("configit.family.code", fieldIds);
+        Assert.Contains("configit.feature.description", fieldIds);
+        Assert.DoesNotContain("configit.rule.code", fieldIds);
+        Assert.DoesNotContain("configit.product-detail.value", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_KeepsWorkItemStatusSeparateFromRuleEnabled()
+    {
+        const string question =
+            "For Windchill Part `0000003874`, what Configit work-item status and native ID are recorded? Keep the work-item identity and status tied to their evidence.";
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("configit.work-item.status", fieldIds);
+        Assert.Contains("configit.work-item.native-id", fieldIds);
+        Assert.DoesNotContain("configit.rule.enabled", fieldIds);
+    }
+
+    [Fact]
+    public void ResolveFieldIds_KeepsExplicitConfigitDescriptionsAndEnabledStatusNarrow()
+    {
+        const string question =
+            "For Windchill Part 0000003874, what is the Configit rule expression, rule description, product model description and enabled status?";
+
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.Contains("configit.rule.expression", fieldIds);
+        Assert.Contains("configit.rule.description", fieldIds);
+        Assert.Contains("configit.product-model.description", fieldIds);
+        Assert.Contains("configit.rule.enabled", fieldIds);
+        Assert.DoesNotContain("configit.family.description", fieldIds);
+        Assert.DoesNotContain("configit.feature.description", fieldIds);
+        Assert.DoesNotContain("configit.localization.language.description", fieldIds);
+        Assert.DoesNotContain("configit.work-item.status", fieldIds);
+    }
+
+    [Theory]
+    [InlineData("What is the status for this part?")]
+    [InlineData("Compare SAP inventory value with Configit rule expression.")]
+    public void ResolveFieldIds_DoesNotActivateWindchillConfigitForUnrelatedOrAmbiguousQuestions(
+        string question)
+    {
+        var applications = FactFieldNeedResolver.ResolveApplications(question);
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(question);
+
+        Assert.False(FactFieldNeedResolver.IsWindchillConfigitRelationshipQuestion(question));
+        Assert.DoesNotContain("windchill.part.identity", fieldIds);
+    }
+
+    [Fact]
     public void Interpret_ExtractsOnlyAnExplicitEntityIdentifier()
     {
         var result = _interpreter.Interpret(
@@ -22,6 +323,91 @@ public sealed class QuestionPlanningTests
         Assert.Equal(ImpactQuestionType.EngineeringImpact, result.Type);
         Assert.Equal("R-123", result.CandidateEntityId);
         Assert.Empty(result.ClarificationReasons);
+    }
+
+    [Fact]
+    public void Interpret_ScopesWindchillNativeIdentifierInCrossApplicationFactPlan()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var interpretation = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"Which SAP material is explicitly mapped to Windchill Part {partId}?"),
+            RequestContext());
+
+        Assert.Equal(partId, interpretation.CandidateEntityId);
+
+        var authorization = new AuthorizationScope(
+            "tenant-1",
+            "subject-1",
+            "policy-1",
+            "decision-1",
+            new HashSet<string> { "investigation:read-impact-evidence" },
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        var plan = new ScopePlanner().Plan(
+            interpretation,
+            subject: null,
+            authorization,
+            RequestContext());
+
+        Assert.Equal([partId], plan.FactEvidencePlan?.ExactIdentifiers);
+    }
+
+    [Theory]
+    [InlineData("For Windchill Part 0000003874, what is the Configit rule expression?")]
+    [InlineData("For Part `0000003874`, what is the Configit rule expression?")]
+    public void Interpret_ScopesExplicitWindchillPartNumberWithoutTreatingItAsEntityId(
+        string question)
+    {
+        const string partNumber = "0000003874";
+        var interpretation = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var authorization = new AuthorizationScope(
+            "tenant-1",
+            "subject-1",
+            "policy-1",
+            "decision-1",
+            new HashSet<string> { "investigation:read-impact-evidence" },
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        var plan = new ScopePlanner().Plan(
+            interpretation,
+            subject: null,
+            authorization,
+            RequestContext());
+
+        Assert.Null(interpretation.CandidateEntityId);
+        Assert.Equal([partNumber], interpretation.ExplicitIdentifiers);
+        Assert.Equal([partNumber], plan.FactEvidencePlan?.ExactIdentifiers);
+    }
+
+    [Fact]
+    public void Interpret_UsesBareNumericPartAsExactSelectorForConfigitFieldQuestions()
+    {
+        const string partNumber = "0000003874";
+        const string question =
+            "For `0000003874`, compare the available descriptions with the enabled values. Keep values separate if the records cannot be reliably linked.";
+        var interpretation = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var authorization = new AuthorizationScope(
+            "tenant-1",
+            "subject-1",
+            "policy-1",
+            "decision-1",
+            new HashSet<string> { "investigation:read-impact-evidence" },
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        var plan = new ScopePlanner().Plan(
+            interpretation,
+            subject: null,
+            authorization,
+            RequestContext());
+
+        Assert.Null(interpretation.CandidateEntityId);
+        Assert.Equal([partNumber], interpretation.ExplicitIdentifiers);
+        Assert.Equal([partNumber], plan.FactEvidencePlan?.ExactIdentifiers);
     }
 
     [Fact]
@@ -89,6 +475,118 @@ public sealed class QuestionPlanningTests
     }
 
     [Fact]
+    public void Interpret_PreservesRequestedCodebeamerCandidateFieldsAlongsideWindchillSelector()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part number 0000003874, report the supplied Codebeamer candidates' IDs and titles. Treat the number only as a Windchill selector; do not equate it with a Codebeamer ID."),
+            RequestContext());
+
+        Assert.Contains("codebeamer.requirement.requirement-id", result.WorkloadPlan.FieldIds);
+        Assert.Contains("requirement.title", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.identity", result.WorkloadPlan.FieldIds);
+        Assert.DoesNotContain("windchill.part.number", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill", result.WorkloadPlan.SourceApplications);
+        Assert.Contains("codebeamer", result.WorkloadPlan.SourceApplications);
+        Assert.Contains(QuestionWorkloadCategory.ExactStructuredFact, result.WorkloadPlan.Categories);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesSingularCategoryAndSeverityForWindchillCodebeamerQuestions()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Retrieve the Windchill Part's dimensions and weight alongside every supplied Codebeamer Requirement's description, category, and severity."),
+            RequestContext());
+
+        Assert.Contains("requirement.description", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.categories", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.severities", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.dimension", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.weight", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesWindchillLatestFlagInVersionComparison()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Compare the Windchill Part's version/latest values with each Codebeamer Requirement's version/stale values. Keep the systems' fields distinct and do not infer equivalence."),
+            RequestContext());
+
+        Assert.Contains("windchill.part.version", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.latest", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.version", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.stale", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesMaterialAndChemicalCompositionForWindchillCodebeamerQuestion()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What material and chemical-composition values are recorded for the Windchill Part, and what project and tracker values are recorded for each Codebeamer Requirement? Cite the source for every value."),
+            RequestContext());
+
+        Assert.Contains("windchill.part.material-composition", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.chemical-composition", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesHyphenatedMaterialCompositionForAttributeLedQuestion()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which project and tracker contain the supplied requirements, and what material-composition value is recorded for the part? Cite each available value and identify gaps."),
+            RequestContext());
+
+        Assert.Contains("windchill.part.material-composition", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesPartSourceRoleAndPluralRequirementStatuses()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "List the part's preferred product ID and source role, then the supplied requirements' titles and statuses. Do not infer which requirement belongs to the part."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.preferred-product-id", workload.FieldIds);
+        Assert.Contains("windchill.part.source-role", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("requirement.status", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesPartNumberWhenWindchillIdentityIsRequested()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part number 0000003874, give the Windchill identity and lifecycle state and every supplied Codebeamer Requirement's ID, title, and priority. Retain all candidates and distinguish assumed scope from a verified assignment."),
+            RequestContext());
+
+        Assert.Contains("windchill.part.number", result.WorkloadPlan.FieldIds);
+        Assert.Contains("windchill.part.lifecycle-state", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void IsWindchillCodebeamerPartAssignmentQuestion_RecognizesExplicitRelationshipCaveatRequest()
+    {
+        const string question =
+            "List the Windchill Part number, preferred product ID, and source role together with each Codebeamer Requirement's ID, title, and status. Explain that values from different systems do not by themselves prove a relationship.";
+
+        Assert.True(FactFieldNeedResolver.IsWindchillCodebeamerPartAssignmentQuestion(question));
+    }
+
+    [Fact]
     public void Interpret_DoesNotTreatPlantFilterAsASecondRequestedStockField()
     {
         var result = _interpreter.Interpret(
@@ -124,6 +622,381 @@ public sealed class QuestionPlanningTests
         Assert.Equal(
             ["sap.stock.blocked", "sap.stock.plant"],
             Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan).FieldIds);
+    }
+
+    [Theory]
+    [InlineData(
+        "When was the stock snapshot for SAP material MAT7893 captured, and is it from the fallback snapshot?",
+        "sap.stock.snapshot-captured-at|sap.stock.data-source")]
+    [InlineData(
+        "Which SAP material is explicitly mapped to Windchill Part OR:wt.part.WTPart:1717121?",
+        "sap.material.material-number|windchill.part.identity")]
+    [InlineData(
+        "What is the blocked stock for the SAP material mapped to Windchill Part OR:wt.part.WTPart:1717121 at plant 1001?",
+        "sap.stock.blocked|sap.material.material-number|windchill.part.identity")]
+    [InlineData(
+        "Does a shared preferredProductId by itself prove that Windchill Part OR:wt.part.WTPart:1717121 is linked to SAP material MAT7893?",
+        "windchill.part.preferred-product-id|sap.material.preferred-product-id|windchill.part.identity|sap.material.material-number")]
+    [InlineData(
+        "Does SAP movement 4900000311 prove that Windchill Change Notice 00042 caused a material movement?",
+        "windchill.change-notice.number|sap.material-movement.material-document")]
+    [InlineData(
+        "Can the Windchill Part OR:wt.part.WTPart:1717121's material composition be compared with SAP material type ROH without an approved taxonomy mapping?",
+        "windchill.part.identity|windchill.part.material-composition|sap.material.material-type")]
+    public void Interpret_ResolvesFieldsForWindchillSapRelationshipQuestions(
+        string question,
+        string expectedFieldIds)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Equal(
+            expectedFieldIds.Split('|').OrderBy(fieldId => fieldId, StringComparer.Ordinal),
+            workload.FieldIds.OrderBy(fieldId => fieldId, StringComparer.Ordinal));
+        Assert.Contains("sap", workload.SourceApplications);
+        if (expectedFieldIds.Contains("windchill.", StringComparison.Ordinal))
+        {
+            Assert.Contains("windchill", workload.SourceApplications);
+        }
+    }
+
+    [Fact]
+    public void Interpret_PlansProductIdentityMatchAsANarrowCrossApplicationFact()
+    {
+        const string question =
+            "Which SAP Material matches the product identity of Windchill Part OR:wt.part.WTPart:1717121?";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+
+        Assert.Equal(
+            ["windchill.part.identity", "sap.material.material-number"],
+            result.WorkloadPlan.FieldIds);
+        Assert.Equal(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            result.WorkloadPlan.Categories);
+        Assert.True(result.WorkloadPlan.IsExactStructuredFactOnly);
+    }
+
+    [Fact]
+    public void Interpret_PlansConnectedPartStockQuestionWithIdentityAndStockFields()
+    {
+        const string question =
+            "What is the unrestricted stock for the SAP Material connected to Windchill Part OR:wt.part.WTPart:1717121? Include plant and unit.";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.Contains("sap.material.material-number", workload.FieldIds);
+        Assert.Contains("sap.stock.unrestricted", workload.FieldIds);
+        Assert.Contains("sap.stock.plant", workload.FieldIds);
+        Assert.Contains("sap.stock.unit", workload.FieldIds);
+        Assert.Equal(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            workload.Categories);
+        Assert.True(workload.IsExactStructuredFactOnly);
+    }
+
+    [Fact]
+    public void Interpret_PlansWindchillCodebeamerRelationshipWithCandidateIdentityFields()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which requirements are linked to Windchill Part OR:wt.part.WTPart:1717121?"),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("requirement.native-id", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.native-id", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.number", workload.FieldIds);
+        Assert.DoesNotContain("codebeamer.requirement.priority", workload.FieldIds);
+        Assert.Contains("windchill", workload.SourceApplications);
+        Assert.Contains("codebeamer", workload.SourceApplications);
+    }
+
+    [Fact]
+    public void Interpret_RecognizesAttributeLedPartAndRequirementQuestionWithoutApplicationNames()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For part number 0000003874, give its revision and lifecycle state, then list every supplied requirement's ID, title, and status with citations."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill", workload.SourceApplications);
+        Assert.Contains("codebeamer", workload.SourceApplications);
+        Assert.Contains("windchill.part.revision", workload.FieldIds);
+        Assert.Contains("windchill.part.lifecycle-state", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.requirement-id", workload.FieldIds);
+        Assert.Contains("requirement.native-id", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("requirement.status", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesPluralPriorityForAttributeLedPartAndRequirementQuestion()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What product view is recorded for the part, and what priorities and categories are recorded for the supplied requirements? Cite each value."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.product-view", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.priority", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.categories", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesPartFieldsWhenAttributesPrecedeExplicitWindchillPart()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What lifecycle state and product view are recorded for the Windchill Part, and what status and priority are recorded for each supplied Codebeamer Requirement? Cite each available value and identify missing fields."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.lifecycle-state", workload.FieldIds);
+        Assert.Contains("windchill.part.product-view", workload.FieldIds);
+        Assert.Contains("requirement.status", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.priority", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_KeepsAttributeLedLatestRevisionAndRequirementVersionFieldsDistinct()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Does the part have a latest-version flag and revision? Also report each supplied requirement's version and stale value, without treating those fields as equivalent."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.latest", workload.FieldIds);
+        Assert.Contains("windchill.part.revision", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.version", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.stale", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.version", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_RequestsCandidateIdentityFieldsForWindchillPartRelationship()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which Codebeamer requirements relate to Windchill Part OR:wt.part.WTPart:1717121?"),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+        var expectedFieldIds = new[]
+        {
+            "windchill.part.identity",
+            "codebeamer.requirement.requirement-id",
+            "requirement.native-id",
+            "requirement.title"
+        };
+
+        Assert.Equal(
+            expectedFieldIds.Order(StringComparer.Ordinal),
+            workload.FieldIds.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Interpret_PreservesExplicitWindchillFieldsInCodebeamerCandidateQuestion()
+    {
+        const string question =
+            "For Windchill Part number `0000003874`, report the exact part number and revision alongside every supplied Codebeamer Requirement ID and title. Cite every value. Treat the number only as a Windchill selector; state that this does not prove an individual Part-to-Requirement assignment.";
+
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.number", workload.FieldIds);
+        Assert.Contains("windchill.part.revision", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.requirement-id", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.value", workload.FieldIds);
+        Assert.DoesNotContain("windchill.requirement.requirement-id", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_KeepsCandidateSummaryFieldsNarrowForWindchillRelationship()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize all Codebeamer Requirement candidates in scope for OR:wt.part.WTPart:1717121, with exact IDs and titles, citations, and the assumed-scope caveat."),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.Contains("requirement.native-id", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("codebeamer.requirement.requirement-id", workload.FieldIds);
+        Assert.DoesNotContain("requirement.status", workload.FieldIds);
+        Assert.DoesNotContain("codebeamer.requirement.priority", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesCodebeamerProjectAndTrackerValueGroups()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which Codebeamer project and tracker values are present for the supplied candidates? Cite each candidate’s available values."),
+            RequestContext());
+
+        Assert.Equal(
+            new[]
+            {
+                "codebeamer.requirement.project-id",
+                "codebeamer.requirement.project-name",
+                "codebeamer.requirement.tracker-id",
+                "codebeamer.requirement.tracker-name"
+            }.Order(StringComparer.Ordinal),
+            result.WorkloadPlan.FieldIds.Order(StringComparer.Ordinal));
+        Assert.Equal(["codebeamer"], result.WorkloadPlan.SourceApplications);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesGenericRequirementCandidateIdAndTitleRequests()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Does the accepted investigation support reporting both an ID and a title for every supplied candidate? Assess each field per candidate and cite it."),
+            RequestContext());
+
+        Assert.Contains("requirement.native-id", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.requirement-id", result.WorkloadPlan.FieldIds);
+        Assert.Contains("requirement.title", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_ResolvesCodebeamerNativeCandidateIdsToSourceFactFields()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What native IDs are present for every supplied Codebeamer Requirement candidate? Cite each ID; do not compare IDs across systems."),
+            RequestContext());
+
+        Assert.Contains("requirement.native-id", result.WorkloadPlan.FieldIds);
+        Assert.Contains("codebeamer.requirement.requirement-id", result.WorkloadPlan.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_PlansUriIndependentCodebeamerCandidateScopeNarrowly()
+    {
+        const string question =
+            "If Windchill and Codebeamer URI values are missing or conflict, does that change this field-wired candidate scope? Report the candidates and distinguish ordinary URI facts from relationship evidence.";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Equal(
+            new[]
+            {
+                "codebeamer.requirement.requirement-id",
+                "requirement.native-id",
+                "requirement.title"
+            }.Order(StringComparer.Ordinal),
+            workload.FieldIds.Order(StringComparer.Ordinal));
+        Assert.Equal([QuestionWorkloadCategory.ExactStructuredFact], workload.Categories);
+        Assert.True(workload.IsExactStructuredFactOnly);
+    }
+
+    [Fact]
+    public void Interpret_PlansCompleteCodebeamerCandidateAttributesWithoutBroadEvidence()
+    {
+        const string question =
+            "Give a complete evidence-based account of all supplied Codebeamer Requirement candidates and their available attributes—including project, tracker, category, severity, version, and stale status. Preserve exact values and provenance, and state the assumed-scope limitations.";
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+        var expectedFieldIds = new[]
+        {
+            "requirement.native-id",
+            "requirement.title",
+            "requirement.status",
+            "requirement.description",
+            "codebeamer.requirement.priority",
+            "codebeamer.requirement.requirement-id",
+            "codebeamer.requirement.version",
+            "codebeamer.requirement.project-id",
+            "codebeamer.requirement.project-name",
+            "codebeamer.requirement.tracker-id",
+            "codebeamer.requirement.tracker-name",
+            "codebeamer.requirement.catalog-revision",
+            "codebeamer.requirement.catalog-status",
+            "codebeamer.requirement.categories",
+            "codebeamer.requirement.child-names",
+            "codebeamer.requirement.severities",
+            "codebeamer.requirement.source-execution-id",
+            "codebeamer.requirement.stale"
+        };
+
+        Assert.Equal(
+            expectedFieldIds.Order(StringComparer.Ordinal),
+            workload.FieldIds.Order(StringComparer.Ordinal));
+        Assert.Equal([QuestionWorkloadCategory.ExactStructuredFact], workload.Categories);
+        Assert.True(workload.IsExactStructuredFactOnly);
+    }
+
+    [Theory]
+    [InlineData("Which exact URI evidence connects Windchill Part OR:wt.part.WTPart:1717121 to Codebeamer?")]
+    [InlineData("A Codebeamer Requirement references the Windchill URI through OSLC trace links and external references.")]
+    [InlineData("Compare the exact-URI Requirement links for Windchill Parts OR:wt.part.WTPart:1717121 and 0000003874.")]
+    [InlineData("Summarize the verified Windchill-to-Codebeamer Requirement link for Part OR:wt.part.WTPart:1717121.")]
+    [InlineData("Give a complete account of all Codebeamer Requirements linked to the two Windchill Parts.")]
+    [InlineData("Summarize all Codebeamer Requirement candidates in scope for OR:wt.part.WTPart:1717121, with exact IDs and titles, citations, and the assumed-scope caveat.")]
+    public void Interpret_PlansWindchillCodebeamerRelationshipAcrossQuestionPhrasings(string question)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("windchill", workload.SourceApplications);
+        Assert.Contains("codebeamer", workload.SourceApplications);
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.Contains("requirement.native-id", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+    }
+
+    [Fact]
+    public void Interpret_AddsOnlyRequestedCodebeamerStatusForWindchillRelationship()
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the status of the requirements linked to Windchill Part OR:wt.part.WTPart:1717121?"),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains("requirement.native-id", workload.FieldIds);
+        Assert.Contains("requirement.status", workload.FieldIds);
+        Assert.Contains("requirement.title", workload.FieldIds);
+        Assert.Contains("windchill.part.identity", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.native-id", workload.FieldIds);
+        Assert.DoesNotContain("windchill.part.number", workload.FieldIds);
+        Assert.DoesNotContain("requirement.description", workload.FieldIds);
+        Assert.DoesNotContain("codebeamer.requirement.priority", workload.FieldIds);
+        Assert.Contains("windchill", workload.SourceApplications);
+        Assert.Contains("codebeamer", workload.SourceApplications);
     }
 
     [Fact]

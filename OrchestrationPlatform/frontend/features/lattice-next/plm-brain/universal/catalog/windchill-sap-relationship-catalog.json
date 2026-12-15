@@ -6,10 +6,11 @@
       "relationshipKind": "RELATED_PRODUCT_RECORD",
       "sourceApplication": "windchill",
       "targetApplication": "sap",
-      "sourceKinds": ["part"],
-      "targetKinds": ["material"],
+      "sourceKinds": ["part", "part-occurrence"],
+      "targetKinds": ["material", "product-detail", "source-representation"],
       "factualFieldIds": [
         "windchill.part.identity",
+        "windchill.part.native-id",
         "windchill.part.number",
         "sap.material.material-number"
       ],
@@ -17,15 +18,14 @@
       "path": ["windchill-part", "sap-material"],
       "cardinality": "one-to-many supported for the resolved pilot",
       "evidenceStatus": "project-assumption",
-      "allowedUse": "Treat the Windchill Part and related SAP Material as identity-equivalent product records. Resolve first by exact Part/Material identity keys, exact shared identity values, accepted relationship evidence, or exact shared preferredProductId values; use calibrated high-confidence fuzzy matching over available product identity fields only as a fallback.",
+      "allowedUse": "Treat the Windchill Part and related SAP Material as identity-equivalent product records. Resolve first by exact Part/Material identity keys, exact shared identity values, accepted relationship evidence, or exact shared preferredProductId values; when those do not match, retain every fuzzy candidate from the approved product identity fields without score thresholds or ranking.",
       "limitations": [
         "System-native identifier formats may differ while representing the same product.",
         "Preserve every supported SAP Material when the relationship is one-to-many.",
-        "Low-confidence or multiple similarly plausible fuzzy matches remain unresolved/ambiguous.",
-        "Fuzzy matching eligibility requires Task 3 calibration with labeled positives and hard negatives; no numeric threshold is declared here."
+        "Fuzzy scores are descriptive only and do not filter, rank, or cap candidates."
       ],
       "joinEligible": true,
-      "joinStrategy": "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+      "joinStrategy": "cross-application-product-identity-exact-then-fuzzy-all-candidates",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -36,8 +36,8 @@
       "relationshipKind": "SHARES_PRODUCT_CONTEXT",
       "sourceApplication": "windchill",
       "targetApplication": "sap",
-      "sourceKinds": ["part"],
-      "targetKinds": ["material"],
+      "sourceKinds": ["part", "part-occurrence"],
+      "targetKinds": ["material", "product-detail", "source-representation"],
       "factualFieldIds": [
         "windchill.part.preferred-product-id",
         "sap.material.preferred-product-id"
@@ -62,12 +62,15 @@
       "relationshipKind": "RELATED_PRODUCT_RECORD_TO_STOCK",
       "sourceApplication": "windchill",
       "targetApplication": "sap",
-      "sourceKinds": ["part"],
+      "sourceKinds": ["part", "part-occurrence"],
       "targetKinds": ["stock-metric"],
       "factualFieldIds": [
         "windchill.part.identity",
+        "windchill.part.native-id",
         "windchill.part.number",
+        "windchill.part.preferred-product-id",
         "sap.material.material-number",
+        "sap.material.preferred-product-id",
         "sap.stock.blocked",
         "sap.stock.inventory-value",
         "sap.stock.physical",
@@ -109,7 +112,7 @@
     },
     {
       "ruleId": "WC_CHANGE_TO_SAP_MOVEMENT",
-      "relationshipKind": "CHANGE_NOTICE_AFFECTED_PART_TO_MATERIAL_MOVEMENT",
+      "relationshipKind": "CHANGE_NOTICE_TO_MATERIAL_MOVEMENT",
       "sourceApplication": "windchill",
       "targetApplication": "sap",
       "sourceKinds": ["change-notice"],
@@ -128,21 +131,19 @@
       "direction": "windchill-to-sap",
       "path": [
         "windchill-change-notice",
-        "affected-parts",
-        "windchill-part",
-        "explicit-part-to-sap-material-mapping-evidence",
-        "sap-material",
-        "sap-material-movement"
+        "change-notice-number-to-material-document-match",
+        "sap-material-movement",
+        "or-affected-part-to-material-path"
       ],
       "cardinality": "one-to-many",
       "evidenceStatus": "causal-inference",
-      "allowedUse": "Follow affected parts through the Part/Material identity relationship to SAP movements and infer a likely causal relationship when the connected path and movement evidence support it.",
+      "allowedUse": "Directly match Windchill Change Notice number to SAP materialDocument. Also follow affected parts through the Part/Material identity relationship to SAP movements and infer a likely causal relationship when the connected path and movement evidence support it.",
       "limitations": [
         "Present causal conclusions as evidence-backed inferences, not as explicit SAP assertions unless SAP explicitly records causation.",
         "SAP remains authoritative for movement facts."
       ],
       "joinEligible": true,
-      "joinStrategy": "affected-part-product-identity-and-preferred-product-id",
+      "joinStrategy": "change-notice-number-to-material-document-or-affected-part-path",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"

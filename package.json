@@ -1,5 +1,6 @@
 {
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.5"
+    "@tailwindcss/postcss": "^4.3.5",
+    "shadcn": "^4.24.1"
   }
 }

@@ -120,6 +120,53 @@ describe("resolveWindchillSapFactScope", () => {
     );
   });
 
+  it("maps the registered Windchill Part identity fields to SAP Material identity", () => {
+    const part = entity("windchill:part-1", "windchill", "part", {});
+    const material = entity("sap:material-1", "sap", "material", {
+      materialNumber: "0000003874",
+    });
+
+    const result = resolveWindchillSapFactScope(
+      [part, material],
+      [
+        fact(
+          part,
+          "windchill.part.identity",
+          "requirements.part.id",
+          "0000003874",
+        ),
+        fact(
+          part,
+          "windchill.part.native-id",
+          "versions.partId",
+          "0000003874",
+        ),
+        fact(
+          material,
+          "sap.material.material-number",
+          "materialNumber",
+          "0000003874",
+        ),
+      ],
+      plan,
+    );
+
+    expect(result.targetEntityIds).toEqual(["sap:material-1"]);
+    expect(result.matches[0]).toMatchObject({
+      sourceEntityId: "windchill:part-1",
+      targetEntityId: "sap:material-1",
+      sourceFieldPath: "requirements.part.id",
+      targetFieldPath: "materialNumber",
+      sourceValue: "0000003874",
+      targetValue: "0000003874",
+      matchMethod: "identity-exact",
+    });
+    expect(result.matches[0].sourceEvidenceIds).toEqual(expect.arrayContaining([
+      "evidence:windchill:part-1:windchill.part.identity",
+      "evidence:windchill:part-1:windchill.part.native-id",
+    ]));
+  });
+
   it("does not authorize an exact identity pair without source and target evidence", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "PUMP-100",
@@ -152,15 +199,7 @@ describe("resolveWindchillSapFactScope", () => {
         fact(part, "windchill.part.preferred-product-id", "preferredProductId", "PRODUCT-77"),
         fact(material, "sap.material.preferred-product-id", "preferredProductId", "PRODUCT-77"),
       ],
-      {
-        ...plan,
-        fuzzyCalibration: {
-          algorithm: "normalized-levenshtein-v1",
-          acceptanceThreshold: 0.99,
-          ambiguityMargin: 0.01,
-          datasetVersion: "calibration-v1",
-        },
-      },
+      plan,
     );
 
     expect(result.targetEntityIds).toEqual(["sap:material-1"]);
@@ -173,7 +212,7 @@ describe("resolveWindchillSapFactScope", () => {
     });
   });
 
-  it("accepts a high-confidence fuzzy identity match only with supplied calibration", () => {
+  it("maps differing Part and Material identifiers without a score threshold", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "PUMP-1001",
     });
@@ -187,12 +226,6 @@ describe("resolveWindchillSapFactScope", () => {
 
     const result = resolveWindchillSapFactScope([part, material], facts, {
       ...plan,
-      fuzzyCalibration: {
-        algorithm: "normalized-levenshtein-v1",
-        acceptanceThreshold: 0.85,
-        ambiguityMargin: 0.05,
-        datasetVersion: "labeled-product-identities-v1",
-      },
     });
 
     expect(result.targetEntityIds).toEqual(["sap:material-1"]);
@@ -201,7 +234,7 @@ describe("resolveWindchillSapFactScope", () => {
       targetFieldPath: "materialNumber",
       sourceValue: "PUMP-1001",
       targetValue: "PUMP-1002",
-      matchMethod: "fuzzy-high-confidence",
+      matchMethod: "fuzzy-field-mapping",
       fuzzyScore: expect.any(Number),
     });
     expect(result.matches[0].fuzzyScore).toBeCloseTo(8 / 9);
@@ -214,46 +247,68 @@ describe("resolveWindchillSapFactScope", () => {
     });
   });
 
-  it("keeps fuzzy scores diagnostic when no calibration record is supplied", () => {
+  it("retains every fuzzy target, including low-similarity candidates", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "PUMP-1001",
     });
     const material = entity("sap:material-1", "sap", "material", {
       materialNumber: "PUMP-1002",
     });
+    const unrelatedMaterial = entity("sap:material-2", "sap", "material", {
+      materialNumber: "MOTOR-9000",
+    });
+    const facts = [
+      fact(part, "windchill.part.number", "requirements.part.number", "PUMP-1001"),
+      fact(material, "sap.material.material-number", "materialNumber", "PUMP-1002"),
+      fact(
+        unrelatedMaterial,
+        "sap.material.material-number",
+        "materialNumber",
+        "MOTOR-9000",
+      ),
+    ];
 
-    const result = resolveWindchillSapFactScope([part, material], [], plan);
+    const result = resolveWindchillSapFactScope(
+      [part, unrelatedMaterial, material],
+      facts,
+      plan,
+    );
 
-    expect(result.targetEntityIds).toEqual([]);
-    expect(result.resolutionState).toBe("unresolved");
-    expect(result.fuzzyCandidates).toHaveLength(1);
-    expect(result.fuzzyCandidates[0].score).toBeCloseTo(8 / 9);
+    expect(result.targetEntityIds).toEqual(["sap:material-1", "sap:material-2"]);
+    expect(result.candidateEntityIds).toEqual(["sap:material-1", "sap:material-2"]);
+    expect(result.resolutionState).toBe("resolved");
+    expect(result.fuzzyCandidates).toHaveLength(2);
+    expect(result.fuzzyCandidates.map((candidate) => candidate.targetEntityId)).toEqual([
+      "sap:material-2",
+      "sap:material-1",
+    ]);
+    expect(result.matches.map((match) => match.matchMethod)).toEqual([
+      "fuzzy-field-mapping",
+      "fuzzy-field-mapping",
+    ]);
   });
 
-  it("leaves a low-confidence hard negative unresolved", () => {
+  it("does not suppress a low-similarity Part-to-Material field mapping", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "MOTOR-17",
     });
     const material = entity("sap:material-1", "sap", "material", {
       materialNumber: "PUMP-42",
     });
+    const facts = [
+      fact(part, "windchill.part.number", "requirements.part.number", "MOTOR-17"),
+      fact(material, "sap.material.material-number", "materialNumber", "PUMP-42"),
+    ];
 
-    const result = resolveWindchillSapFactScope([part, material], [], {
-      ...plan,
-      fuzzyCalibration: {
-        algorithm: "normalized-levenshtein-v1",
-        acceptanceThreshold: 0.9,
-        ambiguityMargin: 0.05,
-        datasetVersion: "labeled-product-identities-v1",
-      },
-    });
+    const result = resolveWindchillSapFactScope([part, material], facts, plan);
 
-    expect(result.targetEntityIds).toEqual([]);
-    expect(result.resolutionState).toBe("unresolved");
+    expect(result.targetEntityIds).toEqual(["sap:material-1"]);
+    expect(result.resolutionState).toBe("resolved");
     expect(result.fuzzyCandidates[0].score).toBeLessThan(0.9);
+    expect(result.matches[0].matchMethod).toBe("fuzzy-field-mapping");
   });
 
-  it("reports similarly plausible fuzzy targets as ambiguous without selecting either", () => {
+  it("preserves every competing fuzzy target without ranking or selecting one", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "BRACKET-100",
     });
@@ -263,19 +318,18 @@ describe("resolveWindchillSapFactScope", () => {
     const second = entity("sap:material-2", "sap", "material", {
       materialNumber: "BRACKET-102",
     });
+    const facts = [
+      fact(part, "windchill.part.number", "requirements.part.number", "BRACKET-100"),
+      fact(first, "sap.material.material-number", "materialNumber", "BRACKET-101"),
+      fact(second, "sap.material.material-number", "materialNumber", "BRACKET-102"),
+    ];
 
-    const result = resolveWindchillSapFactScope([part, first, second], [], {
-      ...plan,
-      fuzzyCalibration: {
-        algorithm: "normalized-levenshtein-v1",
-        acceptanceThreshold: 0.85,
-        ambiguityMargin: 0.02,
-        datasetVersion: "labeled-product-identities-v1",
-      },
-    });
+    const result = resolveWindchillSapFactScope([part, first, second], facts, plan);
 
-    expect(result.targetEntityIds).toEqual([]);
-    expect(result.resolutionState).toBe("ambiguous");
+    expect(result.targetEntityIds).toEqual(["sap:material-1", "sap:material-2"]);
+    expect(result.resolutionState).toBe("resolved");
+    expect(result.candidateEntityIds).toEqual(["sap:material-1", "sap:material-2"]);
+    expect(result.matches).toHaveLength(2);
     expect(result.fuzzyCandidates.map((candidate) => candidate.targetEntityId)).toEqual([
       "sap:material-1",
       "sap:material-2",

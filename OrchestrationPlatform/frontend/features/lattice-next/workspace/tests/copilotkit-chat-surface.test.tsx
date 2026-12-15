@@ -4,6 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotCitation, CopilotAnswer } from "../../copilot/contracts";
 import type { InvestigationReviewCue } from "../../copilot/review-cues";
+import AIChat, { createThinkingLabelCycle } from "@/components/kokonutui/ai-chat";
+import type { AIChatProps } from "@/components/kokonutui/ai-chat";
 
 const mocks = vi.hoisted(() => ({
   providerProps: undefined as Record<string, unknown> | undefined,
@@ -15,9 +17,25 @@ const mocks = vi.hoisted(() => ({
   inputProps: undefined as Record<string, unknown> | undefined,
   cursorProps: undefined as Record<string, unknown> | undefined,
   assistantMessage: undefined as React.ComponentType<{ message: Record<string, unknown> }> | undefined,
+  userMessage: undefined as React.ComponentType<Record<string, unknown>> | undefined,
+  editMessageHandler: undefined as ((props: { message: Record<string, unknown> }) => void) | undefined,
+  aiChatProps: undefined as AIChatProps | undefined,
+  submitMessage: undefined as ReturnType<typeof vi.fn> | undefined,
+  stopGeneration: undefined as ReturnType<typeof vi.fn> | undefined,
   agent: undefined as { messages: Array<{ id: string; role: string }>; isRunning?: boolean } | undefined,
   copilotkit: undefined as { runAgent: ReturnType<typeof vi.fn> } | undefined,
 }));
+
+vi.mock("@/components/kokonutui/ai-chat", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/kokonutui/ai-chat")>();
+  return {
+    ...actual,
+    default: (props: AIChatProps) => {
+      mocks.aiChatProps = props;
+      return React.createElement(actual.default, props);
+    },
+  };
+});
 
 vi.mock("@copilotkit/react-core/v2", () => {
   const MockCopilotKitProvider = ({
@@ -28,25 +46,57 @@ vi.mock("@copilotkit/react-core/v2", () => {
     return <div>{children}</div>;
   };
 
+  const MockUserMessage = ({
+    message,
+    onEditMessage,
+  }: {
+    message: Record<string, unknown>;
+    onEditMessage?: (props: { message: Record<string, unknown> }) => void;
+  }) => {
+    mocks.editMessageHandler = onEditMessage;
+    return (
+      <div>
+        <p>{typeof message.content === "string" ? message.content : ""}</p>
+        <div>
+          <button type="button" aria-label="Copy message">Copy</button>
+          {onEditMessage ? (
+            <button
+              type="button"
+              aria-label="Edit message"
+              onClick={() => onEditMessage({ message })}
+            >
+              Edit
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
   const MockMessageView = ({
     assistantMessage: AssistantMessage,
+    userMessage: UserMessage,
     cursor: Cursor,
     messages,
     isRunning,
   }: {
     assistantMessage?: React.ComponentType<{ message: Record<string, unknown> }>;
+    userMessage?: React.ComponentType<Record<string, unknown>>;
     cursor?: React.ComponentType<Record<string, unknown>>;
     messages?: Array<Record<string, unknown>>;
     isRunning?: boolean;
   }) => {
     mocks.assistantMessage = AssistantMessage;
+    mocks.userMessage = UserMessage;
     return (
       <div>
         {messages?.map((message, index) => {
           if (message.role === "assistant" && AssistantMessage)
             return <AssistantMessage key={index} message={message} />;
           if (message.role === "user" && typeof message.content === "string")
-            return <p key={index}>{message.content}</p>;
+          return UserMessage
+            ? <UserMessage key={index} message={message} />
+            : <p key={index}>{message.content}</p>;
           return null;
         })}
         {isRunning && Cursor ? <Cursor /> : null}
@@ -120,6 +170,8 @@ vi.mock("@copilotkit/react-core/v2", () => {
         isRunning={mocks.isRunning}
         isConnecting={mocks.isConnecting}
         hasExplicitThreadId={Boolean(props.threadId)}
+        onSubmitMessage={mocks.submitMessage}
+        onStop={mocks.stopGeneration}
       />
     ) : null;
   };
@@ -129,6 +181,14 @@ vi.mock("@copilotkit/react-core/v2", () => {
     CopilotKitProvider: MockCopilotKitProvider,
     CopilotChat: MockCopilotChat,
     CopilotChatMessageView: MockMessageView,
+    CopilotChatUserMessage: MockUserMessage,
+    contentToText: (content: string | Array<{ type: string; text?: string }>) =>
+      typeof content === "string"
+        ? content
+        : content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text ?? "")
+            .join(""),
     CopilotChatAssistantMessage: {
       MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
     },
@@ -152,8 +212,12 @@ import {
   CopilotKitRetryControl,
   LatticeAssistantMessage,
   filterUnparsedAssistantMessages,
+  getKokonutChatStatus,
   getValidatedAnswerContext,
+  openAnswerSupport,
+  prefillComposerFromUserMessage,
   reportLatestValidatedAnswerContext,
+  toggleAnswerFeedback,
 } from "../CopilotKitChatSurface";
 
 const citation: CopilotCitation = {
@@ -202,6 +266,7 @@ const defaultProps = {
   snapshotRevision: 42,
   threadId: "thread-7",
   isArchived: false,
+  sourceApplications: ["windchill", "sap"] as const,
   cues: [cue],
   onAnswerContextAvailable: vi.fn(),
   onCitationSelect: vi.fn(),
@@ -226,6 +291,11 @@ describe("CopilotKit investigation chat surface", () => {
     mocks.inputProps = undefined;
     mocks.cursorProps = undefined;
     mocks.assistantMessage = undefined;
+    mocks.userMessage = undefined;
+    mocks.editMessageHandler = undefined;
+    mocks.aiChatProps = undefined;
+    mocks.submitMessage = vi.fn();
+    mocks.stopGeneration = vi.fn();
     mocks.agent = {
       messages: [{ id: "user-current", role: "user" }],
     };
@@ -260,26 +330,61 @@ describe("CopilotKit investigation chat surface", () => {
     expect(messageFilter(messages)).toEqual([messages[2]]);
   });
 
-  it("shows the Lattice welcome for an empty selected thread after its initial connection", () => {
-    const markup = renderSurface();
-    const welcomeClassName =
-      markup.match(/<section class="([^"]*lattice-copilot-welcome[^"]*)"/)?.[1] ?? "";
+  it("shows starter prompts only for applications represented in the active investigation", () => {
+    const markup = renderSurface({
+      sourceApplications: ["windchill", "sap"],
+    });
 
-    expect(markup).toContain("Grounded in this investigation");
-    expect(markup).toContain("Ask about the selected evidence");
-    expect(welcomeClassName).toContain("flex-1");
-    expect(welcomeClassName).toContain("min-h-0");
-    expect(welcomeClassName).not.toContain("overflow-y-auto");
-    expect(markup).toContain("lattice-copilot-welcome-input");
-    expect(markup).toContain(
-      '.lattice-copilot-welcome-input [class*="max-w-3xl"] {\n          width: 100%;\n          min-width: 0;',
-    );
-    expect(markup).toContain(
-      ".lattice-copilot-welcome {\n          justify-content: safe center;\n          overflow-y: auto;",
-    );
-    expect(markup).toContain("justify-content: safe center;");
+    expect(markup).toContain("What can I help with?");
+    expect(markup).toContain("What Windchill parts or changes are in this investigation?");
+    expect(markup).toContain("Which SAP materials or operational details are in this investigation?");
+    expect(markup).not.toContain("What Configit configuration data is connected to this investigation?");
     expect(markup).toContain("<textarea");
-    expect(markup).not.toContain("Try asking");
+  });
+
+  it("shows at most three distinct non-empty follow-ups from the latest validated answer", () => {
+    mocks.messages = [{
+      id: "assistant-followups",
+      role: "assistant",
+      content: answer.answer,
+      metadata: {
+        latticeAnswer: {
+          ...answer,
+          followUpQuestions: ["Which record supports this?", " ", "Which record supports this?", "What changed?", "What else is connected?", "Show another detail."],
+        },
+      },
+    }];
+
+    const markup = renderSurface();
+
+    expect(markup).toContain('aria-label="Follow-up suggestions"');
+    expect(markup).toContain("Which record supports this?");
+    expect(markup).toContain("What changed?");
+    expect(markup).toContain("What else is connected?");
+    expect(markup).not.toContain("Show another detail.");
+    expect(markup).not.toMatch(/<button[^>]*>\s*<\/button>/);
+  });
+
+  it("uses the latest validated answer for follow-ups when a user message trails it", () => {
+    mocks.messages = [
+      {
+        id: "assistant-followups",
+        role: "assistant",
+        content: answer.answer,
+        metadata: {
+          latticeAnswer: {
+            ...answer,
+            followUpQuestions: ["Which record supports this?"],
+          },
+        },
+      },
+      { id: "user-latest", role: "user", content: "What else should I check?" },
+    ];
+
+    const markup = renderSurface();
+
+    expect(markup).toContain('aria-label="Follow-up suggestions"');
+    expect(markup).toContain("Which record supports this?");
   });
 
   it("keeps the Lattice welcome hidden while an empty selected thread is connecting", () => {
@@ -300,16 +405,112 @@ describe("CopilotKit investigation chat surface", () => {
     const markup = renderSurface();
 
     expect(markup).toContain("What changed?");
-    expect(markup).toContain(
-      'class="lattice-copilot-message-content flex min-h-0 flex-1 flex-col justify-end"',
-    );
-    expect(markup).toContain(
-      'div:has(> [data-testid="copilot-scroll-content"])',
-    );
-    expect(markup).toContain(
-      '[data-testid="copilot-chat"] > div > div:has([data-testid="copilot-scroll-content"])',
-    );
+    expect(markup).toContain('data-state="ready"');
+    expect(markup).toContain("lattice-kokonut-user-bubble");
+    expect(markup).toContain("lattice-kokonut-composer");
     expect(markup).not.toContain("Grounded in this investigation");
+  });
+
+  it("renders restored Copilot messages in Kokonut UI and forwards sends to CopilotKit", () => {
+    mocks.messages = [
+      { id: "user-1", role: "user", content: "What changed?" },
+      {
+        id: "assistant-1",
+        role: "assistant",
+        content: "Raw response with hidden evidence details.",
+        metadata: { latticeAnswer: answer },
+      },
+    ];
+
+    const markup = renderSurface();
+
+    expect(mocks.aiChatProps?.messages).toEqual([
+      { id: "user-1", role: "user", text: "What changed?" },
+      { id: "assistant-1", role: "assistant", text: answer.answer },
+    ]);
+    expect(mocks.aiChatProps?.status).toBe("ready");
+    expect(markup).toContain("What changed?");
+    expect(markup).toContain(answer.answer);
+    expect(markup).toContain('aria-label="Ask about this investigation"');
+    expect(markup).not.toContain("Raw response with hidden evidence details.");
+    expect(markup).not.toContain("Saturday in Seoul");
+    expect(mocks.aiChatProps?.onSend).toBeTypeOf("function");
+
+    mocks.aiChatProps?.onSend?.("Follow up");
+
+    expect(mocks.submitMessage).toHaveBeenCalledWith("Follow up");
+    expect(mocks.aiChatProps?.onStop).toBe(mocks.stopGeneration);
+  });
+
+  it("maps Copilot request state to Kokonut's submitted and streaming states", () => {
+    expect(getKokonutChatStatus(false, false)).toBe("ready");
+    expect(getKokonutChatStatus(false, true)).toBe("ready");
+    expect(getKokonutChatStatus(true, false)).toBe("submitted");
+    expect(getKokonutChatStatus(true, true)).toBe("streaming");
+  });
+
+  it("shows Kokonut thinking while a streaming answer is still withheld from the visible thread", () => {
+    const markup = renderToStaticMarkup(
+      <AIChat
+        messages={[{ id: "user-1", role: "user", text: "What changed?" }]}
+        status="streaming"
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Thinking"');
+    expect(markup).toMatch(/<span[^>]*aria-hidden="true"[^>]*>Thinking<\/span>/);
+  });
+
+  it("creates a shuffled thinking-label cycle with every label exactly once", () => {
+    const labels = [
+      "Thinking",
+      "Considering",
+      "Exploring",
+      "Working",
+      "Composing",
+      "Formulating",
+      "Putting it together",
+    ];
+    const firstCycle = createThinkingLabelCycle(() => 0);
+    const secondCycle = createThinkingLabelCycle(() => 0.99);
+
+    expect(firstCycle[0]).toBe("Thinking");
+    expect(firstCycle).toHaveLength(labels.length);
+    expect(new Set(firstCycle)).toEqual(new Set(labels));
+    expect(secondCycle).not.toEqual(firstCycle);
+  });
+
+  it("advances the thinking label every 2300 ms and stops after cleanup", async () => {
+    vi.useFakeTimers();
+    let cleanup: (() => void) | undefined;
+
+    try {
+      const aiChatModule = await vi.importActual<typeof import("@/components/kokonutui/ai-chat")>(
+        "@/components/kokonutui/ai-chat",
+      );
+      const scheduleThinkingLabelCycle = Reflect.get(
+        aiChatModule,
+        "scheduleThinkingLabelCycle",
+      ) as ((onAdvance: () => void) => () => void) | undefined;
+      expect(scheduleThinkingLabelCycle).toBeTypeOf("function");
+      if (!scheduleThinkingLabelCycle) return;
+
+      const onAdvance = vi.fn();
+      cleanup = scheduleThinkingLabelCycle(onAdvance);
+
+      vi.advanceTimersByTime(2299);
+      expect(onAdvance).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onAdvance).toHaveBeenCalledTimes(1);
+
+      cleanup();
+      cleanup = undefined;
+      vi.advanceTimersByTime(2300);
+      expect(onAdvance).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup?.();
+      vi.useRealTimers();
+    }
   });
 
   it("renders_the_answer_as_the_primary_narrative_without_duplicate_details", () => {
@@ -364,6 +565,92 @@ describe("CopilotKit investigation chat surface", () => {
     expect(assistantMarkup).not.toContain('aria-label="Recommendations"');
     expect(assistantMarkup).not.toContain('aria-label="Citations"');
     expect(assistantMarkup).not.toContain('aria-label="Uncertainties"');
+  });
+
+  it("renders copy and edit controls beneath each user question", () => {
+    mocks.messages = [{
+      id: "user-1",
+      role: "user",
+      content: "What changed?",
+    }];
+
+    const markup = renderSurface();
+
+    expect(markup).toContain("What changed?");
+    expect(markup).toContain('aria-label="Copy message"');
+    expect(markup).toContain('aria-label="Edit message"');
+    const copyAction =
+      markup.match(/<button(?=[^>]*aria-label="Copy message")[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+    const editAction =
+      markup.match(/<button(?=[^>]*aria-label="Edit message")[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(copyAction).toContain("rounded-full");
+    expect(copyAction).toContain("dark:hover:bg-zinc-800");
+    expect(copyAction).toContain("min-h-11");
+    expect(copyAction).toContain("min-w-11");
+    expect(copyAction).toContain(">Copy</span>");
+    expect(copyAction).not.toContain('title="Copy message"');
+    expect(editAction).toContain("rounded-full");
+    expect(editAction).toContain("dark:hover:bg-zinc-800");
+    expect(editAction).toContain("min-h-11");
+    expect(editAction).toContain("min-w-11");
+    expect(editAction).toContain(">Edit</span>");
+    expect(editAction).not.toContain('title="Edit message"');
+    expect(mocks.aiChatProps?.renderUserActions).toBeTypeOf("function");
+  });
+
+  it("prefills the composer with the selected user question for editing", () => {
+    const setComposerText = vi.fn();
+
+    prefillComposerFromUserMessage(
+      { content: "What changed?" },
+      setComposerText,
+    );
+
+    expect(setComposerText).toHaveBeenCalledWith("What changed?");
+  });
+
+  it("opens cited evidence for the answer in the existing support panel", () => {
+    const onCitationSelect = vi.fn();
+    const answerContext = { messageId: "assistant-1", answer };
+
+    openAnswerSupport(answerContext, onCitationSelect);
+
+    expect(onCitationSelect).toHaveBeenCalledWith({
+      ...answerContext,
+      citation: entityCitation,
+    });
+  });
+
+  it("toggles answer feedback off when the selected reaction is pressed again", () => {
+    expect(toggleAnswerFeedback(undefined, "helpful")).toBe("helpful");
+    expect(toggleAnswerFeedback("helpful", "helpful")).toBeUndefined();
+    expect(toggleAnswerFeedback("helpful", "not-helpful")).toBe("not-helpful");
+  });
+
+  it("keeps citations out of answer text and provides answer action controls", () => {
+    const answerWithCitationMarker = {
+      ...answer,
+      answer: "The inspection passed (cite:entity:entity%3A1).",
+    };
+    mocks.messages = [{
+      id: "assistant-cited",
+      role: "assistant",
+      content: answerWithCitationMarker.answer,
+      metadata: { latticeAnswer: answerWithCitationMarker },
+    }];
+
+    const markup = renderSurface();
+    const assistantMarkup =
+      markup.match(/<article class="lattice-assistant-message[^"]*">[\s\S]*?<\/article>/)?.[0] ?? "";
+
+    expect(assistantMarkup).toContain("The inspection passed.");
+    expect(assistantMarkup).not.toContain("cite:entity:entity%3A1");
+    expect(assistantMarkup).not.toContain("Gearbox inspection record");
+    expect(assistantMarkup).not.toMatch(/<a(?:\s|>)/);
+    expect(markup).toContain('aria-label="Good reply"');
+    expect(markup).toContain('aria-label="Bad reply"');
+    expect(markup).toContain('aria-label="Open cited evidence"');
+    expect(markup).not.toContain('aria-label="Retry"');
   });
 
   it("keeps_answer_copy_left_aligned", () => {
@@ -427,11 +714,15 @@ describe("CopilotKit investigation chat surface", () => {
 
   it("keeps the assistant message slot stable when citation handlers change", () => {
     renderSurface();
-    const firstAssistantMessage = mocks.assistantMessage;
+    const firstAssistantContent = mocks.aiChatProps?.renderAssistantContent;
+    const firstAssistantActions = mocks.aiChatProps?.renderAssistantActions;
+    const firstUserActions = mocks.aiChatProps?.renderUserActions;
 
     renderSurface({ onCitationSelect: vi.fn() });
 
-    expect(mocks.assistantMessage).toBe(firstAssistantMessage);
+    expect(mocks.aiChatProps?.renderAssistantContent).toBe(firstAssistantContent);
+    expect(mocks.aiChatProps?.renderAssistantActions).toBe(firstAssistantActions);
+    expect(mocks.aiChatProps?.renderUserActions).toBe(firstUserActions);
   });
 
   it("hides unparsed assistant stream messages after submit but keeps restored and validated answers", () => {
@@ -507,12 +798,13 @@ describe("CopilotKit investigation chat surface", () => {
     const markup = renderSurface({ isArchived: true });
 
     expect(markup).toContain("disabled");
-    expect(mocks.inputProps?.textArea).toMatchObject({ disabled: true });
-    expect(mocks.inputProps?.textArea).not.toHaveProperty("maxLength");
+    expect(markup).not.toContain('aria-label="Edit message"');
+    expect(mocks.aiChatProps?.disabled).toBe(true);
+    expect(mocks.aiChatProps?.placeholder).toBe("This investigation is archived");
     expect(mocks.chatProps?.labels).toMatchObject({
       chatInputPlaceholder: "This investigation is archived",
     });
-    expect(mocks.inputProps?.showDisclaimer).toBe(false);
+    expect(markup).not.toContain("Disclaimer");
     expect(markup).not.toContain("Review suggestions");
     expect(markup).not.toContain("Review follow-up suggestions");
     expect(mocks.suggestions).toBeNull();
@@ -525,6 +817,7 @@ describe("CopilotKit investigation chat surface", () => {
 
     expect(markup).not.toContain('class="lattice-thought-line');
     expect(markup).not.toContain('role="status"');
+    expect(markup).toContain('aria-label="Stop response"');
   });
 
   it("reads server failure metadata from the V2 RUN_ERROR event and exposes only a safe message", async () => {
@@ -557,6 +850,31 @@ describe("CopilotKit investigation chat surface", () => {
       requestMayHaveBeenBilled: false,
       validationIssue: "A required citation was missing.",
     });
+  });
+
+  it("clears a previous failure before submitting a new question", () => {
+    renderSurface();
+    const onError = mocks.chatProps?.onError as (event: {
+      error: Error;
+      code: string;
+      context: Record<string, unknown>;
+    }) => void;
+
+    onError({
+      error: new Error("request failed"),
+      code: "agent_run_error_event",
+      context: {
+        event: {
+          type: "RUN_ERROR",
+          metadata: { retryable: false, requestMayHaveBeenBilled: true },
+        },
+      },
+    });
+    defaultProps.onFailure.mockClear();
+    mocks.aiChatProps?.onSend?.("Ask a different question");
+
+    expect(mocks.submitMessage).toHaveBeenCalledWith("Ask a different question");
+    expect(defaultProps.onFailure).toHaveBeenCalledWith(undefined);
     expect(JSON.stringify(defaultProps.onFailure.mock.calls)).not.toContain("subscription token");
   });
 

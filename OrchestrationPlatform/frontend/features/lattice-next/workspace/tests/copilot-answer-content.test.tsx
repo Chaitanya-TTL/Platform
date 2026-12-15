@@ -8,7 +8,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
   },
 }));
 
-import { CopilotAnswerContent, formatAnswerCitations } from "../CopilotAnswerContent";
+import { CopilotAnswerContent, stripValidatedCitationMarkers } from "../CopilotAnswerContent";
 import type { CopilotCitation } from "../../copilot/contracts";
 import ThoughtLine from "../ThoughtLine";
 
@@ -21,17 +21,17 @@ const citations: CopilotCitation[] = [
 ];
 
 describe("Copilot answer content", () => {
-  it("maps only exact citation markers to readable validated labels", () => {
+  it("removes only exact validated citation markers from answer text", () => {
     expect(
-      formatAnswerCitations(
+      stripValidatedCitationMarkers(
         "The record matches (cite:entity:entity%3A1).",
         citations,
       ),
-    ).toBe("The record matches [Bracket \\[assembly\\]](https://lattice.invalid/citation/cite%3Aentity%3Aentity%253A1).");
+    ).toBe("The record matches.");
   });
 
-  it("renders a negative numeric fact with its readable source citation instead of machine IDs", () => {
-    const formatted = formatAnswerCitations(
+  it("keeps exact numeric facts while omitting inline source references", () => {
+    const formatted = stripValidatedCitationMarkers(
       "Accounting line amount: -125.75 USD (cite:source:sap-fact-citation-1)",
       [{
         citationId: "cite:source:sap-fact-citation-1",
@@ -40,14 +40,15 @@ describe("Copilot answer content", () => {
       }],
     );
 
-    expect(formatted).toContain("Accounting line amount: -125.75 USD [SAP SYNTH-SAP-101](");
+    expect(formatted).toBe("Accounting line amount: -125.75 USD");
+    expect(formatted).not.toContain("SAP SYNTH-SAP-101");
     expect(formatted).not.toContain("fact-sap-amount-1");
     expect(formatted).not.toContain("(cite:source:sap-fact-citation-1)");
   });
 
   it("preserves malformed and unmatched citation markers as plain text", () => {
     expect(
-      formatAnswerCitations(
+      stripValidatedCitationMarkers(
         "(cite:entity:unknown) (cite:relationship:entity%3A1) (cite:entity:)",
         citations,
       ),
@@ -57,12 +58,26 @@ describe("Copilot answer content", () => {
   it("renders finalized answer content only once", () => {
     const markup = renderToStaticMarkup(
       <CopilotAnswerContent
-        content="The validated answer."
-        onCitationSelect={vi.fn()}
+        content="The validated answer (cite:entity:entity%3A1)."
+        answerContext={{
+          messageId: "assistant-1",
+          answer: {
+            answer: "The validated answer (cite:entity:entity%3A1).",
+            claims: [],
+            recommendations: [],
+            uncertainties: [],
+            followUpQuestions: [],
+            snapshotRevision: 42,
+            citations,
+          },
+        }}
       />,
     );
 
-    expect(markup.match(/The validated answer\./g)).toHaveLength(1);
+    expect(markup.match(/The validated answer/g)).toHaveLength(1);
+    expect(markup).not.toContain("cite:entity:entity%3A1");
+    expect(markup).not.toContain("<a");
+    expect(markup).not.toContain("<button");
   });
 
   it("renders a readable, accessible working thought line", () => {

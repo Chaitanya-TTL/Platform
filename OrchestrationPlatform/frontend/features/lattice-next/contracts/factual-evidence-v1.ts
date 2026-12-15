@@ -136,6 +136,45 @@ export type EngineeringFactEvidenceV1 = Omit<GenericFactV1, "provenance"> & {
   provenance: EngineeringProvenance;
 };
 
+export type WindchillCodebeamerRelationshipMappingEvidenceV1 = {
+  mappingId: string;
+  ruleId: "WC_CODEBEAMER_PART_REQUIREMENT";
+  canonicalType: "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT";
+  sourceApplication: "windchill";
+  sourceEntityId: string;
+  targetApplication: "codebeamer";
+  targetEntityId: string;
+  resolutionMethod: "approved-field-wiring";
+  sourceFieldPath: string;
+  targetFieldPath: string;
+  sourceValue: string;
+  targetValue: string;
+  sourceEvidenceIds: readonly string[];
+  targetEvidenceIds: readonly string[];
+  sourceCitationIds: readonly string[];
+  targetCitationIds: readonly string[];
+  evidenceIds: readonly string[];
+  citationIds: readonly string[];
+  catalogVersion: string;
+  resolverVersion: string;
+};
+
+export type WindchillCodebeamerRelationshipResolutionEvidenceV1 = {
+  resolutionState: "assumed" | "unresolved" | "not-applicable";
+  targetEntityIds: readonly string[];
+  candidateEntityIds: readonly string[];
+  catalogVersion: string;
+  resolverVersion: string;
+};
+
+export type WindchillConfigitRelationshipResolutionEvidenceV1 = {
+  resolutionState: "assumed" | "unresolved" | "not-applicable";
+  targetEntityIds: readonly string[];
+  candidateEntityIds: readonly string[];
+  catalogVersion: string;
+  resolverVersion: string;
+};
+
 export type ApplicationParticipationEvidenceV1 = {
   contractVersion: typeof FACTUAL_EVIDENCE_CONTRACT_VERSION;
   candidateId: string;

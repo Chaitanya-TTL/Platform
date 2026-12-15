@@ -15,7 +15,59 @@ internal static class FactFieldNeedResolver
         @"\b(?:cross[- ]application|across\s+(?:applications|systems)|product\s*360|other\s+systems|source\s+systems|(?:which|what)\s+(?:source\s+)?(?:applications?|systems?)|(?:summari[sz]e|overview)\b.*\b(?:investigation|captured|everything))\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex CrossApplicationRelationshipIntent = new(
+        @"\b(?:map(?:ped|ping)?|link(?:ed)?|connect(?:ed|ing)?|match(?:es|ed|ing)?|relationship|relat(?:ed|ion)|share(?:d)?|prove|caus(?:e|ed|es|ality)|compar(?:e|ed|ison))\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex NumericPartNumberReference = new(
+        @"\bfor\s+`?(?<identifier>\d{6,})`?(?!\d)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex WindchillPartNumberAnchor = new(
+        @"\bparts?\s+(?:number\s+)?`?\d{6,}`?(?!\d)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex WindchillNativeIdAnchor = new(
+        @"\bOR:wt\.part\.WTPart:\d+\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PartRequirementAssignmentIntent = new(
+        @"\b(?:link(?:ed|s|ing)?|map(?:ped|s|ping)?|connect(?:ed|s|ing|ion)?|assign(?:ed|ment|ments)?|attribut(?:e|ed|able|ion)|belong(?:s|ed)?|correspond(?:s|ed|ence)?|relationship\s+(?:between|for|from|to|proven|established|exists)|relation\s+(?:between|for|from|to|proven|established|exists))\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex NegatedRelationshipEvidenceIntent = new(
+        @"\b(?:does\s+not|do\s+not|doesn't|don't|is\s+not|isn't|are\s+not|aren't)\s+(?:prove|establish|demonstrate|confirm|show|verify|support)\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ExplicitRelationshipCaveatRequest = new(
+        @"\b(?:explain|state|note|clarify)\b.{0,160}\bvalues?\s+from\s+different\s+systems\b.{0,40}\bdo\s+not\s+by\s+themselves\s+(?:prove|establish|demonstrate|confirm)\s+(?:a\s+)?relationship\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly string[] WindchillCodebeamerDefaultFieldIds =
+    [
+        "windchill.part.identity",
+        "codebeamer.requirement.requirement-id",
+        "requirement.native-id",
+        "requirement.title"
+    ];
+
+    private static readonly string[] WindchillConfigitDefaultFieldIds =
+    [
+        "windchill.part.identity"
+    ];
+
     private static readonly string[] AdditionalApplications = ["teamcenter"];
+    private static readonly HashSet<string> GenericWindchillFieldAliases =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "id",
+            "identifier",
+            "name",
+            "number",
+            "version",
+            "state",
+            "status",
+            "type",
+            "value"
+        };
 
     public static FactualFieldRegistry Registry { get; } = FactualFieldRegistry.Load();
 
@@ -35,6 +87,18 @@ internal static class FactFieldNeedResolver
         var applicationFilter = requestedApplications is { Count: > 0 }
             ? new HashSet<string>(requestedApplications, StringComparer.OrdinalIgnoreCase)
             : null;
+        var windchillCodebeamerRelationship =
+            IsWindchillCodebeamerRelationshipQuestion(question);
+        var windchillConfigitRelationship =
+            IsWindchillConfigitRelationshipQuestion(question);
+        var windchillAllApplicationRequest =
+            IsWindchillAllApplicationRequest(question, requestedApplications);
+        var explicitCrossApplicationRelationship =
+            windchillAllApplicationRequest ||
+            windchillCodebeamerRelationship ||
+            windchillConfigitRelationship ||
+            applicationFilter is { Count: >= 2 } &&
+            CrossApplicationRelationshipIntent.IsMatch(question);
         var aliases = registry.Fields
             .SelectMany(FieldAliases)
             .Where(alias => !string.IsNullOrWhiteSpace(alias))
@@ -47,13 +111,40 @@ internal static class FactFieldNeedResolver
         {
             foreach (Match match in Regex.Matches(
                 question,
-                $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(alias)}(?![\p{{L}}\p{{N}}])",
+                CreateFieldAliasPattern(alias),
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             {
                 var matchingFields = registry.FindByAlias(alias)
+                    .Where(field => !IsUnqualifiedConfigitSourceAlias(alias, field))
                     .Where(field =>
-                        applicationFilter is null ||
-                        applicationFilter.Contains(field.SourceApplication))
+                        windchillAllApplicationRequest
+                            ? applicationFilter!.Contains(field.SourceApplication) &&
+                              (!string.Equals(
+                                   field.SourceApplication,
+                                   "windchill",
+                                   StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(
+                                   field.FieldId,
+                                   "windchill.part.identity",
+                                   StringComparison.Ordinal) ||
+                               IsExplicitWindchillFieldRequest(question, match, alias, field))
+                            : windchillCodebeamerRelationship
+                            ? IsExplicitWindchillFieldRequest(question, match, alias, field) ||
+                              string.Equals(
+                                  field.SourceApplication,
+                                  "codebeamer",
+                                  StringComparison.OrdinalIgnoreCase) &&
+                              field.CanonicalEntityKinds.Contains(
+                                  "requirement",
+                                  StringComparer.OrdinalIgnoreCase)
+                            : windchillConfigitRelationship
+                                ? IsExplicitWindchillFieldRequest(question, match, alias, field) ||
+                                  string.Equals(
+                                      field.SourceApplication,
+                                      "configit",
+                                      StringComparison.OrdinalIgnoreCase)
+                            : applicationFilter is null ||
+                              applicationFilter.Contains(field.SourceApplication))
                     .ToArray();
                 if (matchingFields.Length == 0) continue;
                 if (matchingFields.Any(field => field.FieldId == "sap.stock.plant") &&
@@ -91,7 +182,8 @@ internal static class FactFieldNeedResolver
                 (other.FieldIds.Count == 1 || other.SourceApplications.Count == 1)))
             .ToArray();
 
-        if (mostSpecificMatches.Any(match =>
+        if (!explicitCrossApplicationRelationship &&
+            mostSpecificMatches.Any(match =>
             match.FieldIds.Count > 1 &&
             match.SourceApplications.Count > 1))
         {
@@ -100,9 +192,150 @@ internal static class FactFieldNeedResolver
 
         var resolvedFieldIds = mostSpecificMatches
             .SelectMany(match => match.FieldIds)
+            .Concat(ResolveRelationshipEntityFieldIds(
+                question,
+                applicationFilter,
+                explicitCrossApplicationRelationship))
+            .Concat(ResolveCodebeamerProjectTrackerFieldIds(
+                question,
+                applicationFilter))
+            .Concat(ResolveCodebeamerCompleteCandidateFieldIds(
+                question,
+                registry,
+                applicationFilter))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        if (resolvedFieldIds.Length > 1 &&
+        if (windchillAllApplicationRequest)
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Append("windchill.part.identity")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+        resolvedFieldIds = resolvedFieldIds
+            .Concat(ResolveCodebeamerRequirementCandidateIdentityFieldIds(
+                question,
+                resolvedFieldIds,
+                applicationFilter))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var hasExplicitConfigitDescriptionField = registry.Fields
+            .Where(field =>
+                string.Equals(
+                    field.SourceApplication,
+                    "configit",
+                    StringComparison.OrdinalIgnoreCase) &&
+                field.FieldId.EndsWith(".description", StringComparison.Ordinal))
+            .SelectMany(FieldAliases)
+            .Where(alias => !string.Equals(alias, "description", StringComparison.OrdinalIgnoreCase))
+            .Any(alias => ContainsFieldAlias(question, alias));
+        if (!windchillAllApplicationRequest &&
+            windchillConfigitRelationship &&
+            ContainsFieldAlias(question, "description") &&
+            !hasExplicitConfigitDescriptionField)
+        {
+            var requestedConfigitKinds = registry.Fields
+                .Where(field =>
+                    string.Equals(
+                        field.SourceApplication,
+                        "configit",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    resolvedFieldIds.Contains(field.FieldId, StringComparer.Ordinal))
+                .SelectMany(field => field.CanonicalEntityKinds)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            resolvedFieldIds = resolvedFieldIds
+                .Concat(registry.Fields
+                    .Where(field =>
+                        string.Equals(
+                            field.SourceApplication,
+                            "configit",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        field.FieldId.EndsWith(".description", StringComparison.Ordinal) &&
+                        (requestedConfigitKinds.Count == 0 ||
+                         field.CanonicalEntityKinds.Any(requestedConfigitKinds.Contains)))
+                    .Select(field => field.FieldId))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+        if (!windchillAllApplicationRequest &&
+            windchillConfigitRelationship &&
+            RequestsConfigitWorkItemStatusAndId(question))
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Concat([
+                    "configit.work-item.status",
+                    "configit.work-item.native-id"
+                ])
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+        if (!windchillAllApplicationRequest &&
+            windchillConfigitRelationship &&
+            RequestsConfigitWorkItemStatusAndId(question) &&
+            !Regex.IsMatch(
+                question,
+                @"\b(?:enabled|on/off)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Where(fieldId => !string.Equals(
+                    fieldId,
+                    "configit.rule.enabled",
+                    StringComparison.Ordinal))
+                .ToArray();
+        }
+        if (!windchillAllApplicationRequest &&
+            windchillConfigitRelationship &&
+            ContainsPhrase(question, "enabled status") &&
+            !Regex.IsMatch(
+                question,
+                @"\bwork[\s-]*item\s+status\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Where(fieldId => !string.Equals(
+                    fieldId,
+                    "configit.work-item.status",
+                    StringComparison.Ordinal))
+                .ToArray();
+        }
+        if (!windchillAllApplicationRequest &&
+            windchillCodebeamerRelationship)
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Concat(WindchillCodebeamerDefaultFieldIds)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+        if (!windchillAllApplicationRequest &&
+            windchillConfigitRelationship)
+        {
+            var requestedConfigitKinds = registry.Fields
+                .Where(field =>
+                    string.Equals(
+                        field.SourceApplication,
+                        "configit",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    resolvedFieldIds.Contains(field.FieldId, StringComparer.Ordinal))
+                .SelectMany(field => field.CanonicalEntityKinds)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var configitIdentityFieldIds = registry.Fields
+                .Where(field =>
+                    string.Equals(
+                        field.SourceApplication,
+                        "configit",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(field.FactRole, "entity-identity", StringComparison.OrdinalIgnoreCase) &&
+                    field.CanonicalEntityKinds.Any(requestedConfigitKinds.Contains))
+                .Select(field => field.FieldId);
+            resolvedFieldIds = resolvedFieldIds
+                .Concat(WindchillConfigitDefaultFieldIds)
+                .Concat(configitIdentityFieldIds)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+        if (!explicitCrossApplicationRelationship &&
+            resolvedFieldIds.Length > 1 &&
             mostSpecificMatches.Length > 1 &&
             !Regex.IsMatch(
                 question,
@@ -130,8 +363,39 @@ internal static class FactFieldNeedResolver
             .Concat(AdditionalApplications)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(application => ContainsPhrase(question, application))
-            .ToArray();
-        return Array.AsReadOnly(applications);
+            .ToList();
+        if (IsWindchillCodebeamerRelationshipQuestion(question))
+        {
+            if (!applications.Contains("windchill", StringComparer.OrdinalIgnoreCase))
+                applications.Add("windchill");
+            if (!applications.Contains("codebeamer", StringComparer.OrdinalIgnoreCase))
+                applications.Add("codebeamer");
+        }
+        if (IsWindchillConfigitRelationshipQuestion(question))
+        {
+            if (!applications.Contains("windchill", StringComparer.OrdinalIgnoreCase))
+                applications.Add("windchill");
+            if (!applications.Contains("configit", StringComparer.OrdinalIgnoreCase))
+                applications.Add("configit");
+        }
+        return Array.AsReadOnly(applications.ToArray());
+    }
+
+    internal static bool IsWindchillAllApplicationRequest(
+        string question,
+        IReadOnlyList<string>? requestedApplications)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        if (requestedApplications is null ||
+            !new[] { "windchill", "codebeamer", "configit", "sap" }.All(application =>
+                requestedApplications.Contains(application, StringComparer.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        return WindchillPartNumberAnchor.IsMatch(question) ||
+               NumericPartNumberReference.IsMatch(question) ||
+               WindchillNativeIdAnchor.IsMatch(question);
     }
 
     public static bool RequestsApplicationContext(string question) =>
@@ -149,10 +413,454 @@ internal static class FactFieldNeedResolver
             .Concat(field.SourceDisplayLabels)
             .Append(field.DisplayLabel);
 
+    private static bool IsUnqualifiedConfigitSourceAlias(
+        string alias,
+        FactualFieldDefinition field) =>
+        string.Equals(field.SourceApplication, "configit", StringComparison.OrdinalIgnoreCase) &&
+        (string.Equals(alias, "code", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(alias, "value", StringComparison.OrdinalIgnoreCase) &&
+         string.Equals(field.FieldId, "configit.product-detail.value", StringComparison.Ordinal));
+
+    private static bool RequestsConfigitWorkItemStatusAndId(string question) =>
+        Regex.IsMatch(
+            question,
+            @"\bwork[\s-]*items?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question,
+            @"\bstatus(?:es)?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question,
+            @"\b(?:native\s+)?ids?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsExplicitWindchillFieldRequest(
+        string question,
+        Match match,
+        string matchedAlias,
+        FactualFieldDefinition field)
+    {
+        if (!string.Equals(field.SourceApplication, "windchill", StringComparison.OrdinalIgnoreCase) ||
+            !field.CanonicalEntityKinds.Contains("part", StringComparer.OrdinalIgnoreCase) ||
+            GenericWindchillFieldAliases.Contains(matchedAlias) ||
+            !field.Aliases
+                .Concat(field.SourceDisplayLabels)
+                .Append(field.DisplayLabel)
+                .Any(alias => string.Equals(alias, matchedAlias, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var precedingText = question[..match.Index];
+        var clauseStart = precedingText.LastIndexOfAny(['.', '!', '?', ';']) + 1;
+        var clauseEnd = question.IndexOfAny(['.', '!', '?', ';'], match.Index + match.Length);
+        if (clauseEnd < 0)
+        {
+            clauseEnd = question.Length;
+        }
+
+        var clause = question[clauseStart..clauseEnd];
+        var aliasStart = match.Index - clauseStart;
+        var aliasEnd = aliasStart + match.Length;
+        var partScopedAfterAttribute = Regex.IsMatch(
+            clause[aliasEnd..],
+            @"\bfor\s+(?:(?:the|this|that)\s+)?(?:Windchill\s+)?parts?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var precedingClause = clause[..aliasStart];
+        var partMatches = Regex.Matches(
+            precedingClause,
+            @"\bparts?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var requirementMatches = Regex.Matches(
+            precedingClause,
+            @"\brequirements?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var nearestPartDistance = NearestMentionDistance(partMatches, aliasStart, aliasStart);
+        var nearestRequirementDistance = NearestMentionDistance(requirementMatches, aliasStart, aliasStart);
+
+        return Regex.IsMatch(
+                   matchedAlias,
+                   @"\bparts?\b",
+                   RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+               partScopedAfterAttribute ||
+               nearestPartDistance < nearestRequirementDistance;
+    }
+
+    private static int NearestMentionDistance(MatchCollection matches, int start, int end)
+    {
+        var nearestDistance = int.MaxValue;
+        foreach (Match candidate in matches)
+        {
+            var candidateEnd = candidate.Index + candidate.Length;
+            var distance = candidateEnd < start
+                ? start - candidateEnd
+                : candidate.Index > end
+                    ? candidate.Index - end
+                    : 0;
+            nearestDistance = Math.Min(nearestDistance, distance);
+        }
+
+        return nearestDistance;
+    }
+
+    private static IEnumerable<string> ResolveRelationshipEntityFieldIds(
+        string question,
+        IReadOnlySet<string>? applicationFilter,
+        bool explicitCrossApplicationRelationship)
+    {
+        if (!explicitCrossApplicationRelationship || applicationFilter is null)
+        {
+            yield break;
+        }
+
+        var includesWindchillPartIdentifier = Regex.IsMatch(
+            question,
+            @"\bOR:wt\.part\.WTPart:\d+\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if ((applicationFilter.Contains("windchill") &&
+             ContainsPhrase(question, "Windchill Part")) ||
+            includesWindchillPartIdentifier)
+        {
+            yield return "windchill.part.identity";
+        }
+
+        if (applicationFilter.Contains("sap") &&
+            Regex.IsMatch(
+                question,
+                @"\bSAP\s+material\b(?!\s+(?:type|movement|stock|document|number|quantity|unit|value)\b)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            yield return "sap.material.material-number";
+        }
+    }
+
+    private static IEnumerable<string> ResolveCodebeamerProjectTrackerFieldIds(
+        string question,
+        IReadOnlySet<string>? applicationFilter)
+    {
+        if (applicationFilter?.Contains("codebeamer") != true)
+        {
+            yield break;
+        }
+
+        if (ContainsPhrase(question, "project"))
+        {
+            yield return "codebeamer.requirement.project-id";
+            yield return "codebeamer.requirement.project-name";
+        }
+
+        if (ContainsPhrase(question, "tracker"))
+        {
+            yield return "codebeamer.requirement.tracker-id";
+            yield return "codebeamer.requirement.tracker-name";
+        }
+    }
+
+    private static IEnumerable<string> ResolveCodebeamerCompleteCandidateFieldIds(
+        string question,
+        FactualFieldRegistry registry,
+        IReadOnlySet<string>? applicationFilter)
+    {
+        if (applicationFilter?.Contains("codebeamer") != true ||
+            !IsCodebeamerCompleteCandidateAttributesQuestion(question))
+        {
+            yield break;
+        }
+
+        foreach (var fieldId in registry.Fields
+            .Where(field =>
+                string.Equals(
+                    field.SourceApplication,
+                    "codebeamer",
+                    StringComparison.OrdinalIgnoreCase) &&
+                field.CanonicalEntityKinds.Contains("requirement", StringComparer.OrdinalIgnoreCase))
+            .Select(field => field.FieldId))
+        {
+            yield return fieldId;
+        }
+    }
+
+    private static IEnumerable<string> ResolveCodebeamerRequirementCandidateIdentityFieldIds(
+        string question,
+        IReadOnlyCollection<string> resolvedFieldIds,
+        IReadOnlySet<string>? applicationFilter)
+    {
+        var requestsIdentifier = Regex.IsMatch(
+            question,
+            @"\b(?:ids?|identifiers?)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var requestsTitle = Regex.IsMatch(
+            question,
+            @"\btitles?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var requestsCandidateList = Regex.IsMatch(
+            question,
+            @"\bcandidates?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+            Regex.IsMatch(
+                question,
+                @"\b(?:list|report|return|show)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!Regex.IsMatch(
+                question,
+                @"\bcandidates?\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+            (!requestsIdentifier && !requestsTitle && !requestsCandidateList))
+        {
+            yield break;
+        }
+
+        if (Regex.IsMatch(
+            question,
+            @"\bnative\s+ids?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            yield return "requirement.native-id";
+            if (applicationFilter?.Contains("codebeamer") == true)
+            {
+                yield return "codebeamer.requirement.requirement-id";
+            }
+            yield break;
+        }
+
+        if (applicationFilter?.Contains("codebeamer") != true &&
+            !resolvedFieldIds.Contains("requirement.title", StringComparer.Ordinal))
+        {
+            yield break;
+        }
+
+        if (requestsIdentifier || requestsCandidateList)
+        {
+            yield return "requirement.native-id";
+            yield return "codebeamer.requirement.requirement-id";
+        }
+
+        if (requestsTitle || requestsCandidateList)
+        {
+            yield return "requirement.title";
+        }
+
+    }
+
     private static bool ContainsPhrase(string text, string phrase) =>
         Regex.IsMatch(
             text,
             $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(phrase)}(?![\p{{L}}\p{{N}}])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string CreateFieldAliasPattern(string alias)
+    {
+        var words = alias.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var lastWord = words[^1];
+        var lastCharacter = char.ToLowerInvariant(lastWord[^1]);
+        var pluralLastWord = lastCharacter == 'y' &&
+            lastWord.Length > 1 &&
+            !"aeiou".Contains(char.ToLowerInvariant(lastWord[^2]))
+                ? lastWord[..^1] + "ies"
+                : lastCharacter == 's' ||
+                  lastCharacter == 'x' ||
+                  lastCharacter == 'z' ||
+                  lastWord.EndsWith("ch", StringComparison.OrdinalIgnoreCase) ||
+                  lastWord.EndsWith("sh", StringComparison.OrdinalIgnoreCase)
+                    ? lastWord + "es"
+                    : lastWord + "s";
+        var singularPattern = string.Join(
+            @"(?:\s+|[-_])",
+            words.Select(Regex.Escape));
+        words[^1] = pluralLastWord;
+        var pluralPattern = string.Join(
+            @"(?:\s+|[-_])",
+            words.Select(Regex.Escape));
+        return $@"(?<![\p{{L}}\p{{N}}])(?:{singularPattern}|{pluralPattern})(?![\p{{L}}\p{{N}}])";
+    }
+
+    private static bool ContainsFieldAlias(string question, string alias) =>
+        Regex.IsMatch(
+            question,
+            CreateFieldAliasPattern(alias),
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsWindchillConfigitRelationshipQuestion(string question)
+    {
+        var configitFields = Registry.Fields
+            .Where(field => string.Equals(
+                field.SourceApplication,
+                "configit",
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var mentionsAnyConfigitField = configitFields
+            .SelectMany(FieldAliases)
+            .Where(alias => !string.IsNullOrWhiteSpace(alias))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(alias => ContainsFieldAlias(question, alias))
+            .ToArray();
+        var mentionsUnambiguousConfigitField = mentionsAnyConfigitField
+            .Any(alias => Registry.FindByAlias(alias).All(field => string.Equals(
+                field.SourceApplication,
+                "configit",
+                StringComparison.OrdinalIgnoreCase)));
+        var mentionsAnyConfigitEntity = Registry.RecordLabels
+            .Where(record => string.Equals(
+                record.SourceApplication,
+                "configit",
+                StringComparison.OrdinalIgnoreCase))
+            .SelectMany(record => record.Labels)
+            .Where(label => !string.IsNullOrWhiteSpace(label))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(label => ContainsFieldAlias(question, label))
+            .ToArray();
+        var mentionsUnambiguousConfigitEntity = mentionsAnyConfigitEntity
+            .Any(label => Registry.RecordLabels
+                .Where(record => record.Labels.Contains(label, StringComparer.OrdinalIgnoreCase))
+                .All(record => string.Equals(
+                    record.SourceApplication,
+                    "configit",
+                    StringComparison.OrdinalIgnoreCase)));
+        var mentionsWindchill = ContainsPhrase(question, "Windchill");
+        var mentionsConfigit = ContainsPhrase(question, "Configit");
+        var hasPartReference = Regex.IsMatch(
+                question,
+                @"\bparts?\b|\bOR:wt\.part\.WTPart:\d+\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+            NumericPartNumberReference.IsMatch(question);
+        var requestsConfigitFieldOrEntity =
+            mentionsAnyConfigitField.Length > 0 ||
+            mentionsAnyConfigitEntity.Length > 0 ||
+            RequestsConfigitWorkItemStatusAndId(question);
+
+        return mentionsWindchill && mentionsConfigit && requestsConfigitFieldOrEntity ||
+               hasPartReference &&
+               (mentionsUnambiguousConfigitField ||
+                mentionsUnambiguousConfigitEntity ||
+                RequestsConfigitWorkItemStatusAndId(question));
+    }
+
+    internal static string? ExtractBareNumericPartNumberReference(string question)
+    {
+        var match = NumericPartNumberReference.Match(question);
+        return match.Success ? match.Groups["identifier"].Value : null;
+    }
+
+    internal static bool IsWindchillCodebeamerRelationshipQuestion(string question)
+    {
+        var mentionsPart = Regex.IsMatch(
+            question,
+            @"\bWindchill\s+Parts?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsPartAndRequirement = Regex.IsMatch(
+            question,
+            @"\bparts?\b.{0,240}\brequirements?\b|\brequirements?\b.{0,240}\bparts?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsUri = Regex.IsMatch(
+            question,
+            @"\bWindchill\s+URI\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsPair = Regex.IsMatch(
+            question,
+            @"\bWindchill[- ]to[- ]Codebeamer\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsPartIdentity = Regex.IsMatch(
+            question,
+            @"\bOR:wt\.part\.WTPart:\d+\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsRequirement = Regex.IsMatch(
+            question,
+            @"\brequirements?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var mentionsCodebeamer = ContainsPhrase(question, "Codebeamer");
+        var mentionsUriEvidence = Regex.IsMatch(
+            question,
+            @"\bURI\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        return mentionsPart && mentionsRequirement ||
+               mentionsPartAndRequirement ||
+               mentionsUri && mentionsCodebeamer && mentionsRequirement ||
+               mentionsPair && mentionsRequirement ||
+               mentionsPartIdentity && mentionsCodebeamer && mentionsRequirement ||
+               mentionsPart && mentionsCodebeamer && mentionsUriEvidence ||
+               mentionsPart &&
+               mentionsCodebeamer &&
+               Regex.IsMatch(
+                   question,
+                   @"\bcandidates?\b",
+                   RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    internal static bool IsWindchillCodebeamerPartAssignmentQuestion(string question) =>
+        IsWindchillCodebeamerRelationshipQuestion(question) &&
+        (ExplicitRelationshipCaveatRequest.IsMatch(question) ||
+         PartRequirementAssignmentIntent.Matches(question)
+             .Cast<Match>()
+             .Any(match =>
+             {
+                 var clauseStart = question.LastIndexOfAny(
+                     ['.', '!', '?', ';', ','],
+                     Math.Max(match.Index - 1, 0)) + 1;
+                 return !NegatedRelationshipEvidenceIntent.IsMatch(
+                     question[clauseStart..match.Index]);
+             }));
+
+    internal static bool IsWindchillCodebeamerCandidateListQuestion(string question) =>
+        IsWindchillCodebeamerRelationshipQuestion(question) &&
+        (Regex.IsMatch(
+             question,
+             @"\bcandidates?\b",
+             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+         IsCodebeamerCandidateAnswerQuestion(question)) &&
+        !IsWindchillCodebeamerPartAssignmentQuestion(question) &&
+        !Regex.IsMatch(
+            question,
+            @"\bURI\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsCodebeamerCandidateAnswerQuestion(string question)
+    {
+        if (!ContainsPhrase(question, "Codebeamer"))
+        {
+            return false;
+        }
+
+        var mentionsCandidate = Regex.IsMatch(
+            question,
+            @"\bcandidates?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var asksForSuppliedRequirements = Regex.IsMatch(
+            question,
+            @"\brequirements?\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+            Regex.IsMatch(
+                question,
+                @"\b(?:supplied|every|each|all|list|return)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return mentionsCandidate || asksForSuppliedRequirements;
+    }
+
+    internal static bool IsCodebeamerCandidateUriScopeQuestion(string question) =>
+        IsCodebeamerCandidateAnswerQuestion(question) &&
+        Regex.IsMatch(
+            question,
+            @"\bfield[- ]wired\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question,
+            @"\bscope\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question,
+            @"\bURI\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsCodebeamerCompleteCandidateAttributesQuestion(string question) =>
+        IsCodebeamerCandidateAnswerQuestion(question) &&
+        Regex.IsMatch(
+            question,
+            @"\b(?:complete|all|every)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(
+            question,
+            @"\bavailable\s+attributes?\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static bool IsPlantDimensionFilter(string question, Match plantMatch) =>

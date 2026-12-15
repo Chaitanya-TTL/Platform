@@ -3,8 +3,10 @@ using Lattice.AI.Runtime.ContextCompilation;
 using Lattice.AI.Runtime.Contracts.Answers;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Evidence;
+using Lattice.AI.Runtime.Contracts.Relationships;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
+using Lattice.AI.Runtime.Relationships;
 
 namespace Lattice.AI.Runtime.Tests.ContextCompilation;
 
@@ -66,6 +68,66 @@ public sealed class CompactApplicationAnswerPackSerializerTests
         Assert.All(new[] { "ca", "cl", "fa", "ap", "pa", "ev", "ci", "sr" },
             prefix => Assert.Contains(aliasMap.Keys, alias => alias.StartsWith(prefix, StringComparison.Ordinal)));
         Assert.Equal(pack.CandidateIds, compact.CandidateIds);
+    }
+
+    [Fact]
+    public void Encode_PreservesRelationshipRulesAndAliasesTheirEvidenceReferences()
+    {
+        var fact = Fact("relationship-fact", "\"3\"") with
+        {
+            EvidenceIds = ["relationship-fact-evidence"],
+            CitationIds = ["relationship-fact-citation"]
+        };
+        var mapping = new WindchillSapRelationshipMappingEvidence(
+            "mapping-1",
+            "WC_SAP_PART_TO_STOCK",
+            "Windchill",
+            "part-1",
+            "SAP",
+            "material-1",
+            ["mapping-evidence"],
+            ["mapping-citation"],
+            fact.Provenance);
+        var rule = WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+            .Single(candidate => candidate.RuleId == mapping.RuleId);
+        var relationshipContext = new WindchillSapRelationshipContextBlock(
+            "windchill-sap-v2",
+            [new WindchillSapRelationshipRuleContext(rule, "resolved", [mapping], [fact])]);
+        var basePack = CreatePack();
+        var package = basePack.Package with
+        {
+            EngineeringFacts = [fact],
+            RelationshipContext = relationshipContext,
+            Sources = basePack.Package.Sources.Append(new EvidenceSourceReference(
+                "mapping-evidence",
+                "relationship-mapping",
+                "Windchill-SAP",
+                "mapping-1",
+                null,
+                null,
+                null,
+                "mapping-provenance",
+                "decision-1",
+                "mapping-citation")).ToArray()
+        };
+
+        var compact = CompactApplicationAnswerPackSerializer.Encode(
+            new ApplicationAnswerPack("cross-application", package, ["fact:relationship-fact"]));
+        var values = StringValues(compact.Payload);
+
+        Assert.Contains("WC_SAP_PART_TO_STOCK", values);
+        Assert.Contains("mapping-1", values);
+        Assert.DoesNotContain("relationship-fact", values);
+        Assert.DoesNotContain("relationship-fact-evidence", values);
+        Assert.DoesNotContain("relationship-fact-citation", values);
+        Assert.DoesNotContain("mapping-evidence", values);
+        Assert.DoesNotContain("mapping-citation", values);
+        Assert.Contains(compact.AliasToOriginalId, pair => pair.Value == "relationship-fact");
+        Assert.Contains(compact.AliasToOriginalId, pair => pair.Value == "relationship-fact-evidence");
+        Assert.Contains(compact.AliasToOriginalId, pair => pair.Value == "relationship-fact-citation");
+        Assert.Contains(compact.AliasToOriginalId, pair => pair.Value == "mapping-evidence");
+        Assert.Contains(compact.AliasToOriginalId, pair => pair.Value == "mapping-citation");
+        Assert.DoesNotContain(compact.AliasToOriginalId, pair => pair.Value == "WC_SAP_PART_TO_STOCK");
     }
 
     [Fact]

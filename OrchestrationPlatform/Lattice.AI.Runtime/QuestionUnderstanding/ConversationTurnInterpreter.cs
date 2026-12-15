@@ -8,7 +8,11 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
     : IConversationTurnInterpreter
 {
     private static readonly Regex ExplicitIdentifier = new(
-        @"(?<![A-Z0-9_-])(?:REQ|R)-\d+(?![A-Z0-9_-])",
+        @"(?<![A-Z0-9_-])(?:(?:REQ|R)-\d+|OR:wt\.part\.WTPart:\d+)(?![A-Z0-9_-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ExplicitWindchillPartNumber = new(
+        @"\bWindchill\s+Part\s+number\s+`?\d+\b`?",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex ImpactIntent = new(
@@ -43,6 +47,10 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
         @"\b(?:compare|comparison|versus|vs\.?|difference(?:s)?)\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex NegatedComparisonIntent = new(
+        @"\b(?:do\s+not|don't|never|avoid)\s+compare\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly Regex ExplanationIntent = new(
         @"\b(?:why|explain|how\s+does|how\s+is)\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -66,7 +74,9 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
 
         var question = input.Question ?? string.Empty;
         var identifiers = ExplicitIdentifier.Matches(question)
-            .Select(match => match.Value.ToUpperInvariant())
+            .Select(match => match.Value.StartsWith("OR:", StringComparison.OrdinalIgnoreCase)
+                ? match.Value
+                : match.Value.ToUpperInvariant())
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
@@ -184,16 +194,33 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
     private static ConversationTurnType Classify(string question, IReadOnlyList<string> identifiers)
     {
         if (ClarificationResponseIntent.IsMatch(question)) return ConversationTurnType.ClarificationResponse;
+        if (FactFieldNeedResolver.IsWindchillConfigitRelationshipQuestion(question))
+            return ConversationTurnType.NewImpactQuestion;
         if (OwnershipIntent.IsMatch(question)) return ConversationTurnType.FollowUpOwnershipQuestion;
-        if (ComparisonIntent.IsMatch(question)) return ConversationTurnType.FollowUpComparison;
+        if (ComparisonIntent.IsMatch(question))
+        {
+            if (NegatedComparisonIntent.IsMatch(question))
+            {
+                return ConversationTurnType.NewImpactQuestion;
+            }
+
+            return identifiers.Count > 0 ||
+                   FactFieldNeedResolver.IsWindchillCodebeamerRelationshipQuestion(question)
+                ? ConversationTurnType.NewImpactQuestion
+                : ConversationTurnType.FollowUpComparison;
+        }
         if (ExplanationIntent.IsMatch(question)) return ConversationTurnType.FollowUpExplanation;
         if (OperationalRestriction.IsMatch(question) || CriticalityRestriction.IsMatch(question))
             return ConversationTurnType.FollowUpRestriction;
         if (IsApplicationFilter(question)) return ConversationTurnType.FollowUpFilter;
-        if (Regex.IsMatch(question, @"\bonly\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        if (identifiers.Count == 0 &&
+            !ExplicitWindchillPartNumber.IsMatch(question) &&
+            Regex.IsMatch(question, @"\bonly\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             return ConversationTurnType.FollowUpRestriction;
         if (ExpansionIntent.IsMatch(question)) return ConversationTurnType.FollowUpExpansion;
-        if (identifiers.Count > 0 || ImpactIntent.IsMatch(question))
+        if (identifiers.Count > 0 ||
+            ExplicitWindchillPartNumber.IsMatch(question) ||
+            ImpactIntent.IsMatch(question))
             return ConversationTurnType.NewImpactQuestion;
         return ConversationTurnType.Unsupported;
     }

@@ -2,6 +2,7 @@
 # .NET build artifacts
 **/bin/
 **/obj/
+**/bin-test*/
 
 # Logs
 **/Logs/

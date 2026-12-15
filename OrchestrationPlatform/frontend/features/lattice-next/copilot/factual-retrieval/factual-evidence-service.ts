@@ -4,6 +4,9 @@ import type {
   ApplicationParticipationEvidenceV1,
   EngineeringFactEvidenceV1,
   GenericFactV1,
+  WindchillCodebeamerRelationshipMappingEvidenceV1,
+  WindchillCodebeamerRelationshipResolutionEvidenceV1,
+  WindchillConfigitRelationshipResolutionEvidenceV1,
 } from "../../contracts/factual-evidence-v1";
 import type {
   EngineeringProvenance,
@@ -19,13 +22,23 @@ import {
   projectApplicationParticipation,
   projectStructuredFacts,
 } from "./structured-fact-projection";
-import { resolveWindchillSapFactScope } from "./windchill-sap-relationship-resolver";
+import {
+  isSourceWindchillPartEndpoint,
+  resolveWindchillSapFactScope,
+} from "./windchill-sap-relationship-resolver";
 import type {
-  WindchillSapFuzzyCalibration,
   WindchillSapRelationshipMatch,
   WindchillSapFactScopeResolutionState,
   WindchillSapFuzzyCandidate,
 } from "./windchill-sap-relationship-resolver";
+import {
+  resolveWindchillCodebeamerFactScope,
+} from "./windchill-codebeamer-relationship-resolver";
+import { windchillCodebeamerRelationshipCatalog } from "./windchill-codebeamer-relationship-catalog";
+import {
+  resolveWindchillConfigitFactScope,
+} from "./windchill-configit-relationship-resolver";
+import { windchillConfigitRelationshipCatalog } from "./windchill-configit-relationship-catalog";
 
 export interface FactualEvidenceAuthorization {
   decisionId: string;
@@ -52,10 +65,6 @@ export interface ApplicationContextPlanV1 {
 export interface FactualEvidenceSnapshotBinding {
   sourceVersion: string;
   ontologyVersion: string;
-}
-
-export interface FactualEvidenceResolverOptions {
-  fuzzyCalibration?: WindchillSapFuzzyCalibration;
 }
 
 type FactEvidenceCandidate = Omit<EngineeringFactEvidenceV1, "provenance"> & {
@@ -109,6 +118,26 @@ export interface WindchillSapRelationshipResolutionEvidence {
   resolverVersion: string;
 }
 
+export interface WindchillCodebeamerMappingEvidence
+  extends WindchillCodebeamerRelationshipMappingEvidenceV1 {
+  provenance: {
+    source: string;
+    provider: string;
+    nativeId?: string;
+    nativeRevision: string;
+    artifactReference: string;
+    observedAt: string;
+    authority: "source-authoritative";
+  };
+  investigationId: string;
+  snapshotRevision: number;
+  sourceVersion: string;
+  ontologyVersion: string;
+  authorizationDecisionId: string;
+  requestId: string;
+  traceId: string;
+}
+
 export interface FactEvidenceServiceResponse {
   contractVersion: "1.0";
   evidence: {
@@ -121,8 +150,15 @@ export interface FactEvidenceServiceResponse {
     traceId: string;
     authoritativeEntityIds: readonly string[];
     facts: readonly FactEvidenceCandidate[];
-    relationshipMappings: readonly WindchillSapRelationshipMappingEvidence[];
+    relationshipMappings: readonly (
+      | WindchillSapRelationshipMappingEvidence
+      | WindchillCodebeamerMappingEvidence
+    )[];
     relationshipResolution: WindchillSapRelationshipResolutionEvidence;
+    windchillCodebeamerRelationshipMappings: readonly WindchillCodebeamerMappingEvidence[];
+    windchillCodebeamerRelationshipResolution: WindchillCodebeamerRelationshipResolutionEvidenceV1;
+    windchillConfigitRelationshipMappings: readonly [];
+    windchillConfigitRelationshipResolution: WindchillConfigitRelationshipResolutionEvidenceV1;
   };
 }
 
@@ -207,10 +243,30 @@ function isAffectedPartsFact(fact: GenericFactV1): boolean {
      /affected.?parts/i.test(fact.sourceFieldName));
 }
 
+function isChangeNoticeNumberFact(fact: GenericFactV1): boolean {
+  return fact.sourceApplication === "windchill" &&
+    (fact.fieldId === "windchill.change-notice.number" ||
+     fact.canonicalEntityKind === "change-notice" &&
+       fact.sourceFieldName === "number");
+}
+
+function isMaterialDocumentFact(fact: GenericFactV1): boolean {
+  return fact.sourceApplication === "sap" &&
+    fact.fieldId === "sap.material-movement.material-document";
+}
+
 function isMaterialNumberFact(fact: GenericFactV1): boolean {
   return fact.sourceApplication === "sap" &&
     (fact.fieldId === "sap.material-movement.material-number" ||
      fact.sourceFieldName === "materialNumber");
+}
+
+function stockMetricMaterialNumber(fact: GenericFactV1): string | undefined {
+  if (fact.canonicalEntityKind !== "stock-metric") return undefined;
+  const nativeId = fact.sourceNativeId ?? sourceProvenanceOf(fact)?.nativeId;
+  const separator = nativeId?.indexOf(":") ?? -1;
+  if (separator <= 0) return undefined;
+  return nativeId?.slice(0, separator).trim() || undefined;
 }
 
 function sourceProvenanceOf(fact: GenericFactV1): EngineeringProvenance | undefined {
@@ -228,6 +284,13 @@ function evidenceIdsOf(fact: GenericFactV1): readonly string[] {
   return [];
 }
 
+function hasAuthoritativeFactEvidence(fact: GenericFactV1): boolean {
+  return fact.sourceAuthority === "source-authoritative" &&
+    evidenceIdsOf(fact).length > 0 &&
+    fact.citationEligible &&
+    fact.citationIds.length > 0;
+}
+
 function matchesExactIdentifier(fact: GenericFactV1, identifiers: readonly string[]): boolean {
   if (identifiers.length === 0) return true;
   const factIdentifiers = [
@@ -241,7 +304,6 @@ function matchesExactIdentifier(fact: GenericFactV1, identifiers: readonly strin
 export function createFactualEvidenceService(
   loadSnapshot: SnapshotLoader,
   enrichSnapshot: SnapshotEnricher = ensureInvestigationKnowledgeGraph,
-  resolverOptions: FactualEvidenceResolverOptions = {},
 ) {
   async function loadBoundSnapshot(
     investigationId: string,
@@ -287,13 +349,7 @@ export function createFactualEvidenceService(
       const projection = projectStructuredFacts(snapshot);
       const graphEntityIds = new Set(graph.entities.map((entity) => entity.id));
       const canonicalEntities = snapshot.canonical!.value.entities;
-      const sourceEntities = canonicalEntities.filter((entity) =>
-        entity.provenance.source === "windchill" &&
-        entity.provenance.authority === "source-authoritative" &&
-        entity.assertion === "fact" &&
-        entity.identityQuality !== "provisional" &&
-        entity.kind === "part",
-      );
+      const sourceEntities = canonicalEntities.filter(isSourceWindchillPartEndpoint);
       const selectedPartIds = sourceEntities
         .filter((entity) =>
           plan.linkedEntityIds.includes(entity.id) ||
@@ -316,7 +372,12 @@ export function createFactualEvidenceService(
         (plan.linkedEntityIds.includes(entity.id) ||
          Boolean(entity.provenance.nativeId &&
            plan.exactIdentifiers.includes(entity.provenance.nativeId)) ||
-         plan.exactIdentifiers.includes(entity.id)),
+         plan.exactIdentifiers.includes(entity.id) ||
+         projection.facts.some((fact) =>
+           fact.sourceEntityId === entity.id &&
+           isChangeNoticeNumberFact(fact) &&
+           plan.exactIdentifiers.includes(String(fact.exactSourceValue)),
+         )),
       );
       const affectedPartLinks = changeNotices.flatMap((notice) =>
         projection.facts
@@ -339,6 +400,7 @@ export function createFactualEvidenceService(
       );
       const resolverPlan = {
         linkedEntityIds: unique([
+          ...selectedPartIds,
           ...plan.linkedEntityIds.filter((entityId) =>
             sourceEntities.some((entity) => entity.id === entityId),
           ),
@@ -346,9 +408,6 @@ export function createFactualEvidenceService(
         ]),
         exactIdentifiers: plan.exactIdentifiers,
         fieldIds: plan.fieldIds,
-        ...(resolverOptions.fuzzyCalibration
-          ? { fuzzyCalibration: resolverOptions.fuzzyCalibration }
-          : {}),
       };
       const rawResolution = resolveWindchillSapFactScope(
         canonicalEntities,
@@ -368,21 +427,116 @@ export function createFactualEvidenceService(
         sourceAuthoritative(graphEntityById.get(match.targetEntityId)) &&
         graphEntityById.get(match.targetEntityId)?.provenance.source === "sap",
       );
+      const acceptedTargetIds = new Set(acceptedMatches.map((match) => match.targetEntityId));
+      const materialNumberFactsByTargetId = new Map<string, GenericFactV1[]>();
+      for (const fact of projection.facts) {
+        if (!acceptedTargetIds.has(fact.sourceEntityId) ||
+            !isMaterialNumberFact(fact) ||
+            !hasAuthoritativeFactEvidence(fact)) {
+          continue;
+        }
+        const materialNumberFacts = materialNumberFactsByTargetId.get(fact.sourceEntityId) ?? [];
+        materialNumberFacts.push(fact);
+        materialNumberFactsByTargetId.set(fact.sourceEntityId, materialNumberFacts);
+      }
+      const resolvedMaterialNumbers = new Set(
+        [...materialNumberFactsByTargetId.values()]
+          .flatMap((facts) => facts.map((fact) => scalarString(fact.exactSourceValue)?.trim()))
+          .filter((value): value is string => Boolean(value)),
+      );
       const candidateEntityIds = unique([
         ...acceptedMatches.map((match) => match.targetEntityId),
         ...rawResolution.fuzzyCandidates
           .filter((candidate) =>
             Number.isFinite(candidate.score) &&
+            rawResolution.candidateEntityIds.includes(candidate.targetEntityId) &&
             graphEntityById.get(candidate.targetEntityId)?.provenance.source === "sap",
           )
           .map((candidate) => candidate.targetEntityId),
       ]);
-      const isMovementQuery = plan.fieldIds.some((fieldId) =>
-        fieldId.startsWith("sap.material-movement.") ||
-        fieldId.toLowerCase().includes("material-movement"),
+      const exposedFuzzyCandidates = rawResolution.fuzzyCandidates.filter((candidate) =>
+        candidateEntityIds.includes(candidate.targetEntityId),
       );
+      const windchillCodebeamerRule =
+        windchillCodebeamerRelationshipCatalog.rules.find((rule) =>
+          rule.ruleId === "WC_CODEBEAMER_PART_REQUIREMENT");
+      const hasWindchillCodebeamerCandidateIdentityFields =
+        plan.fieldIds.includes("windchill.part.identity") &&
+        plan.fieldIds.includes("codebeamer.requirement.requirement-id") &&
+        plan.fieldIds.includes("requirement.title");
+      const windchillCodebeamerPairRequested =
+        windchillCodebeamerRule !== undefined &&
+        plan.sourceApplications.some((application) =>
+          application.toLowerCase() === "windchill") &&
+        plan.sourceApplications.some((application) =>
+          application.toLowerCase() === "codebeamer") &&
+        hasWindchillCodebeamerCandidateIdentityFields;
+      const windchillCodebeamerRawResolution =
+        resolveWindchillCodebeamerFactScope(
+          windchillCodebeamerPairRequested ? canonicalEntities : [],
+          {
+            linkedEntityIds: unique([
+              ...selectedPartIds,
+              ...plan.linkedEntityIds.filter((entityId) =>
+                sourceEntities.some((entity) => entity.id === entityId)),
+            ]),
+            exactIdentifiers: plan.exactIdentifiers,
+            fieldIds: plan.fieldIds,
+          },
+        );
+      const windchillCodebeamerMappings: readonly WindchillCodebeamerMappingEvidence[] = [];
+      const windchillConfigitRule =
+        windchillConfigitRelationshipCatalog.rules.find((rule) =>
+          rule.ruleId === "WC_CONFIGIT_PART_FACT_SCOPE");
+      const requestedConfigitFieldIds = new Set(
+        plan.fieldIds.filter((fieldId) =>
+          windchillConfigitRule?.targetFieldIds.includes(fieldId) === true),
+      );
+      const windchillConfigitPairRequested =
+        windchillConfigitRule !== undefined &&
+        plan.sourceApplications.some((application) =>
+          application.toLowerCase() === "windchill") &&
+        plan.sourceApplications.some((application) =>
+          application.toLowerCase() === "configit") &&
+        plan.fieldIds.includes("windchill.part.identity") &&
+        requestedConfigitFieldIds.size > 0;
+      const windchillConfigitRawResolution =
+        resolveWindchillConfigitFactScope(
+          windchillConfigitPairRequested ? canonicalEntities : [],
+          {
+            linkedEntityIds: unique([
+              ...selectedPartIds,
+              ...plan.linkedEntityIds.filter((entityId) =>
+                sourceEntities.some((entity) => entity.id === entityId)),
+            ]),
+            exactIdentifiers: plan.exactIdentifiers,
+            fieldIds: plan.fieldIds,
+          },
+        );
+      const windchillConfigitCandidateIds = new Set(
+        windchillConfigitRawResolution.candidateEntityIds.filter((entityId) =>
+          graphEntityIds.has(entityId) &&
+          graphEntityById.get(entityId)?.provenance.source === "configit"),
+      );
+      const windchillConfigitRelationshipResolution: WindchillConfigitRelationshipResolutionEvidenceV1 = {
+        resolutionState: windchillConfigitPairRequested
+          ? windchillConfigitCandidateIds.size > 0 ? "assumed" : "unresolved"
+          : "not-applicable",
+        targetEntityIds: windchillConfigitPairRequested
+          ? [...windchillConfigitCandidateIds].sort()
+          : [],
+        candidateEntityIds: windchillConfigitPairRequested
+          ? [...windchillConfigitCandidateIds].sort()
+          : [],
+        catalogVersion: windchillConfigitRawResolution.catalogVersion,
+        resolverVersion: windchillConfigitRawResolution.resolverVersion,
+      };
       const isStockQuery = plan.fieldIds.some((fieldId) =>
         fieldId.startsWith("sap.stock."),
+      );
+      const isMovementQuery = !isStockQuery && plan.fieldIds.some((fieldId) =>
+        fieldId.startsWith("sap.material-movement.") ||
+        fieldId.toLowerCase().includes("material-movement"),
       );
       const directMappings = acceptedMatches.map((match) => ({
         ruleId: isMovementQuery
@@ -391,7 +545,7 @@ export function createFactualEvidenceService(
             ? "WC_SAP_PART_TO_STOCK"
             : match.matchMethod === "preferred-product-id"
             ? "WC_SAP_PREFERRED_PRODUCT_CONTEXT"
-            : "WC_SAP_PART_TO_STOCK",
+            : "WC_SAP_PART_MATERIAL",
         sourceApplication: "windchill" as const,
         sourceEntityId: match.sourceEntityId,
         targetApplication: "sap" as const,
@@ -411,10 +565,93 @@ export function createFactualEvidenceService(
         catalogVersion: rawResolution.catalogVersion,
         resolverVersion: rawResolution.resolverVersion,
       }));
+      const stockMetricFactsByMaterialNumber = new Map<string, GenericFactV1[]>();
+      if (isStockQuery) {
+        for (const fact of projection.facts) {
+          const materialNumber = stockMetricMaterialNumber(fact);
+          if (!materialNumber ||
+              !resolvedMaterialNumbers.has(materialNumber) ||
+              fact.sourceApplication !== "sap" ||
+              plan.fieldIds.length === 0 ||
+              !containsIgnoreCase(plan.fieldIds, fact.fieldId) ||
+              !hasAuthoritativeFactEvidence(fact) ||
+              !sourceAuthoritative(graphEntityById.get(fact.sourceEntityId))) {
+            continue;
+          }
+          const stockFacts = stockMetricFactsByMaterialNumber.get(materialNumber) ?? [];
+          stockFacts.push(fact);
+          stockMetricFactsByMaterialNumber.set(materialNumber, stockFacts);
+        }
+      }
+      const stockMetricMappings = isStockQuery
+        ? acceptedMatches.flatMap((match) => {
+            const materialNumberFacts = materialNumberFactsByTargetId.get(match.targetEntityId) ?? [];
+            const materialFactsByNumber = new Map<string, GenericFactV1[]>();
+            for (const fact of materialNumberFacts) {
+              const materialNumber = scalarString(fact.exactSourceValue)?.trim();
+              if (!materialNumber) continue;
+              const facts = materialFactsByNumber.get(materialNumber) ?? [];
+              facts.push(fact);
+              materialFactsByNumber.set(materialNumber, facts);
+            }
+            return [...materialFactsByNumber].flatMap(([materialNumber, identityFacts]) => {
+              const stockFactsByEntityId = new Map<string, GenericFactV1[]>();
+              for (const fact of stockMetricFactsByMaterialNumber.get(materialNumber) ?? []) {
+                const facts = stockFactsByEntityId.get(fact.sourceEntityId) ?? [];
+                facts.push(fact);
+                stockFactsByEntityId.set(fact.sourceEntityId, facts);
+              }
+              return [...stockFactsByEntityId].map(([stockEntityId, stockFacts]) => {
+                const targetEvidenceIds = unique([
+                  ...match.targetEvidenceIds,
+                  ...identityFacts.flatMap(evidenceIdsOf),
+                  ...stockFacts.flatMap(evidenceIdsOf),
+                ]);
+                const targetCitationIds = unique([
+                  ...match.targetCitationIds,
+                  ...identityFacts.flatMap((fact) => fact.citationIds),
+                  ...stockFacts.flatMap((fact) => fact.citationIds),
+                ]);
+                return {
+                  ruleId: "WC_SAP_PART_TO_STOCK",
+                  sourceApplication: "windchill" as const,
+                  sourceEntityId: match.sourceEntityId,
+                  targetApplication: "sap" as const,
+                  targetEntityId: stockEntityId,
+                  resolutionMethod: match.matchMethod,
+                  ...(match.fuzzyScore !== undefined ? { fuzzyScore: match.fuzzyScore } : {}),
+                  sourceFieldPath: match.sourceFieldPath,
+                  targetFieldPath: `${match.targetFieldPath} -> materialNumber -> stock-metric.sourceNativeId.materialNumberPrefix`,
+                  sourceValue: match.sourceValue,
+                  targetValue: materialNumber,
+                  sourceEvidenceIds: match.sourceEvidenceIds,
+                  targetEvidenceIds,
+                  sourceCitationIds: match.sourceCitationIds,
+                  targetCitationIds,
+                  evidenceIds: unique([...match.evidenceIds, ...targetEvidenceIds]),
+                  citationIds: unique([...match.citationIds, ...targetCitationIds]),
+                  catalogVersion: rawResolution.catalogVersion,
+                  resolverVersion: rawResolution.resolverVersion,
+                };
+              });
+            });
+          })
+        : [];
       const causalMappings = affectedPartLinks.flatMap((link) =>
         acceptedMatches
           .filter((match) => match.sourceEntityId === link.part.id)
           .flatMap((match) => {
+            const materialIdentityFacts = projection.facts.filter((fact) =>
+              fact.sourceEntityId === match.targetEntityId &&
+              isMaterialNumberFact(fact) &&
+              fact.sourceAuthority === "source-authoritative" &&
+              evidenceIdsOf(fact).length > 0 &&
+              fact.citationEligible &&
+              fact.citationIds.length > 0,
+            );
+            const resolvedMaterialNumbers = new Set(
+              materialIdentityFacts.map((fact) => String(fact.exactSourceValue)),
+            );
             const movementEntities = canonicalEntities.filter((entity) =>
               entity.provenance.source === "sap" &&
               entity.provenance.authority === "source-authoritative" &&
@@ -430,15 +667,22 @@ export function createFactualEvidenceService(
                   evidenceIdsOf(fact).length > 0 &&
                   fact.citationEligible &&
                   fact.citationIds.length > 0 &&
-                  String(fact.exactSourceValue) === match.targetValue,
+                  resolvedMaterialNumbers.has(String(fact.exactSourceValue)),
                 )
                 .map((movementIdentity) => {
+                  const matchingMaterialIdentityFacts = materialIdentityFacts.filter((fact) =>
+                    String(fact.exactSourceValue) === String(movementIdentity.exactSourceValue),
+                  );
+                  const materialIdentityFieldPath = unique(
+                    matchingMaterialIdentityFacts.map((fact) => fact.sourceFieldName),
+                  ).join(", ");
                   const sourceEvidenceIds = unique([
                     ...evidenceIdsOf(link.fact),
                     ...match.sourceEvidenceIds,
                   ]);
                   const targetEvidenceIds = unique([
                     ...match.targetEvidenceIds,
+                    ...matchingMaterialIdentityFacts.flatMap(evidenceIdsOf),
                     ...evidenceIdsOf(movementIdentity),
                   ]);
                   const sourceCitationIds = unique([
@@ -447,6 +691,7 @@ export function createFactualEvidenceService(
                   ]);
                   const targetCitationIds = unique([
                     ...match.targetCitationIds,
+                    ...matchingMaterialIdentityFacts.flatMap((fact) => fact.citationIds),
                     ...movementIdentity.citationIds,
                   ]);
                   return {
@@ -458,7 +703,7 @@ export function createFactualEvidenceService(
                     resolutionMethod: "causal-inference" as const,
                     ...(match.fuzzyScore !== undefined ? { fuzzyScore: match.fuzzyScore } : {}),
                     sourceFieldPath: `${link.fact.sourceFieldName} -> ${match.sourceFieldPath}`,
-                    targetFieldPath: `${match.targetFieldPath} -> ${movementIdentity.sourceFieldName}`,
+                    targetFieldPath: `${match.targetFieldPath} -> ${materialIdentityFieldPath} -> ${movementIdentity.sourceFieldName}`,
                     sourceValue: link.reference,
                     targetValue: String(movementIdentity.exactSourceValue),
                     sourceEvidenceIds,
@@ -474,7 +719,67 @@ export function createFactualEvidenceService(
             );
           }),
       );
-      const relationshipMappings = [...directMappings, ...causalMappings].map((mapping) => {
+      const directChangeMappings = changeNotices.flatMap((notice) => {
+        const changeNumberFacts = projection.facts.filter((fact) =>
+          fact.sourceEntityId === notice.id &&
+          isChangeNoticeNumberFact(fact) &&
+          fact.sourceAuthority === "source-authoritative" &&
+          evidenceIdsOf(fact).length > 0 &&
+          fact.citationEligible &&
+          fact.citationIds.length > 0,
+        );
+        const movementEntities = canonicalEntities.filter((entity) =>
+          entity.provenance.source === "sap" &&
+          entity.provenance.authority === "source-authoritative" &&
+          entity.assertion === "fact" &&
+          entity.kind === "material-movement",
+        );
+        return changeNumberFacts.flatMap((changeNumberFact) => {
+          const changeNumber = String(changeNumberFact.exactSourceValue);
+          const matchingDocumentFacts = projection.facts.filter((fact) =>
+            movementEntities.some((entity) => entity.id === fact.sourceEntityId) &&
+            isMaterialDocumentFact(fact) &&
+            fact.sourceAuthority === "source-authoritative" &&
+            String(fact.exactSourceValue) === changeNumber &&
+            evidenceIdsOf(fact).length > 0 &&
+            fact.citationEligible &&
+            fact.citationIds.length > 0,
+          );
+          return matchingDocumentFacts.map((documentFact) => ({
+            ruleId: "WC_CHANGE_TO_SAP_MOVEMENT",
+            sourceApplication: "windchill" as const,
+            sourceEntityId: notice.id,
+            targetApplication: "sap" as const,
+            targetEntityId: documentFact.sourceEntityId,
+            resolutionMethod: "identity-exact" as const,
+            sourceFieldPath: changeNumberFact.sourceFieldName,
+            targetFieldPath: documentFact.sourceFieldName,
+            sourceValue: changeNumber,
+            targetValue: String(documentFact.exactSourceValue),
+            sourceEvidenceIds: evidenceIdsOf(changeNumberFact),
+            targetEvidenceIds: evidenceIdsOf(documentFact),
+            sourceCitationIds: changeNumberFact.citationIds,
+            targetCitationIds: documentFact.citationIds,
+            evidenceIds: unique([
+              ...evidenceIdsOf(changeNumberFact),
+              ...evidenceIdsOf(documentFact),
+            ]),
+            citationIds: unique([
+              ...changeNumberFact.citationIds,
+              ...documentFact.citationIds,
+            ]),
+            catalogVersion: rawResolution.catalogVersion,
+            resolverVersion: rawResolution.resolverVersion,
+          }));
+        });
+      });
+      const relationshipMappings = [
+        ...directMappings,
+        ...stockMetricMappings,
+        ...causalMappings,
+        ...directChangeMappings,
+        ...windchillCodebeamerMappings,
+      ].map((mapping) => {
         const sourceEntity = graphEntityById.get(mapping.sourceEntityId);
         return {
           ...mapping,
@@ -485,7 +790,9 @@ export function createFactualEvidenceService(
           ].join(":"),
           provenance: {
             source: `${mapping.sourceApplication}/${mapping.targetApplication}`,
-            provider: "windchill-sap-relationship-resolver",
+            provider: mapping.targetApplication === "codebeamer"
+              ? "windchill-codebeamer-relationship-resolver"
+              : "windchill-sap-relationship-resolver",
             ...(sourceEntity?.provenance.nativeId
               ? { nativeId: sourceEntity.provenance.nativeId }
               : {}),
@@ -503,7 +810,10 @@ export function createFactualEvidenceService(
           traceId: authorization.traceId,
         };
       });
-      const selectedMovementIds = new Set(causalMappings.map((mapping) => mapping.targetEntityId));
+      const selectedMovementIds = new Set([
+        ...causalMappings.map((mapping) => mapping.targetEntityId),
+        ...directChangeMappings.map((mapping) => mapping.targetEntityId),
+      ]);
       const relationshipSelectionRequested =
         (plan.sourceApplications.some((application) => application.toLowerCase() === "windchill") &&
          plan.sourceApplications.some((application) => application.toLowerCase() === "sap")) &&
@@ -514,7 +824,9 @@ export function createFactualEvidenceService(
           : "not-applicable";
       if (relationshipSelectionRequested && isMovementQuery &&
           rawResolution.resolutionState !== "ambiguous") {
-        resolutionState = causalMappings.length > 0 ? "resolved" : "unresolved";
+        resolutionState = causalMappings.length > 0 || directChangeMappings.length > 0
+          ? "resolved"
+          : "unresolved";
       } else if (relationshipSelectionRequested &&
           rawResolution.resolutionState === "resolved" &&
           acceptedMatches.length === 0) {
@@ -523,9 +835,22 @@ export function createFactualEvidenceService(
       const relationshipResolution = {
         resolutionState,
         candidateEntityIds,
-        fuzzyCandidates: rawResolution.fuzzyCandidates,
+        fuzzyCandidates: exposedFuzzyCandidates,
         catalogVersion: rawResolution.catalogVersion,
         resolverVersion: rawResolution.resolverVersion,
+      };
+      const windchillCodebeamerRelationshipResolution = {
+        resolutionState: windchillCodebeamerPairRequested
+          ? windchillCodebeamerRawResolution.resolutionState
+          : "not-applicable" as const,
+        targetEntityIds: windchillCodebeamerPairRequested
+          ? windchillCodebeamerRawResolution.targetEntityIds
+          : [],
+        candidateEntityIds: windchillCodebeamerPairRequested
+          ? windchillCodebeamerRawResolution.candidateEntityIds
+          : [],
+        catalogVersion: windchillCodebeamerRawResolution.catalogVersion,
+        resolverVersion: windchillCodebeamerRawResolution.resolverVersion,
       };
       const allProjectedFacts = projection.facts;
       const generallySelectedFacts = allProjectedFacts
@@ -545,15 +870,54 @@ export function createFactualEvidenceService(
             containsIgnoreCase(plan.fieldIds, fact.fieldId) &&
             (isMovementQuery
               ? selectedMovementIds.has(fact.sourceEntityId)
-              : acceptedMatches.some((match) => match.targetEntityId === fact.sourceEntityId)),
+              : acceptedMatches.some((match) => match.targetEntityId === fact.sourceEntityId) ||
+                isStockQuery &&
+                  hasAuthoritativeFactEvidence(fact) &&
+                  sourceAuthoritative(graphEntityById.get(fact.sourceEntityId)) &&
+                  resolvedMaterialNumbers.has(stockMetricMaterialNumber(fact) ?? "")),
           )
         : [];
-      const selectedFacts = relationshipSelectionRequested
-        ? [
-            ...generallySelectedFacts.filter((fact) => fact.sourceApplication !== "sap"),
-            ...expandedSapFacts,
-          ]
-        : generallySelectedFacts;
+      const expandedCodebeamerFacts = windchillCodebeamerPairRequested
+        ? allProjectedFacts.filter((fact) =>
+            fact.sourceApplication === "codebeamer" &&
+            plan.fieldIds.length > 0 &&
+            containsIgnoreCase(plan.fieldIds, fact.fieldId),
+          )
+        : [];
+      const selectedWindchillPartIds = new Set(selectedPartIds);
+      const expandedWindchillConfigitPartFacts = windchillConfigitPairRequested
+        ? allProjectedFacts.filter((fact) =>
+            fact.sourceApplication === "windchill" &&
+            selectedWindchillPartIds.has(fact.sourceEntityId) &&
+            containsIgnoreCase(plan.fieldIds, fact.fieldId) &&
+            hasAuthoritativeFactEvidence(fact) &&
+            sourceAuthoritative(graphEntityById.get(fact.sourceEntityId)),
+          )
+        : [];
+      const expandedConfigitFacts = windchillConfigitPairRequested
+        ? allProjectedFacts.filter((fact) =>
+            fact.sourceApplication === "configit" &&
+            windchillConfigitCandidateIds.has(fact.sourceEntityId) &&
+            requestedConfigitFieldIds.has(fact.fieldId) &&
+            hasAuthoritativeFactEvidence(fact) &&
+            sourceAuthoritative(graphEntityById.get(fact.sourceEntityId)),
+          )
+        : [];
+      const expandedSourceApplications = new Set([
+        ...(relationshipSelectionRequested ? ["sap"] : []),
+        ...(windchillCodebeamerPairRequested ? ["codebeamer"] : []),
+        ...(windchillConfigitPairRequested ? ["windchill", "configit"] : []),
+      ]);
+      const selectedFacts = [
+        ...generallySelectedFacts.filter((fact) =>
+          !expandedSourceApplications.has(fact.sourceApplication),
+        ),
+        ...(relationshipSelectionRequested ? expandedSapFacts : []),
+        ...(windchillCodebeamerPairRequested ? expandedCodebeamerFacts : []),
+        ...(windchillConfigitPairRequested
+          ? [...expandedWindchillConfigitPartFacts, ...expandedConfigitFacts]
+          : []),
+      ];
       const facts = selectedFacts
         .map((fact) => ({
           ...fact,
@@ -581,6 +945,10 @@ export function createFactualEvidenceService(
           facts,
           relationshipMappings,
           relationshipResolution,
+          windchillCodebeamerRelationshipMappings: windchillCodebeamerMappings,
+          windchillCodebeamerRelationshipResolution,
+          windchillConfigitRelationshipMappings: [],
+          windchillConfigitRelationshipResolution,
         },
       };
     },

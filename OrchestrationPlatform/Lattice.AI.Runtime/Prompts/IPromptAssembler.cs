@@ -12,7 +12,8 @@ public interface IPromptAssembler
         ImpactAnswerRequest request,
         PromptBundle prompt,
         string? tokenizerModelName = null,
-        IReadOnlyList<FewShotPromptExample>? examples = null);
+        IReadOnlyList<FewShotPromptExample>? examples = null,
+        bool includeRelationshipGuidance = false);
 
     ModelRequest Assemble(
         ImpactAnswerRequest request,

@@ -1,7 +1,10 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { legacyHandoffToIntelligence } from "@/features/lattice-next/engines/legacy-handoff-to-intelligence";
 import type { LatticeHandoff } from "@/features/lattice-next/contracts/handoff";
-import { attachLiveWindchillPartNumber } from "@/features/lattice-next/plm-brain/source-adapters/windchill-part-identity";
+import {
+  attachLiveWindchillPartNumber,
+  attachLiveWindchillPartResourceUri,
+} from "@/features/lattice-next/plm-brain/source-adapters/windchill-part-identity";
 import type {
   EngineeringIntelligenceInvestigationV1,
   IntelligenceEntity,
@@ -270,6 +273,32 @@ export async function POST(request: NextRequest) {
 
     if (requirements.ok) {
       const part = requirements.value.part;
+      const resourceUriEvidenceId = `windchill:evidence:resource-uri:${safe(nativeId)}`;
+      const sourceEntity = entities.find((entity) => entity.id === sourceEntityId);
+      if (
+        part.resourceUri &&
+        windchill.sourceMetadata?.discoveryProviderMode === "live" &&
+        sourceEntity?.provenance.source === "windchill" &&
+        sourceEntity.provenance.authority === "source-authoritative"
+      ) {
+        entities = attachLiveWindchillPartResourceUri(
+          entities,
+          sourceEntityId,
+          part.resourceUri,
+          "live",
+          resourceUriEvidenceId,
+        );
+        evidence.push({
+          id: resourceUriEvidenceId,
+          kind: "source-extraction",
+          summary: "Windchill Part resource URI captured from OData source data.",
+          source: "windchill",
+          provenance: provenance("bom-windchill:requirements", nativeId),
+          temporal,
+          fieldId: "windchill.part.resource-uri",
+          sourceFieldName: "@odata.id",
+        });
+      }
       addProjectedValue(
         "physical-attribute",
         "material",

@@ -49,6 +49,8 @@ function logInvestigationEvidenceDiagnostic(event: string, details: Record<strin
   }
 }
 
+const WINDCHILL_PART_OID = /^OR:wt\.part\.WTPart:\d+$/i;
+
 export function createImpactEvidenceService(
   loadSnapshot: SnapshotLoader,
   enrichSnapshot: SnapshotEnricher = ensureInvestigationKnowledgeGraph,
@@ -127,9 +129,20 @@ export function createImpactEvidenceService(
     async resolveEntity(investigationId, candidateEntityId, authorization) {
       if (!candidateEntityId.trim()) throw new ImpactEvidenceServiceError(400, "Candidate entity ID is required.");
       const graph = await loadGraph(investigationId);
-      const matches = graph.entities.filter((entity) =>
+      const exactMatches = graph.entities.filter((entity) =>
         entity.id === candidateEntityId || entity.nativeId === candidateEntityId,
       );
+      const windchillParts = exactMatches.filter((entity) =>
+        entity.application?.toLowerCase() === "windchill" && entity.kind.toLowerCase() === "part",
+      );
+      const matches = WINDCHILL_PART_OID.test(candidateEntityId)
+        ? windchillParts.length
+          ? windchillParts
+          : exactMatches.filter((entity) =>
+              entity.application?.toLowerCase() === "windchill" &&
+              entity.kind.toLowerCase() === "source-representation",
+            )
+        : exactMatches;
       const candidateIds = [...new Set(matches.map((entity) => entity.id))].sort();
       const disposition = matches.length === 1 ? "Resolved" : matches.length > 1 ? "Ambiguous" : "Unresolved";
       const entity = matches.length === 1

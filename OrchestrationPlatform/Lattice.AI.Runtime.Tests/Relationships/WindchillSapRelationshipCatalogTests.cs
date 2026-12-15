@@ -78,14 +78,14 @@ public sealed class WindchillSapRelationshipCatalogTests
     }
 
     [Fact]
-    public void Parse_AcceptsUpdatedExactThenHighConfidenceFuzzyStrategy()
+    public void Parse_AcceptsExactThenAllFuzzyCandidatesStrategy()
     {
         var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
         var rules = valid.Rules.ToArray();
         rules[0] = rules[0] with
         {
             JoinStrategy =
-                "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+                "cross-application-product-identity-exact-then-fuzzy-all-candidates",
         };
         var json = SerializeCatalog(valid with { Rules = rules });
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
@@ -93,7 +93,7 @@ public sealed class WindchillSapRelationshipCatalogTests
         var catalog = WindchillSapRelationshipCatalogProvider.Parse(stream);
 
         Assert.Equal(
-            "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            "cross-application-product-identity-exact-then-fuzzy-all-candidates",
             catalog.Rules[0].JoinStrategy);
     }
 
@@ -144,14 +144,23 @@ public sealed class WindchillSapRelationshipCatalogTests
             rule.RuleId == "WC_SAP_PART_MATERIAL");
         var preferred = catalog.Rules.Single(rule =>
             rule.RuleId == "WC_SAP_PREFERRED_PRODUCT_CONTEXT");
+        var changeMovement = catalog.Rules.Single(rule =>
+            rule.RuleId == "WC_CHANGE_TO_SAP_MOVEMENT");
         var taxonomy = catalog.Rules.Single(rule =>
             rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY");
 
         Assert.Equal(
-            "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            "cross-application-product-identity-exact-then-fuzzy-all-candidates",
             partMaterial.JoinStrategy);
         Assert.True(preferred.JoinEligible);
         Assert.Equal("preferred-product-id-equality", preferred.JoinStrategy);
+        Assert.Equal(
+            "change-notice-number-to-material-document-or-affected-part-path",
+            changeMovement.JoinStrategy);
+        Assert.Contains("windchill.change-notice.number", changeMovement.FactualFieldIds);
+        Assert.Contains(
+            "sap.material-movement.material-document",
+            changeMovement.FactualFieldIds);
         Assert.False(taxonomy.JoinEligible);
         Assert.True(taxonomy.TaxonomyMappingRequired);
         Assert.Equal("governed-taxonomy-mapping", taxonomy.JoinStrategy);

@@ -2,6 +2,8 @@ using System.Text.Json;
 using Lattice.AI.Runtime.ContextCompilation;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Evidence;
+using Lattice.AI.Runtime.Relationships;
+using Lattice.AI.Runtime.Contracts.Relationships;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 
@@ -45,6 +47,278 @@ public sealed class ApplicationAnswerPackBuilderTests
         Assert.Contains(shared.Package.EngineeringFacts, fact => fact.FactId == "configit-fact");
         Assert.Contains(shared.Package.Sources, source => source.EvidenceId == "evidence-sap");
         Assert.Contains(shared.Package.Sources, source => source.EvidenceId == "evidence-configit");
+    }
+
+    [Fact]
+    public void Build_CreatesRelationshipPackWithBothApplicationsFactsAndKeepsExistingPacksSeparate()
+    {
+        var facts = new[]
+        {
+            Fact("windchill-fact", "Windchill", ["wc-evidence"], ["wc-citation"], "\"PART-1\""),
+            Fact("sap-fact", "SAP", ["sap-evidence"], ["sap-citation"], "\"MAT-1\"")
+        };
+        var rule = WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+            .Single(candidate => candidate.RuleId == "WC_SAP_PART_TO_STOCK");
+        var mapping = new WindchillSapRelationshipMappingEvidence(
+            "mapping-1",
+            rule.RuleId,
+            "Windchill",
+            "part-1",
+            "SAP",
+            "material-1",
+            ["mapping-evidence"],
+            ["mapping-citation"],
+            facts[0].Provenance);
+        var relationshipContext = new WindchillSapRelationshipContextBlock(
+            "windchill-sap-v2",
+            [new WindchillSapRelationshipRuleContext(rule, "resolved", [mapping], facts)]);
+        var ledger = Ledger(facts: facts, sources: [
+            Source("wc-evidence", "Windchill"),
+            Source("sap-evidence", "SAP"),
+            Source("mapping-evidence", "Windchill-SAP") with { CitationId = "mapping-citation" }
+        ]) with
+        {
+            RelationshipContext = relationshipContext,
+            RelationshipMappings = [mapping]
+        };
+
+        var packs = new ApplicationAnswerPackBuilder().Build(ledger);
+        var relationshipPack = Assert.Single(packs, pack =>
+            pack.ApplicationKey == ApplicationAnswerPackBuilder.CrossApplicationKey);
+
+        Assert.Equal(["windchill-fact", "sap-fact"], relationshipPack.Package.EngineeringFacts.Select(fact => fact.FactId));
+        Assert.Equal(
+            ["fact:windchill-fact", "fact:sap-fact"],
+            relationshipPack.CandidateIds.Where(candidateId => candidateId.StartsWith("fact:", StringComparison.Ordinal)));
+        Assert.Equal(relationshipContext, relationshipPack.Package.RelationshipContext);
+        Assert.Equal([mapping], relationshipPack.Package.RelationshipMappings);
+        Assert.Contains(relationshipPack.Package.Sources, source => source.EvidenceId == "wc-evidence");
+        Assert.Contains(relationshipPack.Package.Sources, source => source.EvidenceId == "sap-evidence");
+        Assert.Contains(relationshipPack.Package.Sources, source =>
+            source.EvidenceId == "mapping-evidence" &&
+            source.CitationId == "mapping-citation");
+        Assert.All(
+            packs.Where(pack => pack.ApplicationKey != ApplicationAnswerPackBuilder.CrossApplicationKey),
+            pack => Assert.Null(pack.Package.RelationshipContext));
+    }
+
+    [Fact]
+    public void Build_CarriesAssumedCodebeamerCandidatesAndSourcePassagesInItsOwnPack()
+    {
+        var targetFact = Fact(
+            "codebeamer-title",
+            "codebeamer",
+            ["codebeamer-title-evidence"],
+            ["codebeamer-title-citation"],
+            "\"Seal requirements\"");
+        var resolution = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "assumed",
+            ["REQ-123"],
+            ["REQ-123"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var relationshipContext = new WindchillCodebeamerRelationshipContextBlock(
+            "windchill-codebeamer-v2",
+            resolution,
+            [],
+            [targetFact],
+            "complete",
+            ["requirement.title"],
+            []);
+        var ledger = Ledger(
+            facts: [targetFact],
+            passages: [
+                Passage("codebeamer-title-passage", "codebeamer") with
+                {
+                    EvidenceIds = ["codebeamer-title-evidence"],
+                    CitationIds = ["codebeamer-title-citation"]
+                }
+            ],
+            sources: [
+                Source("windchill-uri-evidence", "windchill") with { CitationId = "windchill-uri-citation" },
+                Source("codebeamer-uri-evidence", "codebeamer") with { CitationId = "codebeamer-uri-citation" },
+                Source("codebeamer-title-evidence", "codebeamer") with { CitationId = "codebeamer-title-citation" }
+            ]) with
+        {
+            WindchillCodebeamerRelationshipMappings = [],
+            WindchillCodebeamerRelationshipResolution = resolution,
+            WindchillCodebeamerRelationshipContext = relationshipContext
+        };
+
+        var relationshipPack = Assert.Single(
+            new ApplicationAnswerPackBuilder().Build(ledger),
+            pack => pack.ApplicationKey == ApplicationAnswerPackBuilder.CrossApplicationKey);
+
+        Assert.Equal(relationshipContext, relationshipPack.Package.WindchillCodebeamerRelationshipContext);
+        Assert.Equal(["codebeamer-title"], relationshipPack.Package.EngineeringFacts.Select(fact => fact.FactId));
+        Assert.Equal("assumed", relationshipPack.Package.WindchillCodebeamerRelationshipResolution?.ResolutionState);
+        Assert.Empty(relationshipPack.Package.WindchillCodebeamerRelationshipMappings);
+        Assert.Contains(relationshipPack.Package.Sources, source => source.EvidenceId == "codebeamer-title-evidence");
+        Assert.Equal(
+            ["codebeamer-title-passage"],
+            relationshipPack.Package.SourceEvidencePassages
+                .Select(passage => passage.PassageId)
+                .Order(StringComparer.Ordinal));
+        Assert.All(
+            new ApplicationAnswerPackBuilder().Build(ledger)
+                .Where(pack => pack.ApplicationKey != ApplicationAnswerPackBuilder.CrossApplicationKey),
+            pack => Assert.Null(pack.Package.WindchillCodebeamerRelationshipContext));
+    }
+
+    [Fact]
+    public void Build_CarriesAllConfigitCandidateFactsAndResolutionIntoCrossApplicationPack()
+    {
+        var partFact = Fact(
+            "windchill-number",
+            "windchill",
+            ["windchill-number-evidence"],
+            ["windchill-number-citation"],
+            "\"0000003874\"") with
+        {
+            SourceEntityId = "windchill-part-3874",
+            FieldId = "windchill.part.number"
+        };
+        var identityFact = Fact(
+            "configit-rule-identity",
+            "configit",
+            ["configit-identity-evidence"],
+            ["configit-identity-citation"],
+            "\"RULE-1\"") with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule",
+            FieldId = "configit.rule.identity",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var expressionFact = Fact(
+            "configit-rule-expression",
+            "configit",
+            ["configit-expression-evidence"],
+            ["configit-expression-citation"],
+            "\"FEATURE_A && FEATURE_B\"") with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule",
+            FieldId = "configit.rule.expression"
+        };
+        var resolution = new WindchillConfigitRelationshipResolutionEvidence(
+            "assumed",
+            ["configit-rule-1"],
+            ["configit-rule-1"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1");
+        var relationshipContext = new WindchillConfigitRelationshipContextBlock(
+            "windchill-configit-v1",
+            resolution,
+            [identityFact, expressionFact],
+            "complete",
+            ["configit.rule.expression"],
+            []);
+        var ledger = Ledger(
+            facts: [partFact, identityFact, expressionFact],
+            sources: [
+                Source("windchill-number-evidence", "windchill"),
+                Source("configit-identity-evidence", "configit"),
+                Source("configit-expression-evidence", "configit")
+            ]) with
+        {
+            WindchillConfigitRelationshipResolution = resolution,
+            WindchillConfigitRelationshipContext = relationshipContext
+        };
+
+        var relationshipPack = Assert.Single(
+            new ApplicationAnswerPackBuilder().Build(ledger),
+            pack => pack.ApplicationKey == ApplicationAnswerPackBuilder.CrossApplicationKey);
+        var serializedPack = CompactApplicationAnswerPackSerializer.Encode(relationshipPack);
+
+        Assert.Equal(relationshipContext, relationshipPack.Package.WindchillConfigitRelationshipContext);
+        Assert.Equal(
+            ["windchill-number", "configit-rule-identity", "configit-rule-expression"],
+            relationshipPack.Package.EngineeringFacts.Select(fact => fact.FactId));
+        Assert.Equal("assumed", relationshipPack.Package.WindchillConfigitRelationshipResolution?.ResolutionState);
+        Assert.Contains("fact:configit-rule-expression", serializedPack.CandidateIds);
+        var factAlias = Assert.Single(
+            serializedPack.AliasToOriginalId,
+            item => item.Value == "configit-rule-expression").Key;
+        var fieldNames = serializedPack.Payload.GetProperty("k")
+            .EnumerateArray()
+            .Select(item => item.GetString()!)
+            .ToArray();
+        var fieldIndex = Array.IndexOf(fieldNames, "exactSourceValue");
+        const string base36Digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        var base36Characters = new Stack<char>();
+        do
+        {
+            base36Characters.Push(base36Digits[fieldIndex % 36]);
+            fieldIndex /= 36;
+        } while (fieldIndex > 0);
+        var exactValueField = "$" + new string(base36Characters.ToArray());
+        var serializedFact = Assert.Single(
+            serializedPack.Payload.GetProperty("fa").EnumerateArray(),
+            row => row.GetProperty("i").EnumerateArray()
+                .Any(alias => alias.GetString() == factAlias));
+        Assert.Equal("FEATURE_A && FEATURE_B", serializedFact.GetProperty(exactValueField).GetString());
+    }
+
+    [Fact]
+    public void Partition_RepeatsRelationshipRulesAndRetainsFactOrderAcrossPartitions()
+    {
+        var facts = new[]
+        {
+            Fact("windchill-z", "Windchill", ["wc-evidence"], ["wc-citation"], "\"PART-1\""),
+            Fact("sap-a", "SAP", ["sap-evidence"], ["sap-citation"], "\"MAT-1\"")
+        };
+        var rule = WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+            .Single(candidate => candidate.RuleId == "WC_SAP_PART_TO_STOCK");
+        var mapping = new WindchillSapRelationshipMappingEvidence(
+            "mapping-1",
+            rule.RuleId,
+            "Windchill",
+            "part-1",
+            "SAP",
+            "material-1",
+            ["mapping-evidence"],
+            ["mapping-citation"],
+            facts[0].Provenance);
+        var ledger = Ledger(facts: facts, sources: [
+            Source("mapping-evidence", "Windchill-SAP") with { CitationId = "mapping-citation" }
+        ]) with
+        {
+            RelationshipContext = new WindchillSapRelationshipContextBlock(
+                "windchill-sap-v2",
+                [new WindchillSapRelationshipRuleContext(rule, "resolved", [mapping], facts)]),
+            RelationshipMappings = [mapping]
+        };
+        var builder = new ApplicationAnswerPackBuilder();
+        var pack = Assert.Single(builder.Build(ledger), candidate =>
+            candidate.ApplicationKey == ApplicationAnswerPackBuilder.CrossApplicationKey);
+
+        var partitions = builder.Partition(
+            pack,
+            candidatePack => candidatePack.CandidateIds.Count,
+            1);
+
+        Assert.Equal(
+            ["windchill-z", "sap-a"],
+            partitions.SelectMany(partition =>
+                partition.Package.RelationshipContext!.Rules.SelectMany(ruleContext => ruleContext.Facts))
+                .Select(fact => fact.FactId));
+        Assert.All(partitions, partition =>
+        {
+            var partitionFacts = partition.Package.EngineeringFacts.Select(fact => fact.FactId).ToHashSet(StringComparer.Ordinal);
+            Assert.All(
+                partition.Package.RelationshipContext!.Rules.SelectMany(ruleContext => ruleContext.Facts),
+                fact => Assert.Contains(fact.FactId, partitionFacts));
+            Assert.Contains(
+                partition.Package.Sources,
+                source => source.EvidenceId == "mapping-evidence" &&
+                          source.CitationId == "mapping-citation");
+            Assert.Equal(
+                ["mapping-evidence"],
+                partition.Package.RelationshipContext.Rules
+                    .SelectMany(ruleContext => ruleContext.Mappings)
+                    .SelectMany(mappingEvidence => mappingEvidence.EvidenceIds));
+        });
     }
 
     [Fact]

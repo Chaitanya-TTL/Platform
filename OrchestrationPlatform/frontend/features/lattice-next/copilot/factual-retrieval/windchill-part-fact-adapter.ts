@@ -609,8 +609,15 @@ function mapWindchillPartFacts(
   const facts: GenericFactV1[] = [];
   const diagnostics: FactAdapterDiagnosticV1[] = [];
   const omissions: FactAdapterOmissionV1[] = [];
+  const isPartRevisionRecord = (entity: IntelligenceEntity) =>
+    entity.kind === "part-revision" ||
+    Object.values(entity.sourceFieldMetadata ?? {}).flat().some((candidate) =>
+      candidate.nativeRecordKind === "part-revision" ||
+      candidate.sourceFieldName === "recordKind" &&
+        candidate.sourceValue === "part-revision",
+    );
   const eligibleEntities = investigation.entities.filter((entity) =>
-    (entity.kind === "part-occurrence" || entity.kind === "part-revision" || entity.kind === "part") &&
+    (entity.kind === "part-occurrence" || entity.kind === "part" || isPartRevisionRecord(entity)) &&
     entity.assertion === "fact" &&
     entity.provenance.source === WINDCHILL_PART_FIELD_REGISTRY_V1.sourceApplication,
   );

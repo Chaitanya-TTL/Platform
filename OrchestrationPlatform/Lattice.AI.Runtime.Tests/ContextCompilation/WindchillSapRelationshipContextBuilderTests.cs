@@ -30,7 +30,7 @@ public sealed class WindchillSapRelationshipContextBuilderTests
         var block = Assert.IsType<WindchillSapRelationshipContextBlock>(
             new WindchillSapRelationshipContextBuilder().Build(workload, context));
 
-        Assert.Equal("windchill-sap-v1", block.CatalogVersion);
+        Assert.Equal("windchill-sap-v2", block.CatalogVersion);
         Assert.Contains(block.Rules, rule => rule.Rule.RuleId == "WC_SAP_PART_MATERIAL");
         Assert.Contains(block.Rules, rule => rule.Rule.RuleId == "WC_SAP_PART_TO_STOCK");
         Assert.DoesNotContain(block.Rules, rule => rule.Rule.RuleId == "WC_CHANGE_TO_SAP_MOVEMENT");
@@ -139,9 +139,9 @@ public sealed class WindchillSapRelationshipContextBuilderTests
     }
 
     [Fact]
-    public void Build_PreservesContextOnlyAndTaxonomyRestrictions()
+    public void Build_PreservesPreferredProductJoinEligibilityAndTaxonomyRestrictions()
     {
-        var contextOnly = BuildFor(
+        var preferredProduct = BuildFor(
             "WC_SAP_PREFERRED_PRODUCT_CONTEXT",
             [Mapping("preferred-product", "material-1", "mapping-evidence-1", "mapping-citation-1")],
             [
@@ -156,8 +156,8 @@ public sealed class WindchillSapRelationshipContextBuilderTests
                 Fact("SAP", "material-1", "sap.material.material-type", "material-type")
             ]);
 
-        Assert.Equal("context-only", contextOnly.ResolutionStatus);
-        Assert.Empty(contextOnly.Mappings);
+        Assert.Equal("unresolved", preferredProduct.ResolutionStatus);
+        Assert.Empty(preferredProduct.Mappings);
         Assert.Equal("mapping-required", taxonomy.ResolutionStatus);
         Assert.Empty(taxonomy.Mappings);
     }

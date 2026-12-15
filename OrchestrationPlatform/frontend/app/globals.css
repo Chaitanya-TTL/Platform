@@ -92,7 +92,8 @@ small { font-size: .75rem; line-height: 1.35; }
   --lattice-color-turquoise: #12C6B3;
   --lattice-color-neon-purple: #8468F6;
   --lattice-color-deep-blue: #001B5B;
-  --lattice-color-steel-grey: #272727;
+  --lattice-color-steel-grey: #070707;
+  --lattice-color-aerospace-purple: #340635;
   --lattice-color-white: #FFFFFF;
   --lattice-surface: var(--lattice-color-white);
   --lattice-surface-subtle: rgba(39, 39, 39, 0.04);
@@ -117,6 +118,48 @@ small { font-size: .75rem; line-height: 1.35; }
   --lattice-text-muted: rgba(255, 255, 255, 0.72);
   --lattice-border: rgba(255, 255, 255, 0.18);
   --lattice-focus-ring: var(--lattice-color-turquoise);
+}
+
+.lattice-copilot-theme {
+  --lattice-copilot-surface: var(--lattice-color-white);
+  --lattice-copilot-chat-surface: color-mix(in oklch, var(--lattice-color-steel-grey) 4%, var(--lattice-color-white));
+  --lattice-copilot-surface-raised: var(--lattice-copilot-chat-surface);
+  --lattice-copilot-surface-hover: color-mix(in oklch, var(--lattice-color-steel-grey) 8%, var(--lattice-color-white));
+  --lattice-copilot-selected-surface: color-mix(in oklch, var(--lattice-color-deep-blue) 4%, var(--lattice-color-white));
+  --lattice-copilot-user-message-surface: color-mix(in oklch, var(--lattice-color-steel-grey) 5%, var(--lattice-color-white));
+  --lattice-copilot-text: var(--lattice-color-steel-grey);
+  --lattice-copilot-text-muted: color-mix(in oklch, var(--lattice-color-steel-grey) 68%, var(--lattice-color-white));
+  --lattice-copilot-border: color-mix(in oklch, var(--lattice-color-steel-grey) 16%, var(--lattice-color-white));
+  --lattice-copilot-control-border: color-mix(in oklch, var(--lattice-color-steel-grey) 55%, var(--lattice-color-white));
+  --lattice-copilot-action: var(--lattice-color-deep-blue);
+  --lattice-copilot-action-hover: color-mix(in oklch, var(--lattice-color-deep-blue) 92%, var(--lattice-color-white));
+  --lattice-copilot-action-text: var(--lattice-color-white);
+  --lattice-copilot-selected-marker: var(--lattice-color-deep-blue);
+  --lattice-copilot-focus: var(--lattice-color-deep-blue);
+  --lattice-copilot-link: var(--lattice-color-deep-blue);
+  --lattice-copilot-link-hover: var(--lattice-color-steel-grey);
+  --lattice-copilot-secondary: var(--lattice-color-aerospace-purple);
+}
+
+.dark .lattice-copilot-theme {
+  --lattice-copilot-surface: var(--lattice-color-steel-grey);
+  --lattice-copilot-chat-surface: color-mix(in oklch, var(--lattice-color-steel-grey) 92%, var(--lattice-color-white));
+  --lattice-copilot-surface-raised: var(--lattice-copilot-chat-surface);
+  --lattice-copilot-surface-hover: color-mix(in oklch, var(--lattice-color-steel-grey) 88%, var(--lattice-color-white));
+  --lattice-copilot-selected-surface: color-mix(in oklch, var(--lattice-color-steel-grey) 86%, var(--lattice-color-white));
+  --lattice-copilot-user-message-surface: color-mix(in oklch, var(--lattice-color-steel-grey) 88%, var(--lattice-color-white));
+  --lattice-copilot-text: var(--lattice-color-white);
+  --lattice-copilot-text-muted: color-mix(in oklch, var(--lattice-color-white) 72%, var(--lattice-color-steel-grey));
+  --lattice-copilot-border: color-mix(in oklch, var(--lattice-color-white) 24%, var(--lattice-color-steel-grey));
+  --lattice-copilot-control-border: color-mix(in oklch, var(--lattice-color-white) 48%, var(--lattice-color-steel-grey));
+  --lattice-copilot-action: var(--lattice-color-white);
+  --lattice-copilot-action-hover: color-mix(in oklch, var(--lattice-color-white) 92%, var(--lattice-color-steel-grey));
+  --lattice-copilot-action-text: var(--lattice-color-deep-blue);
+  --lattice-copilot-selected-marker: color-mix(in oklch, var(--lattice-color-aerospace-purple) 35%, var(--lattice-color-white));
+  --lattice-copilot-focus: var(--lattice-color-white);
+  --lattice-copilot-link: var(--lattice-color-white);
+  --lattice-copilot-link-hover: color-mix(in oklch, var(--lattice-color-aerospace-purple) 25%, var(--lattice-color-white));
+  --lattice-copilot-secondary: color-mix(in oklch, var(--lattice-color-aerospace-purple) 25%, var(--lattice-color-white));
 }
 
 .lattice-brand-scope [class~="focus-visible:outline"]:focus-visible {

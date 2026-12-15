@@ -117,7 +117,7 @@ export default function Home() {
           <div className="flex items-center gap-2">
             <ThemeToggle compact />
             <Link
-              href="/bom-comparison"
+              href="/lattice"
               className="inline-flex h-10 items-center gap-2 rounded-xl bg-cyan-600 px-4 text-sm font-semibold text-white shadow-lg shadow-cyan-500/15 transition hover:bg-cyan-500"
             >
               Open workspace

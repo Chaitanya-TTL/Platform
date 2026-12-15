@@ -30,10 +30,10 @@ public sealed class WindchillSapRelationshipCatalogProvider
     private static readonly IReadOnlyDictionary<string, string> RequiredJoinStrategies =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["WC_SAP_PART_MATERIAL"] = "cross-application-product-identity-exact-then-high-confidence-fuzzy",
+            ["WC_SAP_PART_MATERIAL"] = "cross-application-product-identity-exact-then-fuzzy-all-candidates",
             ["WC_SAP_PREFERRED_PRODUCT_CONTEXT"] = "preferred-product-id-equality",
             ["WC_SAP_PART_TO_STOCK"] = "cross-application-product-identity-or-preferred-product-id",
-            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "affected-part-product-identity-and-preferred-product-id",
+            ["WC_CHANGE_TO_SAP_MOVEMENT"] = "change-notice-number-to-material-document-or-affected-part-path",
             ["WC_SAP_MATERIAL_TYPE_TAXONOMY"] = "governed-taxonomy-mapping",
         };
 

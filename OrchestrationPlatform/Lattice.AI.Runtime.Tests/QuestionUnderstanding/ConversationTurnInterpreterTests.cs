@@ -20,6 +20,11 @@ public sealed class ConversationTurnInterpreterTests
         ["Which teams own those materials?", ConversationTurnType.FollowUpOwnershipQuestion],
         ["Why are those materials affected?", ConversationTurnType.FollowUpExplanation],
         ["Compare those two parts.", ConversationTurnType.FollowUpComparison],
+        ["Compare the Windchill Part's version/latest values with each Codebeamer Requirement's version/stale values. Keep the systems' fields distinct and do not infer equivalence.", ConversationTurnType.NewImpactQuestion],
+        ["For Windchill Part 0000003874, compare each Configit candidate's rule expression and enabled value.", ConversationTurnType.NewImpactQuestion],
+        ["For Windchill Part 0000003874, show the Configit rule expressions and family codes. Pair values only when the evidence identifies the same candidate.", ConversationTurnType.NewImpactQuestion],
+        ["For part 0000003874, compare each rule expression with its on/off value.", ConversationTurnType.NewImpactQuestion],
+        ["I only have part number 0000003874. Summarize the supported expressions and enabled values.", ConversationTurnType.NewImpactQuestion],
         ["I meant the first one.", ConversationTurnType.ClarificationResponse],
         ["Summarize this investigation.", ConversationTurnType.Unsupported]
     ];
@@ -155,6 +160,84 @@ public sealed class ConversationTurnInterpreterTests
         Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
         Assert.Equal(["R-456"], result.ExplicitIdentifiers);
         Assert.Equal(["R-456"], result.ReferenceCandidateIds);
+    }
+
+    [Fact]
+    public async Task InterpretAsync_TreatsExplicitWindchillComparisonAsANewQuestionWithoutPriorState()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var result = await Interpret(
+            $"Compare the exact-URI Requirement links for Windchill Parts {partId} and 0000003874.",
+            null);
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.Equal([partId], result.ReferenceCandidateIds);
+        Assert.Empty(result.ReasonCodes);
+        Assert.False(result.ClarificationRequired);
+    }
+
+    [Fact]
+    public async Task InterpretAsync_RecognizesBareNumericPartForConfigitFieldComparison()
+    {
+        var result = await Interpret(
+            "For `0000003874`, compare the available descriptions with the enabled values. Keep values separate if the records cannot be reliably linked.",
+            null);
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.Contains("configit.rule.enabled", result.RequestedFactFieldIds);
+        Assert.Empty(result.ReasonCodes);
+        Assert.False(result.ClarificationRequired);
+    }
+
+    [Fact]
+    public async Task InterpretAsync_DoesNotTreatWindchillPartNumberRestrictionAsAFollowUp()
+    {
+        var result = await Interpret(
+            "For Windchill Part number `0000003874`, report the supplied Codebeamer candidates’ IDs and titles. Treat the number only as a Windchill selector; do not equate it with a Codebeamer ID.",
+            null);
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.Empty(result.ReferenceCandidateIds);
+        Assert.Empty(result.ReasonCodes);
+        Assert.False(result.ClarificationRequired);
+    }
+
+    [Fact]
+    public async Task InterpretAsync_DoesNotTreatNegatedComparisonAsAFollowUp()
+    {
+        var result = await Interpret(
+            "What native IDs are present for every supplied Codebeamer Requirement candidate? Cite each ID; do not compare IDs across systems.",
+            null);
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.False(result.ClarificationRequired);
+    }
+
+    [Theory]
+    [InlineData("For OR:wt.part.WTPart:1717121, check Codebeamer oslcTraceLinkTargetUris only.")]
+    [InlineData("For OR:wt.part.WTPart:1717121, check Codebeamer externalReferences only.")]
+    [InlineData("For OR:wt.part.WTPart:1717121, identify any Codebeamer Requirement that appears related only because its native ID matches a Windchill value.")]
+    public async Task InterpretAsync_TreatsExplicitWindchillQuestionWithOnlyAsNewQuestion(
+        string question)
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var result = await Interpret(question, null);
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.Equal([partId], result.ExplicitIdentifiers);
+        Assert.Equal([partId], result.ReferenceCandidateIds);
+        Assert.False(result.ClarificationRequired);
+    }
+
+    [Fact]
+    public async Task InterpretAsync_ExtractsWindchillNativeIdentifier()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var result = await Interpret(
+            $"Which SAP material is explicitly mapped to Windchill Part {partId}?",
+            null);
+
+        Assert.Equal([partId], result.ExplicitIdentifiers);
     }
 
     [Theory]

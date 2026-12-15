@@ -9,13 +9,6 @@ import { WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION } from "../../plm-brain/univ
 export const WINDCHILL_SAP_RELATIONSHIP_RESOLVER_VERSION =
   "windchill-sap-relationship-resolver-v1";
 
-export type WindchillSapFuzzyCalibration = {
-  algorithm: "normalized-levenshtein-v1";
-  acceptanceThreshold: number;
-  ambiguityMargin: number;
-  datasetVersion: string;
-};
-
 export type AcceptedWindchillSapRelationshipEvidence = {
   sourceEntityId: string;
   targetEntityId: string;
@@ -33,14 +26,13 @@ export type WindchillSapFactScopePlan = {
   readonly exactIdentifiers: readonly string[];
   readonly fieldIds: readonly string[];
   readonly acceptedRelationshipEvidence?: readonly AcceptedWindchillSapRelationshipEvidence[];
-  readonly fuzzyCalibration?: WindchillSapFuzzyCalibration;
 };
 
 export type WindchillSapRelationshipMatchMethod =
   | "identity-exact"
   | "preferred-product-id"
   | "accepted-evidence"
-  | "fuzzy-high-confidence";
+  | "fuzzy-field-mapping";
 
 export type WindchillSapRelationshipMatch = {
   sourceEntityId: string;
@@ -116,11 +108,17 @@ const sourceIdentityFields: readonly IdentityFieldDefinition[] = [
       "partNumber",
       "esiMaterialNumber",
       "requirements.part.number",
+      "requirements.part.id",
+      "versions.partId",
       "versions.number",
       "windchill.sourceMetadata.partNumber",
       "number",
     ],
-    fieldIds: ["windchill.part.number"],
+    fieldIds: [
+      "windchill.part.identity",
+      "windchill.part.native-id",
+      "windchill.part.number",
+    ],
   },
   {
     key: "enterpriseIdentity",
@@ -152,12 +150,17 @@ const targetIdentityFields: readonly IdentityFieldDefinition[] = [
   },
 ];
 
-function isSourceEndpoint(entity: IntelligenceEntity): boolean {
+export function isSourceWindchillPartEndpoint(entity: IntelligenceEntity): boolean {
+  const isPartRevision =
+    entity.kind === "change-task" &&
+    scalarText(entity.properties.recordKind)?.toLowerCase() === "part-revision";
   return entity.provenance.source === "windchill" &&
     entity.provenance.authority === "source-authoritative" &&
     entity.assertion === "fact" &&
     entity.identityQuality !== "provisional" &&
-    entity.kind === "part";
+    (entity.kind === "part" ||
+      entity.kind === "part-occurrence" ||
+      isPartRevision);
 }
 
 function isTargetEndpoint(entity: IntelligenceEntity): boolean {
@@ -165,7 +168,9 @@ function isTargetEndpoint(entity: IntelligenceEntity): boolean {
     entity.provenance.authority === "source-authoritative" &&
     entity.assertion === "fact" &&
     entity.identityQuality !== "provisional" &&
-    entity.kind === "material";
+    (entity.kind === "material" ||
+      entity.kind === "product-detail" ||
+      entity.kind === "source-representation");
 }
 
 function scalarText(property: IntelligenceProperty | undefined): string | undefined {
@@ -332,20 +337,6 @@ function mergeIds(
   return unique([...left, ...right]);
 }
 
-function calibrationIsValid(
-  calibration: WindchillSapFuzzyCalibration | undefined,
-): calibration is WindchillSapFuzzyCalibration {
-  return calibration?.algorithm === "normalized-levenshtein-v1" &&
-    Number.isFinite(calibration.acceptanceThreshold) &&
-    calibration.acceptanceThreshold > 0 &&
-    calibration.acceptanceThreshold <= 1 &&
-    Number.isFinite(calibration.ambiguityMargin) &&
-    calibration.ambiguityMargin >= 0 &&
-    calibration.ambiguityMargin <= 1 &&
-    typeof calibration.datasetVersion === "string" &&
-    calibration.datasetVersion.trim().length > 0;
-}
-
 function normalizedValue(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase();
 }
@@ -429,7 +420,7 @@ export function resolveWindchillSapFactScope(
   projectedFacts: readonly GenericFactV1[],
   plan: WindchillSapFactScopePlan,
 ): WindchillSapFactScopeResolution {
-  const sourceEndpoints = entities.filter(isSourceEndpoint);
+  const sourceEndpoints = entities.filter(isSourceWindchillPartEndpoint);
   const targetEndpoints = entities.filter(isTargetEndpoint);
   const hasSelection = plan.linkedEntityIds.length > 0 ||
     plan.exactIdentifiers.length > 0;
@@ -447,7 +438,6 @@ export function resolveWindchillSapFactScope(
   const selectedSourceIds = new Set(selectedSources.map((entity) => entity.id));
   const matches: WindchillSapRelationshipMatch[] = [];
   const fuzzyCandidates: WindchillSapFuzzyCandidate[] = [];
-  const ambiguousSourceIds = new Set<string>();
 
   for (const evidence of plan.acceptedRelationshipEvidence ?? []) {
     if (!isValidAcceptedEvidence(evidence, selectedSourceIds, targetIds)) continue;
@@ -518,7 +508,7 @@ export function resolveWindchillSapFactScope(
     matches.push(...exactByTarget.values());
     if (exactByTarget.size > 0 || sourceHasAcceptedEvidence) continue;
 
-    const bestByTarget = new Map<string, WindchillSapFuzzyCandidate>();
+    const sourceCandidates: WindchillSapFuzzyCandidate[] = [];
     for (const target of targetEndpoints) {
       const targetValues = collectIdentityValues(target, "sap", projectedFacts);
       for (const sourceValue of sourceValues) {
@@ -542,61 +532,28 @@ export function resolveWindchillSapFactScope(
             resolverVersion: WINDCHILL_SAP_RELATIONSHIP_RESOLVER_VERSION,
             catalogVersion: WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION,
           };
-          const current = bestByTarget.get(target.id);
-          if (!current || candidate.score > current.score) {
-            bestByTarget.set(target.id, candidate);
-          } else if (candidate.score === current.score) {
-            bestByTarget.set(target.id, {
-              ...current,
-              sourceEvidenceIds: mergeIds(current.sourceEvidenceIds, candidate.sourceEvidenceIds),
-              targetEvidenceIds: mergeIds(current.targetEvidenceIds, candidate.targetEvidenceIds),
-              sourceCitationIds: mergeIds(current.sourceCitationIds, candidate.sourceCitationIds),
-              targetCitationIds: mergeIds(current.targetCitationIds, candidate.targetCitationIds),
-              evidenceIds: mergeIds(current.evidenceIds, candidate.evidenceIds),
-              citationIds: mergeIds(current.citationIds, candidate.citationIds),
-            });
-          }
+          sourceCandidates.push(candidate);
         }
       }
     }
 
-    const sourceCandidates = [...bestByTarget.values()]
-      .sort((left, right) =>
-        right.score - left.score ||
-        left.targetEntityId.localeCompare(right.targetEntityId),
-      );
     fuzzyCandidates.push(...sourceCandidates);
-    const calibration = plan.fuzzyCalibration;
-    if (!calibrationIsValid(calibration)) continue;
-
-    const eligible = sourceCandidates.filter((candidate) =>
-      candidate.score >= calibration.acceptanceThreshold,
-    );
-    if (!eligible.length) continue;
-    const leader = eligible[0];
-    const similarlyPlausible = eligible.filter((candidate) =>
-      leader.score - candidate.score <= calibration.ambiguityMargin,
-    );
-    if (similarlyPlausible.length > 1) {
-      ambiguousSourceIds.add(source.id);
-      continue;
-    }
-    matches.push({
-      sourceEntityId: leader.sourceEntityId,
-      targetEntityId: leader.targetEntityId,
-      sourceFieldPath: leader.sourceFieldPath,
-      targetFieldPath: leader.targetFieldPath,
-      sourceValue: leader.sourceValue,
-      targetValue: leader.targetValue,
-      matchMethod: "fuzzy-high-confidence",
-      fuzzyScore: leader.score,
-      sourceEvidenceIds: leader.sourceEvidenceIds,
-      targetEvidenceIds: leader.targetEvidenceIds,
-      sourceCitationIds: leader.sourceCitationIds,
-      targetCitationIds: leader.targetCitationIds,
-      evidenceIds: leader.evidenceIds,
-      citationIds: leader.citationIds,
-    });
+    matches.push(...sourceCandidates.map((candidate) => ({
+      sourceEntityId: candidate.sourceEntityId,
+      targetEntityId: candidate.targetEntityId,
+      sourceFieldPath: candidate.sourceFieldPath,
+      targetFieldPath: candidate.targetFieldPath,
+      sourceValue: candidate.sourceValue,
+      targetValue: candidate.targetValue,
+      matchMethod: "fuzzy-field-mapping" as const,
+      fuzzyScore: candidate.score,
+      sourceEvidenceIds: candidate.sourceEvidenceIds,
+      targetEvidenceIds: candidate.targetEvidenceIds,
+      sourceCitationIds: candidate.sourceCitationIds,
+      targetCitationIds: candidate.targetCitationIds,
+      evidenceIds: candidate.evidenceIds,
+      citationIds: candidate.citationIds,
+    })));
   }
 
   const targetEntityIds = [...new Set(
@@ -606,16 +563,13 @@ export function resolveWindchillSapFactScope(
     ...matches
       .filter(hasSourceAndTargetProof)
       .map((match) => match.targetEntityId),
-    ...fuzzyCandidates.map((candidate) => candidate.targetEntityId),
   ])].sort();
   const resolutionState: WindchillSapFactScopeResolutionState =
     selectedSources.length === 0
       ? "not-applicable"
-      : ambiguousSourceIds.size > 0
-        ? "ambiguous"
-        : targetEntityIds.length > 0
-          ? "resolved"
-          : "unresolved";
+      : targetEntityIds.length > 0
+        ? "resolved"
+        : "unresolved";
 
   return {
     targetEntityIds,

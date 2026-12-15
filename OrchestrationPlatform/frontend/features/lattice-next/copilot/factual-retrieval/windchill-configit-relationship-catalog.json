@@ -1,0 +1,63 @@
+{
+  "version": "windchill-configit-v1",
+  "rules": [
+    {
+      "ruleId": "WC_CONFIGIT_PART_FACT_SCOPE",
+      "sourceApplication": "windchill",
+      "targetApplication": "configit",
+      "direction": "windchill-to-configit",
+      "sourceFieldIds": [
+        "windchill.part.identity",
+        "windchill.part.native-id",
+        "windchill.part.number"
+      ],
+      "targetFieldIds": [
+        "configit.work-item.identity",
+        "configit.work-item.native-id",
+        "configit.work-item.name",
+        "configit.work-item.status",
+        "configit.product-model.identity",
+        "configit.product-model.code",
+        "configit.product-model.description",
+        "configit.product-context.identity",
+        "configit.product-context.code",
+        "configit.family.identity",
+        "configit.family.code",
+        "configit.family.description",
+        "configit.family.type",
+        "configit.family.parent-id",
+        "configit.feature.identity",
+        "configit.feature.code",
+        "configit.feature.description",
+        "configit.feature.owner-family-id",
+        "configit.rule.identity",
+        "configit.rule.code",
+        "configit.rule.description",
+        "configit.rule.expression",
+        "configit.rule.enabled",
+        "configit.rule.locked",
+        "configit.rule.effectivity.start-event-code",
+        "configit.rule.effectivity.end-event-code",
+        "configit.work-item.arithmetic-rules",
+        "configit.work-item.brand-code",
+        "configit.product-detail.attribute-key",
+        "configit.product-detail.value",
+        "configit.product-detail.preferred-product-id",
+        "configit.product-detail.source-role",
+        "configit.localization.language.identity",
+        "configit.localization.language.code",
+        "configit.localization.language.name",
+        "configit.localization.language.description",
+        "configit.localization.translation.identity",
+        "configit.localization.declaration-code",
+        "configit.localization.translation.language-code",
+        "configit.localization.text",
+        "configit.localization.translation-kind",
+        "configit.configuration-rule.work-item-id",
+        "configit.family.work-item-id",
+        "configit.feature.work-item-id"
+      ],
+      "relationshipBasis": "approved-field-wiring"
+    }
+  ]
+}

@@ -385,14 +385,14 @@ describe("engineering impact runtime routing", () => {
     expect(answer.answer).toContain("Indirect paths are not available in the current evidence package.");
   });
 
-  it("maps exact facts and application participation only when their response sources are present", () => {
+  it("keeps requested figures in the answer and source facts in evidence claims", () => {
     const answer = mapEngineeringImpactRuntimeCall({
       status: "response",
       response: {
         investigationId: "INV-123",
         requestContext: { requestId: "request-1", traceId: "trace-1" },
         disposition: "Answer",
-        summary: "Requirement R-123 has a supported impact.",
+        summary: "Requirement R-123 has a supported impact. Windchill reports 2.50 kg, SAP reports 2.50 kg and 3.00 kg, and the SAP accounting line is -125.75 USD.",
         impacts: [{
           claimId: "impact-1",
           explanation: "The linked part may be affected.",
@@ -410,6 +410,36 @@ describe("engineering impact runtime routing", () => {
             sourceApplication: "Windchill",
             sourceFieldName: "weight",
             sourceNativeId: "WT-123",
+            unit: "kg",
+            currency: null,
+            precision: 2,
+          },
+        }, {
+          factId: "fact-weight-duplicate-1",
+          exactValue: 2.5,
+          exactValueJson: "2.50",
+          evidenceIds: ["fact-weight-duplicate-evidence-1"],
+          sourceIds: ["fact-weight-duplicate-citation-1"],
+          displayMetadata: {
+            displayLabel: "Weight",
+            sourceApplication: "SAP",
+            sourceFieldName: "weight",
+            sourceNativeId: "WT-456",
+            unit: "kg",
+            currency: null,
+            precision: 2,
+          },
+        }, {
+          factId: "fact-weight-conflict-1",
+          exactValue: 3,
+          exactValueJson: "3.00",
+          evidenceIds: ["fact-weight-conflict-evidence-1"],
+          sourceIds: ["fact-weight-conflict-citation-1"],
+          displayMetadata: {
+            displayLabel: "Weight",
+            sourceApplication: "SAP",
+            sourceFieldName: "weight",
+            sourceNativeId: "WT-789",
             unit: "kg",
             currency: null,
             precision: 2,
@@ -466,6 +496,26 @@ describe("engineering impact runtime routing", () => {
           provider: "Windchill",
           authorizationDecisionId: "decision-1",
           citationId: "fact-citation-1",
+        }, {
+          evidenceId: "fact-weight-duplicate-evidence-1",
+          sourceType: "engineering-fact",
+          sourceSystem: "SAP",
+          recordId: "WT-456",
+          provenanceId: "fact-weight-duplicate-provenance-1",
+          authority: "SourceAuthoritative",
+          provider: "SAP",
+          authorizationDecisionId: "decision-1",
+          citationId: "fact-weight-duplicate-citation-1",
+        }, {
+          evidenceId: "fact-weight-conflict-evidence-1",
+          sourceType: "engineering-fact",
+          sourceSystem: "SAP",
+          recordId: "WT-789",
+          provenanceId: "fact-weight-conflict-provenance-1",
+          authority: "SourceAuthoritative",
+          provider: "SAP",
+          authorizationDecisionId: "decision-1",
+          citationId: "fact-weight-conflict-citation-1",
         }, {
           evidenceId: "sap-fact-evidence-1",
           sourceType: "engineering-fact",
@@ -525,12 +575,36 @@ describe("engineering impact runtime routing", () => {
     ]));
     expect(answer.answer).toContain("Requirement R-123 has a supported impact.");
     expect(answer.answer).toContain("The linked part may be affected.");
-    expect(answer.answer).toContain("Weight: 2.50 kg");
-    expect(answer.answer).toContain("Accounting line amount: -125.75 USD");
-    expect(answer.answer).not.toContain("Windchill WT-123");
-    expect(answer.answer).not.toContain("SAP SYNTH-SAP-101");
+    expect(answer.answer).toContain("Windchill reports 2.50 kg");
+    expect(answer.answer).toContain("SAP reports 2.50 kg and 3.00 kg");
+    expect(answer.answer).toContain("-125.75 USD");
+    expect(answer.answer).not.toContain("Facts:");
+    expect(answer.answer).not.toContain("Weight: 2.50 kg (Windchill WT-123)");
+    expect(answer.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        text: "Weight: 2.50 kg (Windchill WT-123)",
+        citationIds: ["cite:source:fact-citation-1"],
+      }),
+      expect.objectContaining({
+        text: "Weight: 2.50 kg (SAP WT-456)",
+        citationIds: ["cite:source:fact-weight-duplicate-citation-1"],
+      }),
+      expect.objectContaining({
+        text: "Weight: 3.00 kg (SAP WT-789)",
+        citationIds: ["cite:source:fact-weight-conflict-citation-1"],
+      }),
+      expect.objectContaining({
+        text: "Accounting line amount: -125.75 USD (SAP SYNTH-SAP-101)",
+        citationIds: ["cite:source:sap-fact-citation-1"],
+      }),
+    ]));
     expect(answer.answer).not.toContain("Application participation:");
     expect(answer.answer).not.toContain("The source record confirms the material is used in the assembly.");
+    expect(answer.claims.filter((claim) => claim.text.startsWith("Weight:"))).toHaveLength(3);
+    expect(answer.citations?.map((citation) => citation.citationId)).toEqual(expect.arrayContaining([
+      "cite:source:fact-weight-duplicate-citation-1",
+      "cite:source:fact-weight-conflict-citation-1",
+    ]));
     expect(answer.claims.some((claim) => claim.text.includes("unmapped-fact"))).toBe(false);
     expect(answer.answer).not.toContain("Fact fact-weight-1");
     expect(answer.answer).not.toContain("fact-sap-amount-1");

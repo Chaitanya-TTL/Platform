@@ -10,6 +10,8 @@ using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 using Lattice.AI.Runtime.ContextCompilation;
 using Lattice.AI.Runtime.Prompts;
+using Lattice.AI.Runtime.Relationships;
+using Lattice.AI.Runtime.Contracts.Relationships;
 
 namespace Lattice.AI.Runtime.Tests.Prompts;
 
@@ -27,6 +29,22 @@ public sealed class PromptAssemblerTests
         var longEstimate = assembler.EstimateFixedPromptTokens(request, longPolicy);
 
         Assert.True(longEstimate > shortEstimate);
+    }
+
+    [Fact]
+    public void EstimateFixedPromptTokens_IncludesConditionalRelationshipGuidanceWhenSelected()
+    {
+        var assembler = new PromptAssembler();
+        var request = new ImpactAnswerRequest("investigation-1", "What is blocked stock for this part?");
+        var prompt = PromptBundle();
+
+        var baseline = assembler.EstimateFixedPromptTokens(request, prompt);
+        var selected = assembler.EstimateFixedPromptTokens(
+            request,
+            prompt,
+            includeRelationshipGuidance: true);
+
+        Assert.True(selected > baseline);
     }
 
     [Fact]
@@ -150,6 +168,89 @@ public sealed class PromptAssemblerTests
 
         using var currentUserJson = JsonDocument.Parse(modelRequest.Messages[^1].Content);
         Assert.Equal("Why does that matter?", currentUserJson.RootElement.GetProperty("question").GetString());
+    }
+
+    [Fact]
+    public void Assemble_IncludesSelectedRelationshipContextAndLeavesNarrowRequestsUnchanged()
+    {
+        var request = new ImpactAnswerRequest("investigation-1", "What is blocked stock for this part?");
+        var prompt = PromptBundle(outputSchemaVersion: "answer-v2");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384);
+        var assembler = new PromptAssembler();
+        var relationshipContext = RelationshipContextBlock();
+
+        var selected = assembler.Assemble(
+            request,
+            ContextPackage() with { RelationshipContext = relationshipContext },
+            prompt,
+            configuration);
+        var narrow = assembler.Assemble(request, ContextPackage(), prompt, configuration);
+        var selectedUser = Assert.Single(selected.Messages, message => message.Role == "user");
+        var selectedSystem = Assert.Single(selected.Messages, message => message.Role == "system");
+        using var selectedJson = JsonDocument.Parse(selectedUser.Content);
+        var context = selectedJson.RootElement.GetProperty("contextPackage");
+        var relationshipRules = context.GetProperty("relationshipContext").GetProperty("rules");
+
+        Assert.Equal("unresolved", relationshipRules[0].GetProperty("resolutionStatus").GetString());
+        Assert.Equal("WC_SAP_PART_TO_STOCK", relationshipRules[0].GetProperty("rule").GetProperty("ruleId").GetString());
+        Assert.Contains("not proof of a record-level link", selectedSystem.Content, StringComparison.Ordinal);
+        Assert.Contains("warnings", selectedSystem.Content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not proof of a record-level link", narrow.Messages[0].Content, StringComparison.Ordinal);
+        using var narrowJson = JsonDocument.Parse(narrow.Messages[^1].Content);
+        var narrowContext = narrowJson.RootElement.GetProperty("contextPackage");
+        Assert.True(
+            !narrowContext.TryGetProperty("relationshipContext", out var narrowRelationshipContext) ||
+            narrowRelationshipContext.ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public void AssembleMap_IncludesRelationshipContextGuidanceForCompactPacks()
+    {
+        var context = ContextPackage() with { RelationshipContext = RelationshipContextBlock() };
+        var compactPack = CompactApplicationAnswerPackSerializer.Encode(
+            new ApplicationAnswerPack("cross-application", context, []));
+        var request = new ImpactAnswerRequest("investigation-1", "What is blocked stock for this part?");
+        var prompt = new SourceControlledPromptCatalog().GetRequired("engineering-impact-map", "v2");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384);
+
+        var modelRequest = new PromptAssembler().AssembleMap(request, compactPack, prompt, configuration);
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        var systemMessage = Assert.Single(modelRequest.Messages, message => message.Role == "system");
+
+        Assert.Contains("WC_SAP_PART_TO_STOCK", userMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("not proof of a record-level link", systemMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("warnings", systemMessage.Content, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AssembleReduce_IncludesRelationshipContextAsRuleGuidance()
+    {
+        var ledger = ContextPackage() with { RelationshipContext = RelationshipContextBlock() };
+        var prompt = new PromptBundle(
+            "engineering-impact-reduce",
+            "v1",
+            "answer-v2",
+            "Reduce policy.",
+            "Reduce domain guidance.",
+            "Reduce task.");
+        var request = new ImpactAnswerRequest("investigation-1", "Summarize across Windchill and SAP.");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384);
+
+        var modelRequest = new PromptAssembler().AssembleReduce(
+            request,
+            ledger,
+            [],
+            prompt,
+            configuration);
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        var systemMessage = Assert.Single(modelRequest.Messages, message => message.Role == "system");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+
+        Assert.Equal(
+            "WC_SAP_PART_TO_STOCK",
+            userJson.RootElement.GetProperty("relationshipContext")
+                .GetProperty("rules")[0].GetProperty("rule").GetProperty("ruleId").GetString());
+        Assert.Contains("not proof of a record-level link", systemMessage.Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1053,6 +1154,16 @@ public sealed class PromptAssemblerTests
         claims ?? [],
         [],
         []);
+
+    private static WindchillSapRelationshipContextBlock RelationshipContextBlock() =>
+        new(
+            "windchill-sap-v2",
+            [new WindchillSapRelationshipRuleContext(
+                WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+                    .Single(rule => rule.RuleId == "WC_SAP_PART_TO_STOCK"),
+                "unresolved",
+                [],
+                [])]);
 
     private static EngineeringFactEvidence Fact() =>
         new(

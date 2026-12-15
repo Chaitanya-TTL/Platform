@@ -15,6 +15,7 @@ public sealed record QuestionInterpretation(
     string? ChangeScenario,
     IReadOnlyList<string> ClarificationReasons)
 {
+    public IReadOnlyList<string> ExplicitIdentifiers { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> RequestedFactFieldIds { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> RequestedSourceApplications { get; init; } = Array.Empty<string>();
     public bool ApplicationContextRequested { get; init; }

@@ -54,6 +54,8 @@ public sealed class ImpactAnswerService(
     private const string ReducePromptVersion = "v1";
     private const string RequestBriefPromptId = "engineering-request-brief";
     private const string RequestBriefPromptVersion = "v1";
+    private const string CodebeamerRelationshipInstruction =
+        "For Windchill-to-Codebeamer answers, treat the selected Windchill Part as the scope selector for every Codebeamer Requirement candidate supplied for this investigation. For candidate-list questions, report every supplied candidate and requested fact as an investigation-supplied candidate; do not repeat or normalize the Windchill selector, imply a per-Part assignment, or add an unsolicited relationship caveat. Do not rank, filter, cap, omit conflicting values, or merge provenance. For questions about an individual Part-to-Requirement assignment, only state one when the supplied mapping evidence explicitly supports it. Ground each reported Requirement value in its own supplied Codebeamer evidence and citations.";
     private const string RequestBriefOutputSchemaVersion = "request-brief-v1";
     private const string RequestBriefInstructions =
         "Prepare an engineering request brief for later pipeline stages; do not answer the question. " +
@@ -190,7 +192,9 @@ public sealed class ImpactAnswerService(
                 turnInterpretation.ClarificationRequired,
                 turnInterpretation.IsAmbiguous,
                 explicitIdentifierCount = turnInterpretation.ExplicitIdentifiers.Count,
-                referenceCandidateIds = turnInterpretation.ReferenceCandidateIds,
+                referenceCandidateIds = requestContext.FullPayloadTraceEnabled
+                    ? turnInterpretation.ReferenceCandidateIds
+                    : Array.Empty<string>(),
                 reasonCodes = turnInterpretation.ReasonCodes
             },
             fullPayload: new { question = request.Question, interpretation = turnInterpretation });
@@ -274,12 +278,38 @@ public sealed class ImpactAnswerService(
             input: new { questionCharacters = request.Question.Length },
             output: new
             {
-                interpretation.CandidateEntityId,
-            interpretation.CandidateEntityType,
+                candidateEntityId = requestContext.FullPayloadTraceEnabled
+                    ? interpretation.CandidateEntityId
+                    : null,
+                interpretation.CandidateEntityType,
                 interpretation.Type,
                 interpretation.ClarificationReasons
             },
             fullPayload: new { question = request.Question, interpretation });
+        var routeWorkloadPlan = interpretation.WorkloadPlan;
+        var windchillNameExplicitlyMentioned = request.Question.Contains(
+            "Windchill",
+            StringComparison.OrdinalIgnoreCase);
+        var codebeamerNameExplicitlyMentioned = request.Question.Contains(
+            "Codebeamer",
+            StringComparison.OrdinalIgnoreCase);
+        var windchillCodebeamerPathSelected =
+            new WindchillCodebeamerRelationshipContextBuilder().HasSelectedRules(routeWorkloadPlan);
+        var selectedWindchillCodebeamerApplications = (routeWorkloadPlan?.SourceApplications ?? [])
+            .Where(application =>
+                string.Equals(application, "windchill", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(application, "codebeamer", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var requestedRouteFieldIds = routeWorkloadPlan?.FieldIds ?? interpretation.RequestedFactFieldIds;
+        var selectionReasonCode = !windchillCodebeamerPathSelected
+            ? "WINDCHILL_CODEBEAMER_PATH_NOT_SELECTED"
+            : windchillNameExplicitlyMentioned && codebeamerNameExplicitlyMentioned
+                ? "EXPLICIT_APPLICATION_NAMES"
+                : windchillNameExplicitlyMentioned || codebeamerNameExplicitlyMentioned
+                    ? "PARTIALLY_EXPLICIT_APPLICATION_NAMES"
+                    : "INFERRED_FROM_FIELD_IDS";
         WriteTrace(
             requestContext,
             "routing.decided",
@@ -291,7 +321,17 @@ public sealed class ImpactAnswerService(
                 route = isConversationFollowUp ? "conversation-follow-up" : "new-question",
                 questionType = interpretation.Type,
                 conversationTurnType = turnInterpretation.Type,
-                interpretation.CandidateEntityId
+                candidateEntityId = requestContext.FullPayloadTraceEnabled
+                    ? interpretation.CandidateEntityId
+                    : null,
+                windchillCodebeamerPathSelected,
+                selectionReasonCode,
+                windchillNameExplicitlyMentioned,
+                codebeamerNameExplicitlyMentioned,
+                selectedApplications = selectedWindchillCodebeamerApplications,
+                requestedFieldCount = requestedRouteFieldIds.Count,
+                requestedFieldIds = requestedRouteFieldIds.Take(64).ToArray(),
+                requestedFieldIdsTruncated = requestedRouteFieldIds.Count > 64
             });
 
         if (interpretation.Type is not (ImpactQuestionType.EngineeringImpact or ImpactQuestionType.InvestigationQuestion) ||
@@ -329,7 +369,17 @@ public sealed class ImpactAnswerService(
                     : promptAssembler.EstimateFixedPromptTokens(
                         request,
                         prompt,
+                        modelConfiguration.TokenizerModelName,
+                        includeRelationshipGuidance: new WindchillSapRelationshipContextBuilder()
+                            .HasSelectedRules(interpretation.WorkloadPlan));
+                if (!isBroadMapReduceRequest &&
+                    new WindchillCodebeamerRelationshipContextBuilder()
+                        .HasSelectedRules(interpretation.WorkloadPlan))
+                {
+                    fixedPromptTokens += ModelInputTokenBudget.EstimateInputTokens(
+                        [new ModelMessage("system", CodebeamerRelationshipInstruction)],
                         modelConfiguration.TokenizerModelName);
+                }
                 contextTokenAllowance = ModelInputTokenBudget.CalculateContextAllowance(
                     modelConfiguration.MaxInputTokens,
                     modelConfiguration.MaxOutputTokens,
@@ -550,18 +600,49 @@ public sealed class ImpactAnswerService(
             durationMs: (long)Stopwatch.GetElapsedTime(scopePlanningStarted).TotalMilliseconds,
             input: new
             {
-                entityId = subject?.CanonicalId,
+                entityId = requestContext.FullPayloadTraceEnabled ? subject?.CanonicalId : null,
                 questionType = interpretation.Type.ToString()
             },
             output: new
             {
                 scopeAvailable = plannedScope.Scope is not null,
                 plannedScope.Diagnostics,
-                requestedFactFieldIds = interpretation.RequestedFactFieldIds,
-                requestedSourceApplications = interpretation.RequestedSourceApplications,
-                plannedScope.SourceEvidencePlan,
-                plannedScope.FactEvidencePlan,
-                plannedScope.ApplicationContextPlan
+                windchillConfigitPairSelected = new WindchillConfigitRelationshipContextBuilder()
+                    .HasSelectedRules(plannedScope.WorkloadPlan),
+                requestedFactFieldIds = plannedScope.WorkloadPlan?.FieldIds
+                    ?? interpretation.RequestedFactFieldIds,
+                requestedSourceApplications = plannedScope.WorkloadPlan?.SourceApplications
+                    ?? interpretation.RequestedSourceApplications,
+                sourceEvidencePlan = plannedScope.SourceEvidencePlan is { } sourcePlan
+                    ? new
+                    {
+                        sourcePlan.Requested,
+                        sourcePlan.SourceApplications,
+                        linkedEntityCount = sourcePlan.LinkedEntityIds.Count,
+                        exactIdentifierCount = sourcePlan.ExactIdentifiers.Count,
+                        reasonCode = sourcePlan.ReasonCode
+                    }
+                    : null,
+                factEvidencePlan = plannedScope.FactEvidencePlan is { } factPlan
+                    ? new
+                    {
+                        factPlan.Requested,
+                        factPlan.SourceApplications,
+                        factPlan.FieldIds,
+                        linkedEntityCount = factPlan.LinkedEntityIds.Count,
+                        exactIdentifierCount = factPlan.ExactIdentifiers.Count,
+                        reasonCode = factPlan.ReasonCode
+                    }
+                    : null,
+                applicationContextPlan = plannedScope.ApplicationContextPlan is { } applicationPlan
+                    ? new
+                    {
+                        applicationPlan.Requested,
+                        applicationPlan.SourceApplications,
+                        linkedEntityCount = applicationPlan.LinkedEntityIds.Count,
+                        reasonCode = applicationPlan.ReasonCode
+                    }
+                    : null
             },
             fullPayload: new { plannedScope });
         if (plannedScope.Disposition != ScopePlanningDisposition.Ready || plannedScope.Scope is null)
@@ -582,6 +663,9 @@ public sealed class ImpactAnswerService(
         var exactFactOnly = plannedScope.WorkloadPlan?.IsExactStructuredFactOnly == true &&
             plannedScope.FactEvidencePlan is { Requested: true, FieldIds.Count: > 0 };
         var workload = plannedScope.WorkloadPlan;
+        var allApplicationRequest = FactFieldNeedResolver.IsWindchillAllApplicationRequest(
+            request.Question,
+            workload?.SourceApplications);
         var narrowFirst = workload is { Categories.Count: > 0 } &&
             workload.Categories.All(category => category is
                 QuestionWorkloadCategory.ExactStructuredFact or
@@ -600,6 +684,7 @@ public sealed class ImpactAnswerService(
         var narrowApplicationContextAttempted = false;
         ContextCompilationResult? narrowCompilation = null;
         var narrowWorkloadSatisfied = false;
+        var allApplicationEvidenceIncomplete = false;
 
         ContextCompilationInput CreateCompilationInput(EvidenceRetrievalResult graphEvidence)
         {
@@ -615,6 +700,21 @@ public sealed class ImpactAnswerService(
                 request.InvestigationId,
                 authorization.Scope.DecisionId,
                 requestContext);
+            var codebeamerRelationshipResolution = GetBoundCodebeamerRelationshipResolution(
+                factEvidence,
+                graphEvidence,
+                request.InvestigationId,
+                authorization.Scope.DecisionId,
+                requestContext);
+            var configitRelationshipResolution = GetBoundConfigitRelationshipResolution(
+                factEvidence,
+                graphEvidence,
+                request.InvestigationId,
+                authorization.Scope.DecisionId,
+                requestContext);
+            var codebeamerRelationshipMappings = GetBoundCodebeamerRelationshipMappings(
+                factEvidence,
+                codebeamerRelationshipResolution);
             return new ContextCompilationInput(
                 requestContext,
                 request.InvestigationId,
@@ -629,7 +729,10 @@ public sealed class ImpactAnswerService(
             {
                 WorkloadPlan = workload,
                 RelationshipMappings = relationshipMappings,
-                RelationshipResolution = relationshipResolution
+                RelationshipResolution = relationshipResolution,
+                WindchillCodebeamerRelationshipMappings = codebeamerRelationshipMappings,
+                WindchillCodebeamerRelationshipResolution = codebeamerRelationshipResolution,
+                WindchillConfigitRelationshipResolution = configitRelationshipResolution
             };
         }
 
@@ -851,7 +954,13 @@ public sealed class ImpactAnswerService(
                         retrieved.SnapshotRevision,
                         retrieved.SourceVersion,
                         retrieved.OntologyVersion,
-                        factCount = retrieved.Facts.Count
+                        factCount = retrieved.Facts.Count,
+                        windchillConfigitResolution = BuildConfigitResolutionDiagnostics(
+                            retrieved.WindchillConfigitRelationshipResolution),
+                        factsByApplicationAndField = BuildFactCountsByApplicationAndField(
+                            retrieved.Facts,
+                            plan.SourceApplications,
+                            plan.FieldIds)
                     },
                     snapshotRevision: retrieved.SnapshotRevision);
             }
@@ -1056,7 +1165,19 @@ public sealed class ImpactAnswerService(
             }
 
             narrowCompilation = contextCompiler.Compile(CreateCompilationInput(evidence));
-            narrowWorkloadSatisfied = narrowCompilation.NarrowWorkloadSatisfied;
+            if (allApplicationRequest && workload is { } allApplicationWorkload)
+            {
+                var approvedFacts = narrowCompilation.Package?.EngineeringFacts ?? [];
+                var requestedFieldIds = allApplicationWorkload.FieldIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                allApplicationEvidenceIncomplete = allApplicationWorkload.SourceApplications
+                    .Where(application => !string.Equals(application, "windchill", StringComparison.OrdinalIgnoreCase))
+                    .Any(application => !approvedFacts.Any(fact =>
+                        requestedFieldIds.Contains(fact.FieldId) &&
+                        string.Equals(fact.SourceApplication, application, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            narrowWorkloadSatisfied = narrowCompilation.NarrowWorkloadSatisfied &&
+                !allApplicationEvidenceIncomplete;
             if (narrowWorkloadSatisfied)
             {
                 RecordNarrowVersionChanges();
@@ -1065,8 +1186,12 @@ public sealed class ImpactAnswerService(
 
         var plmRetrievalSucceeded = false;
         var plmRetrievalStarted = Stopwatch.GetTimestamp();
-        var deferGraphRetrieval = narrowFirst && (narrowWorkloadSatisfied || exactFactOnly);
-        var graphRetrievalReason = !narrowFirst
+        var deferGraphRetrieval = narrowFirst &&
+            (narrowWorkloadSatisfied || exactFactOnly) &&
+            !allApplicationEvidenceIncomplete;
+        var graphRetrievalReason = allApplicationEvidenceIncomplete
+            ? "ALL_APPLICATION_FACT_COVERAGE_INCOMPLETE"
+            : !narrowFirst
             ? "BROAD_WORKLOAD_REQUIRES_GRAPH"
             : narrowWorkloadSatisfied
                 ? "NARROW_WORKLOAD_EVIDENCE_SUFFICIENT"
@@ -1578,6 +1703,12 @@ public sealed class ImpactAnswerService(
                             .Distinct(StringComparer.Ordinal)
                             .Order(StringComparer.Ordinal)
                             .ToArray(),
+                        factsByApplicationAndField = BuildFactCountsByApplicationAndField(
+                            retrieved.Facts,
+                            factEvidencePlan.SourceApplications,
+                            factEvidencePlan.FieldIds),
+                        windchillConfigitResolution = BuildConfigitResolutionDiagnostics(
+                            retrieved.WindchillConfigitRelationshipResolution),
                         fieldCount = retrieved.Facts.Select(fact => fact.FieldId).Distinct(StringComparer.Ordinal).Count(),
                         fields = requestContext.FullPayloadTraceEnabled
                             ? retrieved.Facts.Select(fact => fact.FieldId).Distinct(StringComparer.Ordinal).ToArray()
@@ -2383,6 +2514,11 @@ public sealed class ImpactAnswerService(
         var requestedButUnobservedApplications = sourceApplicationsRequested
             .Except(candidateApplications, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var contextCandidateCountsByApplicationKindAndReason =
+            BuildContextCandidateCountsByApplicationKindAndReason(
+                compilation.CandidateDecisions,
+                compilerOmissions,
+                plannedScope.FactEvidencePlan?.SourceApplications ?? []);
         WriteTrace(
             requestContext,
             "context.compiled",
@@ -2409,16 +2545,23 @@ public sealed class ImpactAnswerService(
             },
             output: new
             {
-                packageId = contextPackage?.PackageId,
+                packageId = requestContext.FullPayloadTraceEnabled ? contextPackage?.PackageId : null,
                 claimCount = contextPackage?.Claims.Count ?? 0,
                 graphSourceCount = contextPackage?.Sources.Count ?? 0,
                 sourceEvidencePassageCount = contextPackage?.SourceEvidencePassages.Count ?? 0,
                 factCount = contextPackage?.EngineeringFacts.Count ?? 0,
+                factsByApplicationAndField = BuildFactCountsByApplicationAndField(
+                    contextPackage?.EngineeringFacts ?? [],
+                    plannedScope.FactEvidencePlan?.SourceApplications ?? [],
+                    plannedScope.FactEvidencePlan?.FieldIds ?? []),
                 applicationParticipationCount = contextPackage?.ApplicationParticipation.Count ?? 0,
                 applicationsIncludedInContext = contextApplications,
                 applicationsObservedButAbsentFromContext = omittedApplications,
                 candidateDecisionCount = compilation.CandidateDecisions.Count,
                 omissionCount = compilerOmissions.Count,
+                contextCandidateCountsByApplicationKindAndReason,
+                windchillConfigitContext = BuildConfigitContextDiagnostics(
+                    contextPackage?.WindchillConfigitRelationshipContext),
                 candidateDecisions,
                 compilerCandidateDecisions = requestContext.FullPayloadTraceEnabled
                     ? compilation.CandidateDecisions
@@ -2517,9 +2660,44 @@ public sealed class ImpactAnswerService(
                 issues: [new ValidationIssue("context-compilation-failed", "The Context Package could not be compiled.")]);
         }
 
-        if (compilation.Disposition is CompilationDisposition.Empty or CompilationDisposition.InsufficientEvidence)
+        var relationshipContext = new WindchillSapRelationshipContextBuilder()
+            .Build(plannedScope.WorkloadPlan, context) ?? context.RelationshipContext;
+        if (relationshipContext is not null)
+        {
+            context = context with { RelationshipContext = relationshipContext };
+        }
+        var codebeamerRelationshipContext = new WindchillCodebeamerRelationshipContextBuilder()
+            .Build(plannedScope.WorkloadPlan, context) ??
+            context.WindchillCodebeamerRelationshipContext;
+        if (codebeamerRelationshipContext is not null)
+        {
+            context = context with
+            {
+                WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext
+            };
+        }
+
+        var codebeamerRelationshipExplanation = CreateCodebeamerRelationshipEvidenceExplanation(
+            codebeamerRelationshipContext,
+            context.EngineeringFacts
+                .Concat(factEvidence?.Facts ?? Array.Empty<EngineeringFactEvidence>())
+                .ToArray());
+        if (codebeamerRelationshipExplanation is not null)
         {
             return CreateResult(
+                request.InvestigationId,
+                requestContext,
+                AnswerDisposition.Abstain,
+                context.PackageId,
+                [new ValidationIssue("unresolved-codebeamer-relationship", codebeamerRelationshipExplanation)]) with
+            {
+                Summary = codebeamerRelationshipExplanation
+            };
+        }
+
+        if (compilation.Disposition is CompilationDisposition.Empty or CompilationDisposition.InsufficientEvidence)
+        {
+            var abstention = CreateResult(
                 request.InvestigationId,
                 requestContext,
                 AnswerDisposition.Abstain,
@@ -2529,6 +2707,12 @@ public sealed class ImpactAnswerService(
                         ? "no-impact-evidence"
                         : "insufficient-impact-evidence",
                     compilation.Diagnostics));
+            var relationshipExplanation = CreateRelationshipEvidenceExplanation(
+                relationshipContext,
+                plannedScope.WorkloadPlan);
+            return relationshipExplanation is null
+                ? abstention
+                : abstention with { Summary = relationshipExplanation };
         }
 
         var approvedPlan = compilation.ApprovedPlan;
@@ -2543,6 +2727,36 @@ public sealed class ImpactAnswerService(
                     "approved-context-plan-unavailable",
                     "The context compiler did not provide an approved stage plan.")]);
         }
+
+        if (relationshipContext is not null)
+        {
+            approvedPlan = approvedPlan with
+            {
+                Ledger = approvedPlan.Ledger with { RelationshipContext = relationshipContext },
+                Stages = Array.AsReadOnly(approvedPlan.Stages.Select(stage => stage with
+                {
+                    Package = stage.Package with { RelationshipContext = relationshipContext }
+                }).ToArray())
+            };
+        }
+        if (codebeamerRelationshipContext is not null)
+        {
+            approvedPlan = approvedPlan with
+            {
+                Ledger = approvedPlan.Ledger with
+                {
+                    WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext
+                },
+                Stages = Array.AsReadOnly(approvedPlan.Stages.Select(stage => stage with
+                {
+                    Package = stage.Package with
+                    {
+                        WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext
+                    }
+                }).ToArray())
+            };
+        }
+
         WriteTrace(
             requestContext,
             "context.approved",
@@ -2554,21 +2768,48 @@ public sealed class ImpactAnswerService(
                 ?? applicationContext?.SnapshotRevision,
             output: new
             {
-                context.PackageId,
+                packageId = requestContext.FullPayloadTraceEnabled ? context.PackageId : null,
                 stageCount = approvedPlan.Stages.Count,
-                candidateIds = approvedPlan.Stages.SelectMany(stage => stage.CandidateIds).Distinct(StringComparer.Ordinal).ToArray(),
+                candidateCount = approvedPlan.Stages.Sum(stage => stage.CandidateIds.Count),
+                candidateIds = requestContext.FullPayloadTraceEnabled
+                    ? approvedPlan.Stages.SelectMany(stage => stage.CandidateIds)
+                        .Distinct(StringComparer.Ordinal).ToArray()
+                    : Array.Empty<string>(),
                 stageSummaries = approvedPlan.Stages.Select(stage => new
                 {
                     stage.Sequence,
                     candidateCount = stage.CandidateIds.Count,
-                    stage.CandidateIds
+                    candidateIds = requestContext.FullPayloadTraceEnabled
+                        ? stage.CandidateIds
+                        : Array.Empty<string>()
                 }).ToArray()
             });
 
+        var configitPairScopeSelected = new WindchillConfigitRelationshipContextBuilder()
+            .HasSelectedRules(workload);
+        var deterministicConfigitFactRequest = exactFactOnly && configitPairScopeSelected;
         var stageCandidates = new List<AnswerCandidate>(
             isBroadMapReduceRequest ? 1 : approvedPlan.Stages.Count);
         var promptRepetitionTracker = new PromptStageRepetitionTracker(modelConfiguration.TokenizerModelName);
-        if (isBroadMapReduceRequest)
+        if (deterministicConfigitFactRequest)
+        {
+            WriteTrace(
+                requestContext,
+                "model.invocation.skipped",
+                "model-invocation",
+                request.InvestigationId,
+                outcome: "skipped",
+                input: new
+                {
+                        reasonCode = "deterministic-configit-facts",
+                        stageCount = approvedPlan.Stages.Count
+                });
+            stageCandidates.Add(new AnswerCandidate(
+                string.Empty,
+                Array.Empty<AnswerImpact>(),
+                Array.Empty<string>()));
+        }
+        else if (isBroadMapReduceRequest)
         {
             var mapReduceResult = await ExecuteMapReduceAsync().ConfigureAwait(false);
             if (mapReduceResult.Failure is not null)
@@ -2601,6 +2842,10 @@ public sealed class ImpactAnswerService(
                             prompt,
                             modelConfiguration,
                             requestBrief);
+                        modelRequest = AddCodebeamerRelationshipGuidance(
+                            modelRequest,
+                            stage.Package,
+                            modelConfiguration.TokenizerModelName);
                         promptStage.SetDisposition("ready");
                         promptStage.SetTag("prompt.id", prompt.Id);
                         promptStage.SetTag("prompt.version", prompt.Version);
@@ -2617,9 +2862,9 @@ public sealed class ImpactAnswerService(
                             request.InvestigationId,
                             outcome: "failed",
                             durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
-                            input: new { stage.Sequence, stage.CandidateIds },
+                            input: new { stage.Sequence, candidateCount = stage.CandidateIds.Count },
                             diagnostics: new { reasonCode = "PROMPT_ASSEMBLY_FAILED", errorType = exception.GetType().Name },
-                            itemsRemoved: stage.CandidateIds);
+                            itemsRemoved: requestContext.FullPayloadTraceEnabled ? stage.CandidateIds : []);
                         promptStage.SetFailure("prompt-unavailable");
                         return CreateResult(
                             request.InvestigationId,
@@ -2650,7 +2895,7 @@ public sealed class ImpactAnswerService(
                             request.InvestigationId,
                             outcome: "not-sent",
                             durationMs: (long)Stopwatch.GetElapsedTime(promptAssemblyStarted).TotalMilliseconds,
-                            input: new { stage.Sequence, stage.CandidateIds },
+                            input: new { stage.Sequence, candidateCount = stage.CandidateIds.Count },
                             output: new
                             {
                                 modelRequest.EstimatedInputTokens,
@@ -2661,15 +2906,18 @@ public sealed class ImpactAnswerService(
                                 promptCharacters = modelRequest.Messages.Sum(message => message.Content.Length),
                                 promptUtf8Bytes = modelRequest.Messages.Sum(message =>
                                     Encoding.UTF8.GetByteCount(message.Content)),
-                                candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                                {
-                                    ReachedModel = false,
-                                    ReasonCode = "MODEL_INPUT_BUDGET_EXCEEDED",
-                                    Reason = "The assembled request exceeded the configured model input window."
-                                }).ToArray()
+                                candidateModelDelivery = TraceCandidateModelDelivery(
+                                    candidateDelivery.Select(delivery => delivery with
+                                    {
+                                        ReachedModel = false,
+                                        ReasonCode = "MODEL_INPUT_BUDGET_EXCEEDED",
+                                        Reason = "The assembled request exceeded the configured model input window."
+                                    }),
+                                    requestContext.FullPayloadTraceEnabled),
+                                candidateDeliveryCount = candidateDelivery.Count
                             },
                             fullPayload: modelRequest,
-                            itemsRemoved: stage.CandidateIds,
+                            itemsRemoved: requestContext.FullPayloadTraceEnabled ? stage.CandidateIds : [],
                             rejectionReasons: ["The assembled request exceeded the configured model input window."]);
                         Telemetry.RecordContextQuality(0, budgetExhausted: true);
                         promptStage.SetFailure("model-input-budget-exceeded");
@@ -2702,8 +2950,8 @@ public sealed class ImpactAnswerService(
                         input: new
                         {
                             stage.Sequence,
-                            stage.CandidateIds,
-                            stage.Package.PackageId
+                            candidateCount = stage.CandidateIds.Count,
+                            packageId = requestContext.FullPayloadTraceEnabled ? stage.Package.PackageId : null
                         },
                         output: new
                         {
@@ -2732,11 +2980,15 @@ public sealed class ImpactAnswerService(
                                 .Order(StringComparer.OrdinalIgnoreCase)
                                 .ToArray(),
                             citationCount = citationIds.Length,
-                            citationIds,
-                            candidateModelDelivery = candidateDelivery
+                            citationIds = requestContext.FullPayloadTraceEnabled
+                                ? citationIds
+                                : Array.Empty<string>(),
+                            candidateModelDelivery = TraceCandidateModelDelivery(
+                                candidateDelivery,
+                                requestContext.FullPayloadTraceEnabled)
                         },
                         fullPayload: modelRequest,
-                        itemsAdded: stage.CandidateIds);
+                        itemsAdded: requestContext.FullPayloadTraceEnabled ? stage.CandidateIds : []);
                     }
 
                     preparedStages.Add(new PreparedAnswerStage(stage, modelRequest, candidateDelivery));
@@ -2812,11 +3064,14 @@ public sealed class ImpactAnswerService(
                     MapPromptId,
                     MapBaselinePromptVersion);
                 preCompactionEstimatedInputTokens = packs.Sum(pack =>
-                    (long)promptAssembler.AssembleMap(
-                        request,
-                        pack,
-                        baselineMapPrompt,
-                        modelConfiguration).EstimatedInputTokens);
+                    (long)AddCodebeamerRelationshipGuidance(
+                        promptAssembler.AssembleMap(
+                            request,
+                            pack,
+                            baselineMapPrompt,
+                            modelConfiguration),
+                        pack.Package,
+                        modelConfiguration.TokenizerModelName).EstimatedInputTokens);
                 foreach (var pack in packs)
                 {
                     var partitions = packBuilder.Partition(
@@ -2824,11 +3079,14 @@ public sealed class ImpactAnswerService(
                         candidatePack =>
                         {
                             var compactPack = CompactApplicationAnswerPackSerializer.Encode(candidatePack);
-                            return promptAssembler.AssembleMap(
-                                request,
-                                compactPack,
-                                prompt,
-                                modelConfiguration).EstimatedInputTokens;
+                            return AddCodebeamerRelationshipGuidance(
+                                promptAssembler.AssembleMap(
+                                    request,
+                                    compactPack,
+                                    prompt,
+                                    modelConfiguration),
+                                candidatePack.Package,
+                                modelConfiguration.TokenizerModelName).EstimatedInputTokens;
                         },
                         maximumMapInputTokens);
                     foreach (var partition in partitions)
@@ -2839,6 +3097,10 @@ public sealed class ImpactAnswerService(
                             compactPack,
                             prompt,
                             modelConfiguration);
+                        modelRequest = AddCodebeamerRelationshipGuidance(
+                            modelRequest,
+                            partition.Package,
+                            modelConfiguration.TokenizerModelName);
                         var compactCandidateAliases = compactPack.Payload.GetProperty("ci")
                             .EnumerateArray()
                             .Select(alias => alias.GetString()!)
@@ -2976,9 +3238,11 @@ public sealed class ImpactAnswerService(
                 .Select((result, index) => result.Candidate is null
                     ? result
                     : AnswerStageExecutionResult.Succeeded(
-                        CompactApplicationAnswerPackSerializer.RestoreReferences(
-                            result.Candidate,
-                            mapWorkItems[index].CompactPack)))
+                        CarryForwardApplicationPackEvidence(
+                            CompactApplicationAnswerPackSerializer.RestoreReferences(
+                                result.Candidate,
+                                mapWorkItems[index].CompactPack),
+                            [mapWorkItems[index].Pack.Package])))
                 .ToArray();
             var mapFailure = mapResults.FirstOrDefault(result => result.Failure is not null);
             TraceMapPhase(mapFailure is null ? "completed" : "failed", mapResults);
@@ -3007,6 +3271,10 @@ public sealed class ImpactAnswerService(
                     mapCandidates.Select(item => item.Candidate).ToArray(),
                     reducePrompt,
                     modelConfiguration);
+                reduceRequest = AddCodebeamerRelationshipGuidance(
+                    reduceRequest,
+                    context,
+                    modelConfiguration.TokenizerModelName);
             }
             catch (Exception exception) when (
                 exception is KeyNotFoundException or InvalidDataException or ArgumentException or
@@ -3131,7 +3399,13 @@ public sealed class ImpactAnswerService(
                     reduceRequest.EstimatedInputTokens
                 },
                 output: new { hasCandidate = reduceResult.Candidate is not null });
-            return reduceResult;
+            return reduceResult.Candidate is null
+                ? reduceResult
+                : AnswerStageExecutionResult.Succeeded(
+                    CarryForwardApplicationPackEvidence(
+                        reduceResult.Candidate,
+                        mapCandidates.Select(item => item.Pack.Package),
+                        mapCandidates.Select(item => item.Candidate)));
         }
 
         async Task<AnswerStageExecutionResult> ExecuteCompactStageAsync(
@@ -3395,10 +3669,9 @@ public sealed class ImpactAnswerService(
                             gatewayInvocationCount = 1,
                             providerSdkRetries = "not exposed by IModelGateway",
                             responseCharacters = modelResponse.Content.Length,
-                            candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                            {
-                                ReachedModel = true
-                            }).ToArray()
+                            candidateModelDelivery = TraceCandidateModelDelivery(
+                                candidateDelivery.Select(delivery => delivery with { ReachedModel = true }),
+                                requestContext.FullPayloadTraceEnabled)
                         },
                         fullPayload: new { modelResponse.Content });
                 }
@@ -3412,12 +3685,14 @@ public sealed class ImpactAnswerService(
                         outcome: "cancelled",
                         output: new
                         {
-                            candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                            {
-                                ReachedModel = null,
-                                ReasonCode = "REQUEST_CANCELLED",
-                                Reason = "The provider call was cancelled without a response, so remote receipt is unknown."
-                            }).ToArray()
+                            candidateModelDelivery = TraceCandidateModelDelivery(
+                                candidateDelivery.Select(delivery => delivery with
+                                {
+                                    ReachedModel = null,
+                                    ReasonCode = "REQUEST_CANCELLED",
+                                    Reason = "The provider call was cancelled without a response, so remote receipt is unknown."
+                                }),
+                                requestContext.FullPayloadTraceEnabled)
                         });
                     modelStage.SetFailure("other");
                     modelStage.SetDisposition("cancelled");
@@ -3434,12 +3709,14 @@ public sealed class ImpactAnswerService(
                         durationMs: (long)Stopwatch.GetElapsedTime(modelInvocationStarted).TotalMilliseconds,
                         output: new
                         {
-                            candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                            {
-                                ReachedModel = null,
-                                ReasonCode = "MODEL_PROVIDER_TIMEOUT",
-                                Reason = "The provider call timed out; remote receipt is unknown."
-                            }).ToArray()
+                            candidateModelDelivery = TraceCandidateModelDelivery(
+                                candidateDelivery.Select(delivery => delivery with
+                                {
+                                    ReachedModel = null,
+                                    ReasonCode = "MODEL_PROVIDER_TIMEOUT",
+                                    Reason = "The provider call timed out; remote receipt is unknown."
+                                }),
+                                requestContext.FullPayloadTraceEnabled)
                         },
                         diagnostics: new
                         {
@@ -3478,12 +3755,14 @@ public sealed class ImpactAnswerService(
                         },
                         output: new
                         {
-                            candidateModelDelivery = candidateDelivery.Select(delivery => delivery with
-                            {
-                                ReachedModel = null,
-                                ReasonCode = "MODEL_PROVIDER_FAILED",
-                                Reason = "The provider call failed; remote receipt is unknown."
-                            }).ToArray()
+                            candidateModelDelivery = TraceCandidateModelDelivery(
+                                candidateDelivery.Select(delivery => delivery with
+                                {
+                                    ReachedModel = null,
+                                    ReasonCode = "MODEL_PROVIDER_FAILED",
+                                    Reason = "The provider call failed; remote receipt is unknown."
+                                }),
+                                requestContext.FullPayloadTraceEnabled)
                         });
                     modelStage.SetFailure("model-provider-failed");
                     modelStage.SetDisposition("failed");
@@ -3534,17 +3813,75 @@ public sealed class ImpactAnswerService(
             }
         }
 
+        var exactFactFieldIds = workload?.IsExactStructuredFactOnly == true
+            ? workload.FieldIds.ToHashSet(StringComparer.Ordinal)
+            : null;
+        var answerFacts = exactFactFieldIds is null
+            ? stageCandidates.SelectMany(stageCandidate => stageCandidate.Facts).ToArray()
+            : context.EngineeringFacts
+                .Where(fact => exactFactFieldIds.Contains(fact.FieldId))
+                .Select(fact => new AnswerFactAssertion(
+                    fact.FactId,
+                    fact.ExactSourceValue.Clone(),
+                    fact.EvidenceIds,
+                    fact.CitationIds))
+                .ToArray();
         var candidate = new AnswerCandidate(
             string.Join(Environment.NewLine, stageCandidates.Select(stageCandidate => stageCandidate.Summary)),
             Array.AsReadOnly(stageCandidates.SelectMany(stageCandidate => stageCandidate.Impacts).ToArray()),
             Array.AsReadOnly(stageCandidates.SelectMany(stageCandidate => stageCandidate.Warnings).ToArray()))
         {
-            Facts = Array.AsReadOnly(stageCandidates.SelectMany(stageCandidate => stageCandidate.Facts).ToArray()),
+            Facts = Array.AsReadOnly(answerFacts),
             ApplicationContexts = Array.AsReadOnly(
                 stageCandidates.SelectMany(stageCandidate => stageCandidate.ApplicationContexts).ToArray()),
             SourceEvidence = Array.AsReadOnly(
                 stageCandidates.SelectMany(stageCandidate => stageCandidate.SourceEvidence).ToArray())
         };
+        if (exactFactFieldIds is null)
+        {
+            candidate = candidate with
+            {
+                Facts = CarryForwardApplicationPackFacts(context.EngineeringFacts)
+            };
+        }
+        var codebeamerPairScopeSelected = new WindchillCodebeamerRelationshipContextBuilder()
+            .HasSelectedRules(plannedScope.WorkloadPlan);
+        var codebeamerResolution = factEvidence?.WindchillCodebeamerRelationshipResolution;
+        var configitResolution = context.WindchillConfigitRelationshipResolution;
+        var codebeamerMappingCount = factEvidence?.WindchillCodebeamerRelationshipMappings.Count;
+        var assignmentQuestion = FactFieldNeedResolver.IsWindchillCodebeamerPartAssignmentQuestion(
+            request.Question);
+        var candidateListQuestion = codebeamerPairScopeSelected &&
+            FactFieldNeedResolver.IsWindchillCodebeamerCandidateListQuestion(request.Question);
+        var codebeamerCandidateAnswerQuestion =
+            FactFieldNeedResolver.IsCodebeamerCandidateAnswerQuestion(request.Question);
+        var requestedWindchillFieldIds = FactFieldNeedResolver
+            .ResolveFieldIds(request.Question)
+            .Where(fieldId =>
+                fieldId.StartsWith("windchill.", StringComparison.Ordinal) &&
+                !string.Equals(
+                    fieldId,
+                    "windchill.part.identity",
+                    StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var explicitlyRequestedWindchillField = requestedWindchillFieldIds.Length > 0;
+        var requestedWindchillFieldMissing = requestedWindchillFieldIds.Any(fieldId =>
+            !context.EngineeringFacts.Any(fact =>
+                string.Equals(fact.SourceApplication, "windchill", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(fact.FieldId, fieldId, StringComparison.Ordinal) &&
+                fact.ExactSourceValue.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
+                !string.IsNullOrWhiteSpace(FormatFactValue(fact.ExactSourceValue))));
+        var codebeamerCandidateUriScopeQuestion =
+            FactFieldNeedResolver.IsCodebeamerCandidateUriScopeQuestion(request.Question);
+        var codebeamerCompleteCandidateAttributesQuestion =
+            FactFieldNeedResolver.IsCodebeamerCompleteCandidateAttributesQuestion(request.Question);
+        var codebeamerFactsAvailable = context.EngineeringFacts.Any(fact =>
+            string.Equals(fact.SourceApplication, "codebeamer", StringComparison.OrdinalIgnoreCase));
+        var scopeCaveatRequired = codebeamerPairScopeSelected &&
+            assignmentQuestion &&
+            codebeamerResolution is { ResolutionState: "assumed" or "not-applicable" or "unresolved" } &&
+            codebeamerMappingCount == 0;
         var finalResult = CreateAcceptedResult(
             request.InvestigationId,
             requestContext,
@@ -3558,6 +3895,220 @@ public sealed class ImpactAnswerService(
             turnInterpretation,
             priorConversationState,
             conversationStateLifetime);
+        var synthesizedSummary = finalResult.Summary;
+        if (scopeCaveatRequired &&
+            finalResult.Issues.Any(issue => issue.Code == "unresolved-answer-evidence") &&
+            context.EngineeringFacts.Any(fact =>
+                string.Equals(fact.SourceApplication, "codebeamer", StringComparison.OrdinalIgnoreCase)))
+        {
+            candidate = candidate with
+            {
+                Summary = string.Empty,
+                Impacts = Array.Empty<AnswerImpact>(),
+                Facts = CarryForwardApplicationPackFacts(context.EngineeringFacts),
+                ApplicationContexts = Array.Empty<AnswerApplicationContextAssertion>(),
+                SourceEvidence = Array.Empty<AnswerSourceEvidenceAssertion>()
+            };
+            finalResult = CreateAcceptedResult(
+                request.InvestigationId,
+                requestContext,
+                context,
+                candidate,
+                Array.Empty<ValidationIssue>(),
+                subject,
+                plannedScope.Scope,
+                evidence,
+                authorization.Scope,
+                turnInterpretation,
+                priorConversationState,
+                conversationStateLifetime);
+        }
+        WriteTrace(
+            requestContext,
+            "answer.scope-validation",
+            "answer-validation",
+            request.InvestigationId,
+            outcome: scopeCaveatRequired ? "caveat-required" : "no-caveat",
+            output: new
+            {
+                codebeamerPairScopeSelected,
+                assignmentQuestion,
+                candidateListQuestion,
+                codebeamerCandidateAnswerQuestion,
+                codebeamerCandidateUriScopeQuestion,
+                codebeamerCompleteCandidateAttributesQuestion,
+                codebeamerResolutionState = codebeamerResolution?.ResolutionState,
+                codebeamerMappingCount,
+                scopeCaveatRequired,
+                configitPairScopeSelected,
+                configitResolutionState = configitResolution?.ResolutionState,
+                configitCandidateCount = configitResolution?.CandidateEntityIds.Count ?? 0,
+                configitFactCoverage = context.WindchillConfigitRelationshipContext?.FactCoverage,
+                configitMissingRequestedFieldCount =
+                    context.WindchillConfigitRelationshipContext?.MissingRequestedFactFieldIds.Count ?? 0,
+                allApplicationRequest
+            });
+        if (scopeCaveatRequired)
+        {
+            if (!allApplicationRequest)
+            {
+                finalResult = finalResult with
+                {
+                    Summary = BuildCodebeamerCandidateSummary(context.EngineeringFacts, assignmentQuestion: true)
+                };
+            }
+        }
+        else if (codebeamerFactsAvailable ||
+                 codebeamerCandidateAnswerQuestion && !explicitlyRequestedWindchillField ||
+                 codebeamerPairScopeSelected && requestedWindchillFieldMissing)
+        {
+            if (!allApplicationRequest)
+            {
+                finalResult = finalResult with
+                {
+                    Summary = BuildCodebeamerCandidateSummary(
+                        context.EngineeringFacts,
+                        assignmentQuestion: scopeCaveatRequired,
+                        uriCandidateScopeQuestion: codebeamerCandidateUriScopeQuestion,
+                        completeCandidateAttributesQuestion: codebeamerCompleteCandidateAttributesQuestion,
+                        requestedFieldIds: plannedScope.WorkloadPlan.FieldIds)
+                };
+            }
+        }
+        if (codebeamerPairScopeSelected && explicitlyRequestedWindchillField)
+        {
+            if (!allApplicationRequest)
+            {
+                finalResult = finalResult with
+                {
+                    Summary = AppendRequestedWindchillFacts(
+                        finalResult.Summary,
+                        requestedWindchillFieldIds,
+                        context.EngineeringFacts)
+                };
+            }
+        }
+        if (configitPairScopeSelected)
+        {
+            if (allApplicationRequest)
+            {
+                var composedSections = new List<string>();
+                if (!string.IsNullOrWhiteSpace(synthesizedSummary))
+                {
+                    composedSections.Add(synthesizedSummary);
+                }
+                if (scopeCaveatRequired)
+                {
+                    composedSections.Add(
+                        BuildCodebeamerCandidateSummary(context.EngineeringFacts, assignmentQuestion: true));
+                }
+                else if (codebeamerFactsAvailable ||
+                         codebeamerCandidateAnswerQuestion && !explicitlyRequestedWindchillField ||
+                         codebeamerPairScopeSelected && requestedWindchillFieldMissing)
+                {
+                    composedSections.Add(
+                        BuildCodebeamerCandidateSummary(
+                            context.EngineeringFacts,
+                            assignmentQuestion: scopeCaveatRequired,
+                            uriCandidateScopeQuestion: codebeamerCandidateUriScopeQuestion,
+                            completeCandidateAttributesQuestion: codebeamerCompleteCandidateAttributesQuestion,
+                            requestedFieldIds: plannedScope.WorkloadPlan.FieldIds));
+                }
+                if (codebeamerPairScopeSelected && explicitlyRequestedWindchillField)
+                {
+                    composedSections.Add(
+                        AppendRequestedWindchillFacts(
+                            null,
+                            requestedWindchillFieldIds,
+                            context.EngineeringFacts));
+                }
+                composedSections.Add(
+                    BuildConfigitCandidateSummary(
+                        context.EngineeringFacts,
+                        context.WindchillConfigitRelationshipContext,
+                        configitResolution,
+                        plannedScope.WorkloadPlan?.FieldIds ?? [],
+                        allowFactFallback: allApplicationRequest));
+
+                finalResult = finalResult with
+                {
+                    Summary = string.Join(Environment.NewLine, composedSections
+                        .Where(section => !string.IsNullOrWhiteSpace(section))),
+                    Facts = CarryForwardApplicationPackFacts(context.EngineeringFacts)
+                };
+            }
+            else
+            {
+                finalResult = finalResult with
+                {
+                    Summary = BuildConfigitCandidateSummary(
+                        context.EngineeringFacts,
+                        context.WindchillConfigitRelationshipContext,
+                        configitResolution,
+                        plannedScope.WorkloadPlan?.FieldIds ?? [],
+                        allowFactFallback: false),
+                    Facts = CarryForwardApplicationPackFacts(context.EngineeringFacts)
+                };
+            }
+        }
+        else if (allApplicationRequest)
+        {
+            var composedSections = new List<string>();
+            if (!string.IsNullOrWhiteSpace(synthesizedSummary))
+            {
+                composedSections.Add(synthesizedSummary);
+            }
+            if (scopeCaveatRequired)
+            {
+                composedSections.Add(
+                    BuildCodebeamerCandidateSummary(context.EngineeringFacts, assignmentQuestion: true));
+            }
+            else if (codebeamerCandidateAnswerQuestion && !explicitlyRequestedWindchillField ||
+                     codebeamerPairScopeSelected && requestedWindchillFieldMissing)
+            {
+                composedSections.Add(
+                    BuildCodebeamerCandidateSummary(
+                        context.EngineeringFacts,
+                        assignmentQuestion: scopeCaveatRequired,
+                        uriCandidateScopeQuestion: codebeamerCandidateUriScopeQuestion,
+                        completeCandidateAttributesQuestion: codebeamerCompleteCandidateAttributesQuestion,
+                        requestedFieldIds: plannedScope.WorkloadPlan.FieldIds));
+            }
+            if (context.WindchillConfigitRelationshipContext is not null ||
+                configitResolution is not null)
+            {
+                composedSections.Add(
+                    BuildConfigitCandidateSummary(
+                        context.EngineeringFacts,
+                        context.WindchillConfigitRelationshipContext,
+                        configitResolution,
+                        plannedScope.WorkloadPlan?.FieldIds ?? [],
+                        allowFactFallback: true));
+            }
+            finalResult = finalResult with
+            {
+                Summary = string.Join(Environment.NewLine, composedSections
+                    .Where(section => !string.IsNullOrWhiteSpace(section))),
+                Facts = CarryForwardApplicationPackFacts(context.EngineeringFacts)
+            };
+        }
+        if (allApplicationRequest)
+        {
+            var sapFactSummary = BuildSapFactSummary(
+                context.EngineeringFacts,
+                plannedScope.WorkloadPlan?.FieldIds ?? [],
+                request.Question);
+            if (!string.IsNullOrWhiteSpace(sapFactSummary))
+            {
+                finalResult = finalResult with
+                {
+                    Summary = string.Join(
+                        Environment.NewLine,
+                        new[] { finalResult.Summary, sapFactSummary }
+                            .Where(section => !string.IsNullOrWhiteSpace(section)))
+                };
+            }
+        }
         var requestedCitationIds = candidate.Impacts.SelectMany(impact => impact.SourceIds)
             .Concat(candidate.Facts.SelectMany(fact => fact.SourceIds))
             .Concat(candidate.ApplicationContexts.SelectMany(application => application.SourceIds))
@@ -3579,8 +4130,17 @@ public sealed class ImpactAnswerService(
                 requestedCitationCount = requestedCitationIds.Count,
                 resolvedCitationCount = requestedCitationIds.Count(resolvedCitationIds.Contains),
                 unresolvedCitationCount = requestedCitationIds.Except(resolvedCitationIds, StringComparer.Ordinal).Count(),
+                coverageRatio = requestedCitationIds.Count == 0
+                    ? (double?)null
+                    : (double)requestedCitationIds.Count(resolvedCitationIds.Contains) / requestedCitationIds.Count,
                 resolvedSourceCount = finalResult.Sources.Count
             });
+        var answerFactIds = finalResult.Facts
+            .Select(fact => fact.FactId)
+            .ToHashSet(StringComparer.Ordinal);
+        var finalAnswerFacts = context.EngineeringFacts
+            .Where(fact => answerFactIds.Contains(fact.FactId))
+            .ToArray();
         WriteTrace(
             requestContext,
             "request.completed",
@@ -3589,11 +4149,15 @@ public sealed class ImpactAnswerService(
             outcome: finalResult.Disposition.ToString(),
             output: new
             {
-                finalResult.ContextPackageId,
+                contextPackageId = requestContext.FullPayloadTraceEnabled ? finalResult.ContextPackageId : null,
                 finalResult.Disposition,
                 summaryCharacters = finalResult.Summary?.Length ?? 0,
                 impactCount = finalResult.Impacts.Count,
                 factCount = finalResult.Facts.Count,
+                factsByApplicationAndField = BuildFactCountsByApplicationAndField(
+                    finalAnswerFacts,
+                    plannedScope.FactEvidencePlan?.SourceApplications ?? [],
+                    plannedScope.FactEvidencePlan?.FieldIds ?? []),
                 applicationDigestCount = finalResult.ApplicationContexts.Count,
                 sourceEvidenceCount = finalResult.SourceEvidence.Count,
                 sourceCount = finalResult.Sources.Count,
@@ -3772,6 +4336,135 @@ public sealed class ImpactAnswerService(
         {
             // Trace serialization and sinks must never change answer execution.
         }
+    }
+
+    private static object TraceCandidateModelDelivery(
+        IEnumerable<CandidateModelDelivery> deliveries,
+        bool includeCandidateIds)
+    {
+        var candidates = deliveries.ToArray();
+        return includeCandidateIds
+            ? candidates
+            : candidates.Select(delivery => new
+            {
+                delivery.AssignedStage,
+                delivery.Rendered,
+                delivery.ReachedModel,
+                delivery.ReasonCode
+            }).ToArray();
+    }
+
+    private static object[] BuildFactCountsByApplicationAndField(
+        IEnumerable<EngineeringFactEvidence> facts,
+        IReadOnlyList<string> requestedApplications,
+        IReadOnlyList<string> requestedFieldIds)
+    {
+        var factArray = facts.ToArray();
+        var labels = new Dictionary<(string Application, string FieldId), string>();
+        foreach (var fieldId in requestedFieldIds)
+        {
+            foreach (var definition in FactFieldNeedResolver.Registry.FindById(fieldId))
+            {
+                if (requestedApplications.Count > 0 &&
+                    !requestedApplications.Contains(
+                        definition.SourceApplication,
+                        StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                labels.TryAdd(
+                    (definition.SourceApplication.ToLowerInvariant(), fieldId),
+                    definition.SourceApplication);
+            }
+        }
+
+        foreach (var fact in factArray)
+        {
+            labels.TryAdd(
+                (fact.SourceApplication.ToLowerInvariant(), fact.FieldId),
+                fact.SourceApplication);
+        }
+
+        var counts = factArray
+            .GroupBy(fact => (fact.SourceApplication.ToLowerInvariant(), fact.FieldId))
+            .ToDictionary(group => group.Key, group => group.Count());
+        return labels
+            .OrderBy(item => item.Key.Application, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Key.FieldId, StringComparer.Ordinal)
+            .Select(item => (object)new
+            {
+                sourceApplication = item.Value,
+                fieldId = item.Key.FieldId,
+                factCount = counts.GetValueOrDefault(item.Key)
+            })
+            .ToArray();
+    }
+
+    private static object[] BuildContextCandidateCountsByApplicationKindAndReason(
+        IReadOnlyList<ContextCandidateDecision> decisions,
+        IReadOnlyList<ContextOmission> omissions,
+        IReadOnlyList<string> requestedApplications)
+    {
+        var summaries = decisions
+            .Select(decision =>
+            {
+                var omissionKind = decision.CandidateType switch
+                {
+                    "Fact" => ContextOmissionKind.EngineeringFact,
+                    "Digest" => ContextOmissionKind.ApplicationParticipation,
+                    "Evidence" => ContextOmissionKind.SourceEvidencePassage,
+                    _ => ContextOmissionKind.Claim
+                };
+                var omitted = !decision.Approved || omissions.Any(omission =>
+                    omission.Kind == omissionKind &&
+                    string.Equals(omission.ClaimId, decision.CandidateId, StringComparison.Ordinal));
+                return new
+                {
+                    sourceApplication = decision.SourceApplication?.ToLowerInvariant() ?? "unknown",
+                    kind = decision.CandidateType,
+                    reasonCode = omitted
+                        ? decision.ReasonCode ?? "COMPILER_OMISSION"
+                        : "INCLUDED",
+                    included = !omitted
+                };
+            })
+            .GroupBy(item => (item.sourceApplication, item.kind, item.reasonCode))
+            .Select(group => (object)new
+            {
+                sourceApplication = group.Key.sourceApplication,
+                kind = group.Key.kind,
+                reasonCode = group.Key.reasonCode,
+                includedCount = group.Count(item => item.included),
+                omissionCount = group.Count(item => !item.included)
+            })
+            .ToList();
+
+        foreach (var application in requestedApplications
+            .Where(application => !string.IsNullOrWhiteSpace(application))
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (decisions.Any(decision =>
+                    decision.CandidateType == "Fact" &&
+                    string.Equals(
+                        decision.SourceApplication,
+                        application,
+                        StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            summaries.Add(new
+            {
+                sourceApplication = application.ToLowerInvariant(),
+                kind = "Fact",
+                reasonCode = "NO_CANDIDATES",
+                includedCount = 0,
+                omissionCount = 0
+            });
+        }
+
+        return summaries.ToArray();
     }
 
     private static string GetCandidatePayloadId(string candidateId)
@@ -4020,6 +4713,136 @@ public sealed class ImpactAnswerService(
         return resolution;
     }
 
+    private static WindchillCodebeamerRelationshipResolutionEvidence?
+        GetBoundCodebeamerRelationshipResolution(
+            FactEvidenceRetrievalResult? result,
+            EvidenceRetrievalResult graphEvidence,
+            string investigationId,
+            string authorizationDecisionId,
+            RuntimeRequestContext requestContext)
+    {
+        if (result is null ||
+            result.WindchillCodebeamerRelationshipResolution is not { } resolution ||
+            result.SnapshotRevision < 0 ||
+            string.IsNullOrWhiteSpace(result.SourceVersion) ||
+            string.IsNullOrWhiteSpace(result.OntologyVersion) ||
+            !string.Equals(result.InvestigationId, investigationId, StringComparison.Ordinal) ||
+            !string.Equals(result.SourceVersion, graphEvidence.SourceVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.OntologyVersion, graphEvidence.OntologyVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.AuthorizationDecisionId, authorizationDecisionId, StringComparison.Ordinal) ||
+            !string.Equals(result.RequestId, requestContext.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(result.TraceId, requestContext.TraceId, StringComparison.Ordinal) ||
+            resolution.TargetEntityIds is null ||
+            resolution.CandidateEntityIds is null ||
+            string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
+            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0) ||
+            (resolution.InvestigationId is not null && resolution.InvestigationId != result.InvestigationId) ||
+            (resolution.SnapshotRevision is not null && resolution.SnapshotRevision != result.SnapshotRevision) ||
+            (resolution.AuthorizationDecisionId is not null &&
+             resolution.AuthorizationDecisionId != result.AuthorizationDecisionId) ||
+            (resolution.RequestId is not null && resolution.RequestId != result.RequestId) ||
+            (resolution.TraceId is not null && resolution.TraceId != result.TraceId))
+        {
+            return null;
+        }
+
+        return resolution with
+        {
+            InvestigationId = result.InvestigationId,
+            SnapshotRevision = result.SnapshotRevision,
+            AuthorizationDecisionId = result.AuthorizationDecisionId,
+            RequestId = result.RequestId,
+            TraceId = result.TraceId
+        };
+    }
+
+    private static IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence>
+        GetBoundCodebeamerRelationshipMappings(
+            FactEvidenceRetrievalResult? result,
+            WindchillCodebeamerRelationshipResolutionEvidence? resolution) =>
+        Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
+
+    private static WindchillConfigitRelationshipResolutionEvidence?
+        GetBoundConfigitRelationshipResolution(
+            FactEvidenceRetrievalResult? result,
+            EvidenceRetrievalResult graphEvidence,
+            string investigationId,
+            string authorizationDecisionId,
+            RuntimeRequestContext requestContext)
+    {
+        if (result is null ||
+            result.WindchillConfigitRelationshipResolution is not { } resolution ||
+            result.SnapshotRevision < 0 ||
+            string.IsNullOrWhiteSpace(result.SourceVersion) ||
+            string.IsNullOrWhiteSpace(result.OntologyVersion) ||
+            !string.Equals(result.InvestigationId, investigationId, StringComparison.Ordinal) ||
+            !string.Equals(result.SourceVersion, graphEvidence.SourceVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.OntologyVersion, graphEvidence.OntologyVersion, StringComparison.Ordinal) ||
+            !string.Equals(result.AuthorizationDecisionId, authorizationDecisionId, StringComparison.Ordinal) ||
+            !string.Equals(result.RequestId, requestContext.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(result.TraceId, requestContext.TraceId, StringComparison.Ordinal) ||
+            resolution.TargetEntityIds is null ||
+            resolution.CandidateEntityIds is null ||
+            resolution.CatalogVersion != "windchill-configit-v1" ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
+            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0) ||
+            (resolution.InvestigationId is not null && resolution.InvestigationId != result.InvestigationId) ||
+            (resolution.SnapshotRevision is not null && resolution.SnapshotRevision != result.SnapshotRevision) ||
+            (resolution.AuthorizationDecisionId is not null &&
+             resolution.AuthorizationDecisionId != result.AuthorizationDecisionId) ||
+            (resolution.RequestId is not null && resolution.RequestId != result.RequestId) ||
+            (resolution.TraceId is not null && resolution.TraceId != result.TraceId))
+        {
+            return null;
+        }
+
+        return resolution with
+        {
+            InvestigationId = result.InvestigationId,
+            SnapshotRevision = result.SnapshotRevision,
+            AuthorizationDecisionId = result.AuthorizationDecisionId,
+            RequestId = result.RequestId,
+            TraceId = result.TraceId
+        };
+    }
+
+    private static object? BuildConfigitResolutionDiagnostics(
+        WindchillConfigitRelationshipResolutionEvidence? resolution) =>
+        resolution is null
+            ? null
+            : new
+            {
+                resolution.ResolutionState,
+                targetCount = resolution.TargetEntityIds.Count,
+                candidateCount = resolution.CandidateEntityIds.Count,
+                resolution.CatalogVersion,
+                resolution.ResolverVersion
+            };
+
+    private static object? BuildConfigitContextDiagnostics(
+        WindchillConfigitRelationshipContextBlock? context) =>
+        context is null
+            ? null
+            : new
+            {
+                context.Resolution.ResolutionState,
+                context.FactCoverage,
+                selectedFactCount = context.Facts.Count,
+                requestedFieldCount = context.RequestedFactFieldIds.Count,
+                requestedFieldIds = context.RequestedFactFieldIds,
+                missingFieldCount = context.MissingRequestedFactFieldIds.Count,
+                missingFieldIds = context.MissingRequestedFactFieldIds
+            };
+
     private static bool IsBoundToRequest(
         ApplicationContextRetrievalResult? result,
         ApplicationContextQuery query) =>
@@ -4105,6 +4928,21 @@ public sealed class ImpactAnswerService(
         ConversationState? priorState,
         TimeSpan? conversationStateLifetime)
     {
+        if (candidate.Impacts.Any(impact => !HasAcceptedImpactEvidence(context, impact)))
+        {
+            const string message =
+                "The generated relationship claim could not be verified against accepted evidence in this investigation.";
+            return CreateResult(
+                investigationId,
+                requestContext,
+                AnswerDisposition.Abstain,
+                context.PackageId,
+                [new ValidationIssue("unresolved-answer-evidence", message)]) with
+            {
+                Summary = message
+            };
+        }
+
         var referencedEvidenceIds = candidate.Impacts
             .SelectMany(impact => impact.EvidenceIds)
             .Concat(candidate.SourceEvidence.SelectMany(assertion => assertion.EvidenceIds))
@@ -4263,6 +5101,39 @@ public sealed class ImpactAnswerService(
         };
     }
 
+    private static bool HasAcceptedImpactEvidence(ContextPackage context, AnswerImpact impact)
+    {
+        var claim = context.Claims.FirstOrDefault(candidate =>
+            string.Equals(candidate.ClaimId, impact.ClaimId, StringComparison.Ordinal));
+        if (claim is not null)
+        {
+            var acceptedEvidenceIds = impact.EvidenceIds
+                .Intersect(claim.EvidenceIds, StringComparer.Ordinal)
+                .ToHashSet(StringComparer.Ordinal);
+            return context.Sources.Any(source =>
+                acceptedEvidenceIds.Contains(source.EvidenceId) &&
+                GetSourceIds(source).Intersect(impact.SourceIds, StringComparer.Ordinal).Any());
+        }
+
+        var mapping = context.RelationshipContext?.Rules
+            .SelectMany(rule => rule.Mappings)
+            .FirstOrDefault(candidate =>
+                string.Equals(candidate.MappingId, impact.ClaimId, StringComparison.Ordinal));
+        if (mapping is null)
+        {
+            return false;
+        }
+
+        var mappingEvidenceIds = impact.EvidenceIds
+            .Intersect(mapping.EvidenceIds, StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+        return context.Sources.Any(source =>
+            string.Equals(source.SourceType, "relationship-mapping", StringComparison.Ordinal) &&
+            string.Equals(source.ProvenanceId, mapping.MappingId, StringComparison.Ordinal) &&
+            mappingEvidenceIds.Contains(source.EvidenceId) &&
+            GetSourceIds(source).Intersect(impact.SourceIds, StringComparer.Ordinal).Any());
+    }
+
     private static IEnumerable<string> GetSourceIds(EvidenceSourceReference source)
     {
         if (!string.IsNullOrWhiteSpace(source.CitationId))
@@ -4314,6 +5185,669 @@ public sealed class ImpactAnswerService(
             Array.Empty<EvidenceSourceReference>(),
             issues ?? Array.Empty<ValidationIssue>(),
             contextPackageId);
+
+    private static string? CreateRelationshipEvidenceExplanation(
+        WindchillSapRelationshipContextBlock? relationshipContext,
+        QuestionWorkloadPlan? workload)
+    {
+        var rules = relationshipContext?.Rules;
+        if (rules is null || rules.Count == 0 || workload is null || workload.FieldIds.Count == 0)
+        {
+            return null;
+        }
+
+        var requestedFieldIds = workload.FieldIds.ToHashSet(StringComparer.Ordinal);
+        var relevantRule = rules
+            .Select(rule => new
+            {
+                Context = rule,
+                MatchedFieldCount = rule.Rule.FactualFieldIds.Count(requestedFieldIds.Contains)
+            })
+            .Where(candidate => candidate.MatchedFieldCount > 0)
+            .OrderByDescending(candidate => candidate.MatchedFieldCount)
+            .ThenBy(candidate => candidate.Context.Rule.FactualFieldIds.Count)
+            .Select(candidate => candidate.Context)
+            .FirstOrDefault();
+        if (relevantRule is null)
+        {
+            return null;
+        }
+
+        if (string.Equals(relevantRule.Rule.RuleId, "WC_SAP_PART_TO_STOCK", StringComparison.Ordinal) &&
+            relevantRule.ResolutionStatus == "unresolved" &&
+            relevantRule.Mappings.Count == 0)
+        {
+            return "I couldn't resolve a related SAP material from the available Windchill/SAP identity fields or shared preferredProductId, so I can't report the SAP stock yet.";
+        }
+
+        if (string.Equals(relevantRule.Rule.RuleId, "WC_SAP_PART_MATERIAL", StringComparison.Ordinal) &&
+            relevantRule.ResolutionStatus == "unresolved" &&
+            relevantRule.Mappings.Count == 0)
+        {
+            return "I couldn't resolve a related SAP material from the available Windchill/SAP identity fields or shared preferredProductId for this Windchill Part.";
+        }
+
+        if (string.Equals(relevantRule.Rule.RuleId, "WC_SAP_PREFERRED_PRODUCT_CONTEXT", StringComparison.Ordinal))
+        {
+            return "A shared preferredProductId can connect the Windchill Part and SAP Material as records for the same product.";
+        }
+
+        if (string.Equals(relevantRule.Rule.RuleId, "WC_SAP_MATERIAL_TYPE_TAXONOMY", StringComparison.Ordinal))
+        {
+            return "The Windchill material classification cannot be compared with the SAP material type without an approved taxonomy mapping; raw value equality is not a valid substitute.";
+        }
+
+        return null;
+    }
+
+    private static string? CreateCodebeamerRelationshipEvidenceExplanation(
+        WindchillCodebeamerRelationshipContextBlock? relationshipContext,
+        IReadOnlyList<EngineeringFactEvidence> engineeringFacts)
+    {
+        if (relationshipContext is null ||
+            relationshipContext.Resolution.ResolutionState != "unresolved" ||
+            relationshipContext.Mappings.Count > 0 ||
+            engineeringFacts.Any(fact =>
+                string.Equals(fact.SourceApplication, "codebeamer", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(fact.CanonicalEntityKind, "requirement", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        return "No Codebeamer Requirement candidates were supplied for the selected Windchill Part in the current investigation.";
+    }
+
+    private static ModelRequest AddCodebeamerRelationshipGuidance(
+        ModelRequest request,
+        ContextPackage context,
+        string? tokenizerModelName)
+    {
+        if (context.WindchillCodebeamerRelationshipContext is not { } relationshipContext)
+        {
+            return request;
+        }
+
+        var relationshipEvidence = JsonSerializer.Serialize(new
+        {
+            resolution = new
+            {
+                relationshipContext.Resolution.ResolutionState,
+                relationshipContext.Resolution.TargetEntityIds,
+                relationshipContext.Resolution.CandidateEntityIds,
+                relationshipContext.Resolution.CatalogVersion,
+                relationshipContext.Resolution.ResolverVersion
+            },
+            mappings = relationshipContext.Mappings.Select(mapping => new
+            {
+                mapping.MappingId,
+                mapping.RuleId,
+                mapping.CanonicalType,
+                mapping.SourceEntityId,
+                mapping.TargetEntityId,
+                mapping.SourceFieldPath,
+                mapping.TargetFieldPath,
+                mapping.SourceValue,
+                mapping.TargetValue,
+                mapping.SourceEvidenceIds,
+                mapping.TargetEvidenceIds,
+                mapping.SourceCitationIds,
+                mapping.TargetCitationIds
+            }),
+            relationshipContext.FactCoverage,
+            relationshipContext.RequestedFactFieldIds,
+            relationshipContext.MissingRequestedFactFieldIds,
+            facts = relationshipContext.Facts.Select(fact => new
+            {
+                fact.FactId,
+                fact.SourceEntityId,
+                fact.FieldId,
+                fact.ExactSourceValue,
+                fact.EvidenceIds,
+                fact.CitationIds
+            })
+        });
+        var userMessages = request.Messages
+            .Select((message, index) => (message, index))
+            .Where(item => item.message.Role == "user")
+            .ToArray();
+        if (userMessages.Length == 0)
+        {
+            return request;
+        }
+
+        var lastUserMessage = userMessages[^1];
+        var userPayload = System.Text.Json.Nodes.JsonNode.Parse(lastUserMessage.message.Content)?.AsObject()
+            ?? throw new InvalidDataException("The assembled user payload must be a JSON object.");
+        userPayload["windchillCodebeamerRelationshipEvidence"] =
+            System.Text.Json.Nodes.JsonNode.Parse(relationshipEvidence);
+        var updatedMessages = request.Messages
+            .Select((message, index) => index == lastUserMessage.index
+                ? message with { Content = userPayload.ToJsonString() }
+                : message)
+            .ToArray();
+        var messages = updatedMessages
+            .Take(1)
+            .Append(new ModelMessage("system", CodebeamerRelationshipInstruction))
+            .Concat(updatedMessages.Skip(1))
+            .ToArray();
+        return request with
+        {
+            Messages = Array.AsReadOnly(messages),
+            EstimatedInputTokens = ModelInputTokenBudget.EstimateInputTokens(
+                messages,
+                tokenizerModelName)
+        };
+    }
+
+    private static AnswerCandidate CarryForwardApplicationPackEvidence(
+        AnswerCandidate candidate,
+        IEnumerable<ContextPackage> packages,
+        IEnumerable<AnswerCandidate>? supportingCandidates = null)
+    {
+        var packageList = packages.ToArray();
+        var sourceCandidates = (supportingCandidates ?? Array.Empty<AnswerCandidate>())
+            .Append(candidate)
+            .ToArray();
+        var facts = CarryForwardApplicationPackFacts(
+            packageList.SelectMany(package => package.EngineeringFacts));
+        var applicationContexts = packageList
+            .SelectMany(package => package.ApplicationParticipation)
+            .DistinctBy(participation => (
+                participation.CandidateId,
+                string.Join("\0", participation.EvidenceIds),
+                string.Join("\0", participation.CitationIds)))
+            .Select(participation => new AnswerApplicationContextAssertion(
+                participation.CandidateId,
+                participation.EvidenceIds,
+                participation.CitationIds))
+            .ToArray();
+        var sourceEvidence = packageList
+            .SelectMany(package => package.SourceEvidencePassages)
+            .DistinctBy(passage => (
+                passage.PassageId,
+                passage.Text,
+                string.Join("\0", passage.EvidenceIds),
+                string.Join("\0", passage.CitationIds)))
+            .Select(passage =>
+            {
+                var explanations = sourceCandidates
+                    .SelectMany(sourceCandidate => sourceCandidate.SourceEvidence)
+                    .Where(assertion => string.Equals(
+                        assertion.PassageId,
+                        passage.PassageId,
+                        StringComparison.Ordinal))
+                    .Select(assertion => assertion.Explanation)
+                    .Where(explanation => !string.IsNullOrWhiteSpace(explanation))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                var explanation = explanations.Length > 0
+                    ? string.Join(Environment.NewLine, explanations)
+                    : candidate.Summary;
+                return new AnswerSourceEvidenceAssertion(
+                    passage.PassageId,
+                    explanation,
+                    passage.EvidenceIds,
+                    [passage.PassageId]);
+            })
+            .ToArray();
+
+        return candidate with
+        {
+            Facts = facts,
+            ApplicationContexts = applicationContexts,
+            SourceEvidence = sourceEvidence
+        };
+    }
+
+    private static IReadOnlyList<AnswerFactAssertion> CarryForwardApplicationPackFacts(
+        IEnumerable<EngineeringFactEvidence> facts) =>
+        facts
+            .DistinctBy(fact => (
+                fact.FactId,
+                fact.ExactSourceValue.GetRawText(),
+                string.Join("\0", fact.EvidenceIds),
+                string.Join("\0", fact.CitationIds)))
+            .Select(fact => new AnswerFactAssertion(
+                fact.FactId,
+                fact.ExactSourceValue.Clone(),
+                fact.EvidenceIds,
+                fact.CitationIds))
+            .ToArray();
+
+    private static string BuildCodebeamerCandidateSummary(
+        IEnumerable<EngineeringFactEvidence> facts,
+        bool assignmentQuestion,
+        bool uriCandidateScopeQuestion = false,
+        bool completeCandidateAttributesQuestion = false,
+        IReadOnlyList<string>? requestedFieldIds = null)
+    {
+        var requestedCandidateFieldIds = completeCandidateAttributesQuestion
+            ? (requestedFieldIds ?? [])
+                .Where(fieldId => CodebeamerCandidateFieldLabel(fieldId) is not null)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray()
+            : [];
+        var candidates = facts
+            .Where(fact => string.Equals(
+                fact.SourceApplication,
+                "codebeamer",
+                StringComparison.OrdinalIgnoreCase))
+            .Select(fact => (Fact: fact, Label: CodebeamerCandidateFieldLabel(fact.FieldId)))
+            .Where(item => item.Label is not null)
+            .GroupBy(
+                item => string.IsNullOrWhiteSpace(item.Fact.SourceEntityId)
+                    ? item.Fact.SourceNativeId ?? item.Fact.FactId
+                    : item.Fact.SourceEntityId,
+                StringComparer.Ordinal)
+            .Select(candidate =>
+            {
+                var fields = candidate
+                    .GroupBy(item => item.Label!, StringComparer.Ordinal)
+                    .Select(field =>
+                    {
+                        var values = field
+                            .GroupBy(
+                                item => FormatFactValue(item.Fact.ExactSourceValue),
+                                StringComparer.Ordinal)
+                            .Where(value => !string.IsNullOrWhiteSpace(value.Key))
+                            .Select(value =>
+                            {
+                                var provenance = value
+                                    .Select(item => FormatFactProvenance(item.Fact))
+                                    .Where(source => !string.IsNullOrWhiteSpace(source))
+                                    .Distinct(StringComparer.Ordinal)
+                                    .ToArray();
+                                return provenance.Length == 0
+                                    ? value.Key
+                                    : $"{value.Key} ({string.Join(", ", provenance)})";
+                            })
+                            .ToArray();
+                        return values.Length == 0
+                            ? null
+                            : $"{field.Key}: {string.Join(" / ", values)}";
+                    })
+                    .Where(field => field is not null)
+                    .ToList();
+                if (requestedCandidateFieldIds.Length > 0)
+                {
+                    var presentFieldIds = candidate
+                        .Select(item => item.Fact.FieldId)
+                        .ToHashSet(StringComparer.Ordinal);
+                    var missingFields = requestedCandidateFieldIds
+                        .Where(fieldId => !presentFieldIds.Contains(fieldId))
+                        .Select(CodebeamerCandidateFieldLabel)
+                        .Where(label => label is not null)
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    if (missingFields.Length > 0)
+                    {
+                        fields.Add($"not supplied: {string.Join(", ", missingFields)}");
+                    }
+                }
+
+                return fields.Count == 0 ? null : string.Join(", ", fields);
+            })
+            .Where(candidate => candidate is not null)
+            .ToArray();
+
+        var heading = assignmentQuestion
+            ? "The evidence does not establish an individual Windchill Part-to-Codebeamer Requirement assignment; no Part-specific mapping evidence is present, and the candidates are in investigation-wide scope."
+            : uriCandidateScopeQuestion
+                ? "Missing or conflicting Windchill and Codebeamer URI values do not change the supplied candidates' investigation-wide field-wired scope. Ordinary URI facts are distinct from relationship evidence and do not by themselves establish an individual Windchill Part-to-Codebeamer Requirement assignment."
+                : completeCandidateAttributesQuestion
+                    ? "All supplied Codebeamer Requirement candidates are in investigation-wide assumed field-wiring scope; this is not a URI-verified Windchill-to-Codebeamer relationship or proof of an individual Part-to-Requirement assignment. Only values present in supplied evidence are listed; requested attributes without evidence are marked not supplied."
+                    : "Supplied Codebeamer Requirement candidates:";
+        return candidates.Length == 0
+            ? heading
+            : $"{heading} {string.Join("; ", candidates)}.";
+    }
+
+    private static string BuildConfigitCandidateSummary(
+        IEnumerable<EngineeringFactEvidence> facts,
+        WindchillConfigitRelationshipContextBlock? relationshipContext,
+        WindchillConfigitRelationshipResolutionEvidence? resolution,
+        IReadOnlyList<string> workloadFieldIds,
+        bool allowFactFallback)
+    {
+        var factArray = facts.ToArray();
+        var windchillFacts = factArray
+            .Where(fact => string.Equals(
+                fact.SourceApplication,
+                "windchill",
+                StringComparison.OrdinalIgnoreCase))
+            .OrderBy(fact => fact.FieldId, StringComparer.Ordinal)
+            .ThenBy(fact => fact.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var configitFacts = (relationshipContext?.Facts?.Count > 0
+                ? relationshipContext.Facts
+                : allowFactFallback
+                    ? factArray.Where(fact =>
+                        string.Equals(
+                            fact.SourceApplication,
+                            "configit",
+                            StringComparison.OrdinalIgnoreCase)).ToArray()
+                    : Array.Empty<EngineeringFactEvidence>())
+            .OrderBy(fact => fact.SourceEntityId, StringComparer.Ordinal)
+            .ThenBy(fact => fact.FieldId, StringComparer.Ordinal)
+            .ThenBy(fact => fact.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var requestedFieldIds = relationshipContext?.RequestedFactFieldIds ??
+            workloadFieldIds
+                .Where(fieldId =>
+                    fieldId.StartsWith("configit.", StringComparison.Ordinal) &&
+                    !fieldId.EndsWith(".identity", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        var sections = new List<string>();
+        if (windchillFacts.Length > 0)
+        {
+            sections.Add(
+                "Windchill facts: " +
+                string.Join("; ", windchillFacts.Select(fact =>
+                    $"{ConfigitCandidateFieldLabel(fact.FieldId, fact)}: {FormatFactValue(fact.ExactSourceValue)}")));
+        }
+
+        var reportedMissingFieldIds = new HashSet<string>(StringComparer.Ordinal);
+        var candidates = configitFacts
+            .GroupBy(fact => (
+                CanonicalEntityKind: ConfigitCandidateEntityKind(fact),
+                fact.SourceEntityId))
+            .Select((group, index) =>
+            {
+                var identity = group
+                    .Where(fact => fact.FactRole == EngineeringFactRole.EntityIdentity)
+                    .Select(fact => FormatFactValue(fact.ExactSourceValue))
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                var nativeId = group
+                    .Select(fact => fact.SourceNativeId)
+                    .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+                var identityLabel = identity.Length > 0
+                    ? string.Join(", ", identity)
+                    : nativeId ?? (index + 1).ToString();
+                var recordKind = group
+                    .Where(fact => fact.FactRole == EngineeringFactRole.EntityIdentity)
+                    .SelectMany(fact => FactFieldNeedResolver.Registry.FindById(fact.FieldId))
+                    .Where(field => string.Equals(
+                        field.SourceApplication,
+                        "configit",
+                        StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(field => field.CanonicalEntityKinds)
+                    .FirstOrDefault() ?? group.Key.CanonicalEntityKind;
+                var recordLabel = string.Equals(
+                    recordKind,
+                    "configuration-rule",
+                    StringComparison.OrdinalIgnoreCase)
+                    ? identity.Length == 1 &&
+                      identity[0].StartsWith("candidate ", StringComparison.OrdinalIgnoreCase)
+                        ? identity[0]
+                        : $"candidate {identityLabel}"
+                        : $"{recordKind.Replace('-', ' ')} record {identityLabel}";
+                var reportedFields = requestedFieldIds
+                .Where(fieldId =>
+                    group.Any(fact => string.Equals(
+                        fact.FieldId,
+                        fieldId,
+                        StringComparison.Ordinal)) ||
+                    FactFieldNeedResolver.Registry.FindById(fieldId)
+                        .Any(field => field.CanonicalEntityKinds.Contains(
+                            recordKind,
+                            StringComparer.OrdinalIgnoreCase)))
+                    .Select(fieldId =>
+                {
+                    var values = group
+                        .Where(fact => string.Equals(fact.FieldId, fieldId, StringComparison.Ordinal))
+                        .Select(fact => FormatFactValue(fact.ExactSourceValue))
+                        .Where(value => !string.IsNullOrWhiteSpace(value))
+                        .ToArray();
+                    if (values.Length == 0)
+                    {
+                        reportedMissingFieldIds.Add(fieldId);
+                    }
+
+                    return $"{ConfigitCandidateFieldLabel(fieldId, group.FirstOrDefault(fact => fact.FieldId == fieldId))}: " +
+                        (values.Length > 0 ? string.Join(", ", values) : "not supplied");
+                })
+                .ToArray();
+                return reportedFields.Length == 0
+                ? $"Configit {recordLabel}: no requested attributes are supplied for this record"
+                : $"Configit {recordLabel}: {string.Join("; ", reportedFields)}";
+            })
+            .ToArray();
+        if (candidates.Length > 0)
+        {
+            sections.AddRange(candidates);
+        }
+        else
+        {
+            sections.Add("No authoritative Configit candidate facts were supplied for the requested fields.");
+        }
+
+        var missingFields = relationshipContext?.MissingRequestedFactFieldIds ?? requestedFieldIds
+            .Where(fieldId => !configitFacts.Any(fact => fact.FieldId == fieldId))
+            .ToArray();
+        var unreportedMissingFields = missingFields
+            .Where(fieldId => !reportedMissingFieldIds.Contains(fieldId))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (unreportedMissingFields.Length > 0)
+        {
+            sections.Add(
+                "Not supplied: " +
+                string.Join(", ", unreportedMissingFields.Select(fieldId => ConfigitCandidateFieldLabel(fieldId, null))));
+        }
+
+        var relationshipCaveat = resolution?.ResolutionState == "assumed"
+            ? "The approved field mappings scope these candidates but do not establish an individual Windchill Part-to-Configit assignment."
+            : "No individual Windchill Part-to-Configit assignment is verified; the approved mappings are field-level only.";
+        sections.Add(relationshipCaveat);
+        return string.Join(" ", sections);
+    }
+
+    private static string BuildSapFactSummary(
+        IEnumerable<EngineeringFactEvidence> facts,
+        IReadOnlyList<string> workloadFieldIds,
+        string question)
+    {
+        var factArray = facts.ToArray();
+        var requestedFieldIds = workloadFieldIds
+            .Where(fieldId =>
+                fieldId.StartsWith("sap.", StringComparison.Ordinal) &&
+                (factArray.Any(fact => string.Equals(fact.FieldId, fieldId, StringComparison.Ordinal)) ||
+                 fieldId == "sap.material.material-number" &&
+                 question.Contains("material", StringComparison.OrdinalIgnoreCase) ||
+                 fieldId.StartsWith("sap.stock.", StringComparison.Ordinal) &&
+                 question.Contains("stock", StringComparison.OrdinalIgnoreCase) ||
+                 FactFieldNeedResolver.Registry.FindById(fieldId)
+                     .SelectMany(field => field.CanonicalEntityKinds)
+                     .Any(kind => question.Contains(kind.Replace('-', ' '), StringComparison.OrdinalIgnoreCase))))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (requestedFieldIds.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var requestedFieldIdSet = requestedFieldIds.ToHashSet(StringComparer.Ordinal);
+        var sapFacts = factArray
+            .Where(fact =>
+                string.Equals(fact.SourceApplication, "sap", StringComparison.OrdinalIgnoreCase) &&
+                requestedFieldIdSet.Contains(fact.FieldId))
+            .OrderBy(fact => fact.FieldId, StringComparer.Ordinal)
+            .ThenBy(fact => fact.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var availableStockFieldIds = sapFacts
+            .Where(fact => fact.FieldId.StartsWith("sap.stock.", StringComparison.Ordinal))
+            .Select(fact => fact.FieldId)
+            .ToHashSet(StringComparer.Ordinal);
+        var sections = sapFacts
+            .Where(fact => !fact.FieldId.StartsWith("sap.stock.", StringComparison.Ordinal))
+            .Select(fact =>
+                $"{SapFactFieldLabel(fact.FieldId)}: {FormatFactValue(fact.ExactSourceValue)} (SAP)")
+            .ToList();
+        sections.AddRange(sapFacts
+            .Where(fact => fact.FieldId.StartsWith("sap.stock.", StringComparison.Ordinal))
+            .GroupBy(fact => fact.SourceEntityId, StringComparer.Ordinal)
+            .Select(group =>
+            {
+                var stockRecordId = group
+                    .Select(fact => fact.SourceNativeId)
+                    .FirstOrDefault(nativeId => nativeId?.Contains(':') == true);
+                var separator = stockRecordId?.IndexOf(':') ?? -1;
+                var stockRecordLabel = separator >= 0
+                    ? stockRecordId![(separator + 1)..].Trim()
+                    : "Stock record";
+                var stockFacts = group.ToArray();
+                var stockAttributes = stockFacts
+                    .OrderBy(fact => fact.FieldId, StringComparer.Ordinal)
+                    .Select(fact =>
+                        $"{SapFactFieldLabel(fact.FieldId)} {FormatFactValue(fact.ExactSourceValue)}");
+                var missingStockAttributes = requestedFieldIds
+                    .Where(fieldId =>
+                        fieldId.StartsWith("sap.stock.", StringComparison.Ordinal) &&
+                        availableStockFieldIds.Contains(fieldId) &&
+                        stockFacts.All(fact => !string.Equals(
+                            fact.FieldId,
+                            fieldId,
+                            StringComparison.Ordinal)))
+                    .Select(fieldId => $"{SapFactFieldLabel(fieldId)} not supplied");
+                return $"{stockRecordLabel}: {string.Join(", ", stockAttributes.Concat(missingStockAttributes))} (SAP)";
+            }));
+        var missingFieldLabels = requestedFieldIds
+            .Where(fieldId => sapFacts.All(fact => !string.Equals(
+                fact.FieldId,
+                fieldId,
+                StringComparison.Ordinal)))
+            .Select(SapFactFieldLabel)
+            .ToArray();
+        if (missingFieldLabels.Length > 0)
+        {
+            sections.Add($"Not supplied: {string.Join(", ", missingFieldLabels)}");
+        }
+
+        return sections.Count == 0
+            ? string.Empty
+            : $"SAP source facts (listed separately; no relationship is implied): {string.Join("; ", sections)}.";
+    }
+
+    private static string SapFactFieldLabel(string fieldId) =>
+        fieldId switch
+        {
+            "sap.material.material-number" => "Material number",
+            "sap.stock.plant" => "Plant",
+            "sap.stock.unit" => "Unit",
+            "sap.stock.value" => "Stock value",
+            _ => FactFieldNeedResolver.Registry.FindById(fieldId)
+                .SingleOrDefault()?.DisplayLabel ?? fieldId
+        };
+
+    private static string ConfigitCandidateEntityKind(EngineeringFactEvidence fact)
+    {
+        var mappedKinds = FactFieldNeedResolver.Registry.FindById(fact.FieldId)
+            .Where(field => string.Equals(
+                field.SourceApplication,
+                "configit",
+                StringComparison.OrdinalIgnoreCase))
+            .SelectMany(field => field.CanonicalEntityKinds)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return mappedKinds.Length == 1 ? mappedKinds[0] : fact.CanonicalEntityKind;
+    }
+
+    private static string ConfigitCandidateFieldLabel(
+        string fieldId,
+        EngineeringFactEvidence? fact)
+    {
+        var field = FactFieldNeedResolver.Registry.FindById(fieldId).SingleOrDefault();
+        var label = !string.IsNullOrWhiteSpace(field?.DisplayLabel)
+            ? field.DisplayLabel
+            : !string.IsNullOrWhiteSpace(fact?.DisplayLabel) &&
+              !string.Equals(fact.DisplayLabel, fieldId, StringComparison.Ordinal)
+                ? fact.DisplayLabel
+                : !string.IsNullOrWhiteSpace(fact?.SourceFieldName) &&
+                  !string.Equals(fact.SourceFieldName, fieldId, StringComparison.Ordinal)
+                    ? fact.SourceFieldName
+                    : fieldId.Split('.').Last().Replace('-', ' ').Replace('_', ' ');
+        return label.Length == 0
+            ? "Value"
+            : char.ToUpperInvariant(label[0]) + label[1..];
+    }
+
+    private static string AppendRequestedWindchillFacts(
+        string? summary,
+        IReadOnlyList<string> requestedFieldIds,
+        IReadOnlyList<EngineeringFactEvidence> facts)
+    {
+        var valuesByField = requestedFieldIds.Select(fieldId =>
+        {
+            var label = FactFieldNeedResolver.Registry.FindById(fieldId)
+                .SingleOrDefault()?.DisplayLabel ?? fieldId;
+            var values = facts
+                .Where(fact =>
+                    string.Equals(fact.SourceApplication, "windchill", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(fact.FieldId, fieldId, StringComparison.Ordinal))
+                .GroupBy(fact => FormatFactValue(fact.ExactSourceValue), StringComparer.Ordinal)
+                .Where(group => !string.IsNullOrWhiteSpace(group.Key))
+                .Select(group =>
+                {
+                    var provenance = group
+                        .Select(FormatFactProvenance)
+                        .Where(source => !string.IsNullOrWhiteSpace(source))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    return provenance.Length == 0
+                        ? group.Key
+                        : $"{group.Key} ({string.Join(", ", provenance)})";
+                })
+                .ToArray();
+            return $"{label}: {(values.Length == 0 ? "not supplied" : string.Join(" / ", values))}";
+        });
+        var sourceValues = $"Windchill source values: {string.Join("; ", valuesByField)}.";
+        return string.IsNullOrWhiteSpace(summary)
+            ? sourceValues
+            : $"{summary} {sourceValues}";
+    }
+
+    private static string? CodebeamerCandidateFieldLabel(string fieldId) =>
+        fieldId switch
+        {
+            "codebeamer.requirement.requirement-id" => "ID",
+            "requirement.native-id" => "native ID",
+            "requirement.title" => "title",
+            "requirement.status" => "status",
+            "requirement.description" => "description",
+            "codebeamer.requirement.priority" => "priority",
+            "codebeamer.requirement.version" => "version",
+            "codebeamer.requirement.project-id" => "project ID",
+            "codebeamer.requirement.project-name" => "project",
+            "codebeamer.requirement.tracker-id" => "tracker ID",
+            "codebeamer.requirement.tracker-name" => "tracker",
+            "codebeamer.requirement.catalog-revision" => "catalog revision",
+            "codebeamer.requirement.catalog-status" => "catalog status",
+            "codebeamer.requirement.categories" => "category",
+            "codebeamer.requirement.child-names" => "child names",
+            "codebeamer.requirement.severities" => "severity",
+            "codebeamer.requirement.source-execution-id" => "source execution ID",
+            "codebeamer.requirement.stale" => "stale",
+            _ => null
+        };
+
+    private static string FormatFactValue(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : value.GetRawText();
+
+    private static string FormatFactProvenance(EngineeringFactEvidence fact)
+    {
+        var source = string.Equals(fact.SourceApplication, "codebeamer", StringComparison.OrdinalIgnoreCase)
+            ? "Codebeamer"
+            : fact.SourceApplication;
+        return string.IsNullOrWhiteSpace(fact.SourceNativeId)
+            ? source
+            : $"{source} {fact.SourceNativeId}";
+    }
 
     private static IReadOnlyList<ValidationIssue> ToIssues(string code, IReadOnlyList<string> diagnostics) =>
         diagnostics.Count > 0

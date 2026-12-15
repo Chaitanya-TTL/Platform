@@ -17,6 +17,7 @@ public sealed record ContextPackage(
     IReadOnlyList<EvidenceSourceReference> Sources,
     IReadOnlyList<ContextOmission> Omissions)
 {
+    public int? FactEvidenceSnapshotRevision { get; init; }
     public IReadOnlyList<SourceEvidencePassage> SourceEvidencePassages { get; init; } =
         Array.Empty<SourceEvidencePassage>();
     public IReadOnlyList<EngineeringFactEvidence> EngineeringFacts { get; init; } =
@@ -27,6 +28,12 @@ public sealed record ContextPackage(
         Array.Empty<WindchillSapRelationshipMappingEvidence>();
     public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
     public WindchillSapRelationshipContextBlock? RelationshipContext { get; init; }
+    public IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> WindchillCodebeamerRelationshipMappings { get; init; } =
+        Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
+    public WindchillCodebeamerRelationshipResolutionEvidence? WindchillCodebeamerRelationshipResolution { get; init; }
+    public WindchillCodebeamerRelationshipContextBlock? WindchillCodebeamerRelationshipContext { get; init; }
+    public WindchillConfigitRelationshipResolutionEvidence? WindchillConfigitRelationshipResolution { get; init; }
+    public WindchillConfigitRelationshipContextBlock? WindchillConfigitRelationshipContext { get; init; }
     public SourceEvidenceRetrievalDiagnostics? SourceEvidenceDiagnostics { get; init; }
 }
 

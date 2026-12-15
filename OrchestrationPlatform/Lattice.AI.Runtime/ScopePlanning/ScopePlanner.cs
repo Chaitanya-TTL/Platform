@@ -145,13 +145,16 @@ public sealed class ScopePlanner : IScopePlanner
             workloadCategories.Contains(QuestionWorkloadCategory.ExactStructuredFact);
         var exactFactOnly = workload?.IsExactStructuredFactOnly == true &&
             workload.FieldIds.Any(fieldId => FieldRegistry.FindById(fieldId).Count == 1);
+        var exactIdentifiers = interpretation.ExplicitIdentifiers
+            .Append(interpretation.CandidateEntityId ?? string.Empty)
+            .Where(identifier => !string.IsNullOrWhiteSpace(identifier))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         return CreateReadyPlan(
             subject,
             subject is null ? InvestigationDiagnostics : ReadyDiagnostics,
             workload?.SourceApplications ?? interpretation.RequestedSourceApplications,
-            interpretation.CandidateEntityId is { Length: > 0 } candidateEntityId
-                ? [candidateEntityId]
-                : [],
+            exactIdentifiers,
             "impact-source-evidence",
             broadImpactWithExactFact
                 ? []

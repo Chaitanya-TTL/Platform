@@ -85,18 +85,20 @@ describe("discovery workspace", () => {
     expect(html).toContain(">Search<svg");
     expect(html).toContain("Recent investigations");
     expect(html).not.toContain("Pick up where you left off");
-    expect(html).toContain("url=%2Fimages%2Fwc_Logo.png");
-    expect(html).toContain("url=%2Fimages%2Fsap_Logo.png");
-    expect(html).toContain("url=%2Fimages%2Fconfigit_Logo.png");
-    expect(html).toContain("url=%2Fimages%2Fcb.png");
+    expect(html).toContain("windchill_logo.svg");
+    expect(html).toContain("sap_logo.svg");
+    expect(html).toContain("configit_logo.webp");
+    expect(html).toContain("codebeamer_logo.svg");
     expect(html).toContain('alt="Windchill logo"');
     expect(html).toContain('alt="SAP logo"');
     expect(html).toContain('alt="Configit logo"');
     expect(html).toContain('alt="Codebeamer logo"');
     expect(html).toContain('aria-label="Windchill"');
     expect(html).toContain('aria-label="SAP"');
-    expect(html).toContain("Teamcenter");
-    expect(html).toContain(">TC</span>");
+    expect(html).toContain('aria-label="Configit"');
+    expect(html).toContain('aria-label="Codebeamer"');
+    expect(html).not.toContain("Teamcenter");
+    expect(html.match(/type="checkbox"/g)).toHaveLength(4);
     expect(html).toMatch(/aria-label="Windchill"[^>]*checked=""/);
     expect(html).toMatch(/aria-label="SAP"[^>]*checked=""/);
     expect(html).toContain("Search in");
@@ -107,6 +109,105 @@ describe("discovery workspace", () => {
     expect(html).not.toContain("focus-within:shadow-[0_0_0_3px");
     expect(html).not.toContain("Searching Teamcenter");
     expect(html).not.toContain("Engineering discovery");
+  });
+
+  it("renders accessible source pills with only centered logos", () => {
+    const html = renderToStaticMarkup(createElement(DiscoveryWorkspace, {
+      onInvestigate: vi.fn(),
+    }));
+
+    for (const source of ["Windchill", "SAP", "Configit", "Codebeamer"]) {
+      expect(html).toContain(`aria-label="${source}"`);
+      expect(html).not.toContain(`>${source}</span>`);
+    }
+
+    expect(html).toContain("justify-center");
+    expect(html).toContain("object-contain");
+    expect(html).toContain("sr-only");
+    expect(html).toContain("focus-within:ring-inset");
+    expect(html).not.toContain("focus-within:outline");
+    expect(html.match(/bg-white/g) ?? []).toHaveLength(4);
+  });
+
+  it("uses equal logo pill dimensions with a restrained selected glow and inset focus", () => {
+    const html = renderToStaticMarkup(createElement(DiscoveryWorkspace, {
+      onInvestigate: vi.fn(),
+    }));
+
+    const sourceControls = Array.from(
+      html.matchAll(/<label class="([^"]*)">([\s\S]*?)<\/label>/g),
+    ).filter(([, , content]) => /<input type="checkbox"/.test(content));
+
+    expect(sourceControls).toHaveLength(4);
+    for (const [, classes, content] of sourceControls) {
+      expect(classes).toContain("h-12 w-40");
+      expect(classes).toContain("rounded-full border-2");
+      expect(classes).toContain("focus-within:ring-inset");
+      expect(classes).toContain("focus-within:ring-neutral-500");
+      expect(content).toMatch(
+        /<input type="checkbox"[^>]*class="sr-only"[^>]*\/><img[^>]*class="h-full w-full rounded-full bg-white object-contain scale-(?:95|125|150)"/,
+      );
+    }
+
+    const selectedControl = sourceControls.find(([, , content]) =>
+      /<input type="checkbox"[^>]*checked=""/.test(content),
+    );
+    const unselectedControl = sourceControls.find(([, , content]) =>
+      /<input type="checkbox"(?![^>]*checked="")/.test(content),
+    );
+    expect(selectedControl?.[1]).toContain(
+      "ring-1 ring-[var(--lattice-color-electric-blue)]/25",
+    );
+    expect(selectedControl?.[1]).toContain(
+      "shadow-[0_1px_6px_color-mix(in_srgb,var(--lattice-color-electric-blue)_15%,transparent)]",
+    );
+    expect(selectedControl?.[1]).toContain(
+      "border-[var(--lattice-color-electric-blue)]",
+    );
+    expect(unselectedControl?.[1]).toContain("border-neutral-300");
+    expect(unselectedControl?.[1]).not.toContain(
+      "ring-[var(--lattice-color-electric-blue)]/25",
+    );
+    expect(unselectedControl?.[1]).not.toContain(
+      "shadow-[0_1px_6px_color-mix(in_srgb,var(--lattice-color-electric-blue)_15%,transparent)]",
+    );
+  });
+
+  it("balances each logo's visible size and distinguishes selected sources", () => {
+    const html = renderToStaticMarkup(createElement(DiscoveryWorkspace, {
+      onInvestigate: vi.fn(),
+    }));
+    const sourceControls = Array.from(
+      html.matchAll(/<label class="([^"]*)">([\s\S]*?)<\/label>/g),
+    ).filter(([, , content]) => /<input type="checkbox"/.test(content));
+    const logoScales = [
+      ["Windchill", "scale-150"],
+      ["SAP", "scale-95"],
+      ["Configit", "scale-125"],
+      ["Codebeamer", "scale-125"],
+    ];
+
+    for (const [source, scale] of logoScales) {
+      const content = sourceControls.find(([, , markup]) =>
+        markup.includes(`aria-label="${source}"`),
+      )?.[2];
+      expect(content).toContain(
+        `class="h-full w-full rounded-full bg-white object-contain ${scale}"`,
+      );
+    }
+
+    const selectedControl = sourceControls.find(([, , content]) =>
+      /<input type="checkbox"[^>]*checked=""/.test(content),
+    );
+    const unselectedControl = sourceControls.find(([, , content]) =>
+      /<input type="checkbox"(?![^>]*checked="")/.test(content),
+    );
+    expect(selectedControl?.[1]).toContain(
+      "border-[var(--lattice-color-electric-blue)]",
+    );
+    expect(unselectedControl?.[1]).toContain("border-neutral-300");
+    expect(selectedControl?.[2]).not.toContain("absolute right-1 top-1");
+    expect(unselectedControl?.[2]).not.toContain("absolute right-1 top-1");
   });
 
   it("uses a responsive minimum-width grid for source filters", () => {

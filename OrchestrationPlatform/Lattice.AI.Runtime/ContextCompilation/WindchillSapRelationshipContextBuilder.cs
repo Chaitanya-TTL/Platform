@@ -23,6 +23,9 @@ public sealed class WindchillSapRelationshipContextBuilder
         _catalog = catalog;
     }
 
+    public bool HasSelectedRules(QuestionWorkloadPlan? workload) =>
+        workload is not null && GetSelectedRules(workload).Any();
+
     public WindchillSapRelationshipContextBlock? Build(
         QuestionWorkloadPlan? workload,
         ContextPackage context)
@@ -36,14 +39,14 @@ public sealed class WindchillSapRelationshipContextBuilder
 
         var packageEvidenceIds = GetPackageEvidenceIds(context);
         var packageCitationIds = GetPackageCitationIds(context);
-        var rules = _catalog.Rules
-            .Where(rule =>
-                ContainsApplication(workload.SourceApplications, rule.SourceApplication) &&
-                ContainsApplication(workload.SourceApplications, rule.TargetApplication) &&
-                workload.FieldIds.Any(fieldId =>
-                    rule.FactualFieldIds.Contains(fieldId, StringComparer.Ordinal)))
+        var rules = GetSelectedRules(workload)
             .Select(rule =>
-                BuildRuleContext(rule, context, packageEvidenceIds, packageCitationIds, context.RelationshipResolution))
+                BuildRuleContext(
+                    rule,
+                    context,
+                    packageEvidenceIds,
+                    packageCitationIds,
+                    context.RelationshipResolution))
             .ToArray();
 
         return rules.Length == 0
@@ -52,6 +55,14 @@ public sealed class WindchillSapRelationshipContextBuilder
                 _catalog.Version,
                 Array.AsReadOnly(rules));
     }
+
+    private IEnumerable<Lattice.AI.Runtime.Contracts.Relationships.WindchillSapRelationshipRule> GetSelectedRules(
+        QuestionWorkloadPlan workload) =>
+        _catalog.Rules.Where(rule =>
+            ContainsApplication(workload.SourceApplications, rule.SourceApplication) &&
+            ContainsApplication(workload.SourceApplications, rule.TargetApplication) &&
+            workload.FieldIds.Any(fieldId =>
+                rule.FactualFieldIds.Contains(fieldId, StringComparer.Ordinal)));
 
     private static WindchillSapRelationshipRuleContext BuildRuleContext(
         Lattice.AI.Runtime.Contracts.Relationships.WindchillSapRelationshipRule rule,

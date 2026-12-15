@@ -2,32 +2,55 @@
 
 import {
   CopilotChat,
-  CopilotChatMessageView,
   CopilotKitProvider,
+  contentToText,
   useAgent,
   useConfigureSuggestions,
   useCopilotKit,
 } from "@copilotkit/react-core/v2";
 import type {
   CopilotChatAssistantMessageProps,
-  CopilotChatMessageViewProps,
+  CopilotChatUserMessageProps,
 } from "@copilotkit/react-core/v2";
-import type { CopilotChatAssistantMessage } from "@copilotkit/react-core/v2";
 import type { Message } from "@ag-ui/client";
+import {
+  IconCopy,
+  IconEdit,
+  IconFileSearch,
+  IconThumbDown,
+  IconThumbDownFilled,
+  IconThumbUp,
+  IconThumbUpFilled,
+} from "@tabler/icons-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
+import { AISuggestionChips } from "@/components/kokonutui/ai-suggestions";
+import type { Suggestion } from "@/components/kokonutui/ai-suggestions";
+import AIChat, {
+  chatActionButtonClassName,
+  ChatActionTooltip,
+} from "@/components/kokonutui/ai-chat";
+import type { ChatMessage, ChatMessageSlotProps, ChatStatus } from "@/components/kokonutui/ai-chat";
 import { ThinkingOrb } from "thinking-orbs";
+import type { LatticeSource } from "../discovery/contracts";
 import type { CopilotAnswer, CopilotCitation } from "../copilot/contracts";
 import type { InvestigationReviewCue } from "../copilot/review-cues";
 import { CopilotAnswerContent } from "./CopilotAnswerContent";
-import ThoughtLine from "./ThoughtLine";
 
 // The runner module also imports server-only storage, so the client mirrors its ID separator.
 const THREAD_SEPARATOR = "--";
 const EMPTY_MESSAGE_ID_SET: ReadonlySet<string> = new Set();
+const EMPTY_MESSAGE_MAP: ReadonlyMap<string, Message> = new Map();
 const ARCHIVED_MESSAGE = "This investigation is archived";
 const SAFE_FAILURE_MESSAGE =
   "The assistant could not complete a validated response. Check the conversation state before trying again.";
+const APPLICATION_STARTERS: readonly { source: LatticeSource; text: string }[] = [
+  { source: "windchill", text: "What Windchill parts or changes are in this investigation?" },
+  { source: "teamcenter", text: "What Teamcenter parts or changes are connected to this investigation?" },
+  { source: "sap", text: "Which SAP materials or operational details are in this investigation?" },
+  { source: "configit", text: "What Configit configuration data is connected to this investigation?" },
+  { source: "codebeamer", text: "Which Codebeamer requirements relate to this investigation?" },
+];
 
 export interface CopilotRunFailure {
   message: string;
@@ -52,6 +75,7 @@ export interface CopilotKitChatSurfaceProps {
   snapshotRevision: number;
   threadId: string;
   isArchived: boolean;
+  sourceApplications: readonly LatticeSource[];
   cues: readonly InvestigationReviewCue[];
   onAnswerContextAvailable(context: CopilotAnswerContext): void;
   onCitationSelect(selection: CopilotCitationSelection): void;
@@ -63,6 +87,7 @@ export interface CopilotKitChatSurfaceProps {
 
 interface ChatSurfaceContextValue {
   isArchived: boolean;
+  sourceApplications: readonly LatticeSource[];
   isRunning: boolean;
   isConnecting: boolean;
   onAnswerContextAvailable: CopilotKitChatSurfaceProps["onAnswerContextAvailable"];
@@ -75,12 +100,24 @@ interface ChatSurfaceContextValue {
   requestPending: boolean;
   suppressUnparsedAssistantMessages: boolean;
   previousAssistantMessageIds: ReadonlySet<string>;
+  sourceMessagesById: ReadonlyMap<string, Message>;
+  failure?: CopilotRunFailure;
   threadToken: string;
+  setComposerText?: (value: string) => void;
+  focusComposer?: () => void;
   submitMessage?: (value: string) => void;
   clearFailure(): void;
 }
 
 const ChatSurfaceContext = createContext<ChatSurfaceContextValue | null>(null);
+
+export function getKokonutChatStatus(
+  requestPending: boolean,
+  isRunning: boolean,
+): ChatStatus {
+  if (!requestPending) return "ready";
+  return isRunning ? "streaming" : "submitted";
+}
 
 const latestUserMessageFilter = (messages: Message[]): Message[] => {
   const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
@@ -93,6 +130,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function getFollowUpSuggestions(answerContext?: CopilotAnswerContext): Suggestion[] {
+  if (!answerContext) return [];
+  const seen = new Set<string>();
+  const suggestions: Suggestion[] = [];
+  for (const question of answerContext.answer.followUpQuestions) {
+    const text = question.trim();
+    const normalized = text.toLocaleLowerCase();
+    if (!text || seen.has(normalized)) continue;
+    seen.add(normalized);
+    suggestions.push({ text });
+    if (suggestions.length === 3) break;
+  }
+  return suggestions;
 }
 
 const citationKinds = new Set<CopilotCitation["kind"]>([
@@ -170,17 +222,22 @@ export function getValidatedAnswerContext(message: {
   return answer ? { messageId: message.id, answer } : undefined;
 }
 
+function getLatestValidatedAnswerContext(
+  messages: readonly Message[],
+): CopilotAnswerContext | undefined {
+  for (const message of [...messages].reverse()) {
+    if (message.role !== "assistant") continue;
+    const answerContext = getValidatedAnswerContext(message);
+    if (answerContext) return answerContext;
+  }
+}
+
 export function reportLatestValidatedAnswerContext(
   messages: readonly Message[],
   onAnswerContextAvailable: CopilotKitChatSurfaceProps["onAnswerContextAvailable"],
 ): void {
-  for (const message of [...messages].reverse()) {
-    if (message.role !== "assistant") continue;
-    const answerContext = getValidatedAnswerContext(message);
-    if (!answerContext) continue;
-    onAnswerContextAvailable(answerContext);
-    return;
-  }
+  const answerContext = getLatestValidatedAnswerContext(messages);
+  if (answerContext) onAnswerContextAvailable(answerContext);
 }
 
 export function filterUnparsedAssistantMessages<T extends {
@@ -213,6 +270,95 @@ type LatticeAssistantMessageProps = CopilotChatAssistantMessageProps & {
   onCitationSelect: CopilotKitChatSurfaceProps["onCitationSelect"];
 };
 
+type AnswerFeedback = "helpful" | "not-helpful";
+
+export function toggleAnswerFeedback(
+  current: AnswerFeedback | undefined,
+  selected: AnswerFeedback,
+): AnswerFeedback | undefined {
+  return current === selected ? undefined : selected;
+}
+
+export function openAnswerSupport(
+  answerContext: CopilotAnswerContext | undefined,
+  onCitationSelect: CopilotKitChatSurfaceProps["onCitationSelect"],
+): void {
+  const citation = answerContext?.answer.citations?.[0];
+  if (!answerContext || !citation) return;
+  onCitationSelect({ ...answerContext, citation });
+}
+
+export function prefillComposerFromUserMessage(
+  message: Pick<CopilotChatUserMessageProps["message"], "content">,
+  setComposerText: (value: string) => void,
+): void {
+  setComposerText(contentToText(message.content));
+}
+
+function LatticeAnswerActions({
+  answerContext,
+  onCitationSelect,
+  showFeedback = true,
+}: {
+  answerContext?: CopilotAnswerContext;
+  onCitationSelect: CopilotKitChatSurfaceProps["onCitationSelect"];
+  showFeedback?: boolean;
+}) {
+  const [feedback, setFeedback] = useState<AnswerFeedback>();
+  const hasCitations = Boolean(answerContext?.answer.citations?.length);
+  const buttonClassName = showFeedback
+    ? "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-[var(--lattice-copilot-text-muted)] transition-colors hover:bg-[var(--lattice-copilot-surface-hover)] hover:text-[var(--lattice-copilot-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-copilot-focus)] disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none"
+    : "inline-flex size-7 items-center justify-center rounded-full text-[var(--lattice-copilot-text-muted)] transition-colors hover:bg-[var(--lattice-copilot-surface-hover)] hover:text-[var(--lattice-copilot-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-copilot-focus)] disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none";
+
+  return (
+    <div
+      className={`flex items-center ${showFeedback ? "mt-2 gap-1" : "gap-0.5"}`}
+      role="group"
+      aria-label="Answer actions"
+    >
+      {showFeedback ? (
+        <>
+          <button
+            type="button"
+            className={`${buttonClassName} ${feedback === "helpful" ? "text-[var(--lattice-copilot-action)]" : ""}`}
+            aria-label={feedback === "helpful" ? "Remove helpful feedback" : "Mark answer as helpful"}
+            aria-pressed={feedback === "helpful"}
+            title="Helpful"
+            onClick={() => setFeedback((current) => toggleAnswerFeedback(current, "helpful"))}
+          >
+            {feedback === "helpful"
+              ? <IconThumbUpFilled size={18} aria-hidden="true" />
+              : <IconThumbUp size={18} stroke={1.75} aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className={`${buttonClassName} ${feedback === "not-helpful" ? "text-[var(--lattice-copilot-action)]" : ""}`}
+            aria-label={feedback === "not-helpful" ? "Remove unhelpful feedback" : "Mark answer as not helpful"}
+            aria-pressed={feedback === "not-helpful"}
+            title="Not helpful"
+            onClick={() => setFeedback((current) => toggleAnswerFeedback(current, "not-helpful"))}
+          >
+            {feedback === "not-helpful"
+              ? <IconThumbDownFilled size={18} aria-hidden="true" />
+              : <IconThumbDown size={18} stroke={1.75} aria-hidden="true" />}
+          </button>
+          <span className="mx-1 h-5 border-l border-[var(--lattice-copilot-border)]" aria-hidden="true" />
+        </>
+      ) : null}
+      <button
+        type="button"
+        className={buttonClassName}
+        aria-label={hasCitations ? "Open cited evidence" : "No cited evidence available"}
+        title={hasCitations ? "Open cited evidence" : "No cited evidence available"}
+        disabled={!hasCitations}
+        onClick={() => openAnswerSupport(answerContext, onCitationSelect)}
+      >
+        <IconFileSearch size={18} stroke={1.75} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 export function LatticeAssistantMessage({
   message,
   onCitationSelect,
@@ -225,10 +371,8 @@ export function LatticeAssistantMessage({
   if (!answerContext || !answer) {
     return (
       <article className={`lattice-assistant-message ${className ?? ""}`}>
-        <CopilotAnswerContent
-          content={fallbackText}
-          onCitationSelect={onCitationSelect}
-        />
+        <CopilotAnswerContent content={fallbackText} />
+        <LatticeAnswerActions onCitationSelect={onCitationSelect} />
       </article>
     );
   }
@@ -238,115 +382,121 @@ export function LatticeAssistantMessage({
       <CopilotAnswerContent
         content={answer.answer}
         answerContext={answerContext}
+      />
+      <LatticeAnswerActions
+        answerContext={answerContext}
         onCitationSelect={onCitationSelect}
       />
     </article>
   );
 }
 
-function LatticeAssistantMessageSlot(props: CopilotChatAssistantMessageProps) {
+function LatticeAssistantContentSlot({ message }: ChatMessageSlotProps) {
   const context = useContext(ChatSurfaceContext);
+  const sourceMessage = context?.sourceMessagesById.get(message.id);
+  const answerContext = sourceMessage ? getValidatedAnswerContext(sourceMessage) : undefined;
+
   return (
-    <LatticeAssistantMessage
-      {...props}
+    <article className="lattice-assistant-message">
+      <CopilotAnswerContent
+        content={answerContext?.answer.answer ?? message.text}
+        answerContext={answerContext}
+      />
+    </article>
+  );
+}
+
+function LatticeAssistantActionsSlot({ message }: ChatMessageSlotProps) {
+  const context = useContext(ChatSurfaceContext);
+  const sourceMessage = context?.sourceMessagesById.get(message.id);
+  const answerContext = sourceMessage ? getValidatedAnswerContext(sourceMessage) : undefined;
+
+  return (
+    <LatticeAnswerActions
+      answerContext={answerContext}
       onCitationSelect={context?.onCitationSelect ?? (() => undefined)}
+      showFeedback={false}
     />
   );
 }
 
-function NoChatCursor() {
-  return <span className="hidden" aria-hidden="true" />;
+function LatticeUserActionsSlot({ message }: ChatMessageSlotProps) {
+  const context = useContext(ChatSurfaceContext);
+  const sourceMessage = context?.sourceMessagesById.get(message.id);
+  if (!sourceMessage || sourceMessage.role !== "user") return null;
+  const text = contentToText(sourceMessage.content);
+  const canEdit = !context?.isArchived && !context?.isConnecting;
+
+  return (
+    <div
+      className="lattice-user-message-actions flex items-center gap-1"
+      role="group"
+      aria-label="User message actions"
+    >
+      <button
+        type="button"
+        className={`${chatActionButtonClassName} min-h-11 min-w-11`}
+        aria-label="Copy message"
+        onClick={() => {
+          navigator.clipboard?.writeText(text).catch(() => undefined);
+        }}
+      >
+        <IconCopy size={18} stroke={1.75} aria-hidden="true" />
+        <ChatActionTooltip>Copy</ChatActionTooltip>
+      </button>
+      {canEdit ? (
+        <button
+          type="button"
+          className={`${chatActionButtonClassName} min-h-11 min-w-11`}
+          aria-label="Edit message"
+          onClick={() => {
+            if (!context?.setComposerText) return;
+            prefillComposerFromUserMessage(sourceMessage, context.setComposerText);
+            context.focusComposer?.();
+          }}
+        >
+          <IconEdit size={18} stroke={1.75} aria-hidden="true" />
+          <ChatActionTooltip>Edit</ChatActionTooltip>
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 function LatticeWelcomeScreen({
-  input,
+  sourceApplications,
+  onSend,
+  onPreviewChange,
 }: {
-  input: ReactNode;
+  sourceApplications: readonly LatticeSource[];
+  onSend: (text: string) => void;
+  onPreviewChange: (text: string | undefined) => void;
 }) {
+  const sources = new Set(sourceApplications);
+  const suggestions = APPLICATION_STARTERS
+    .filter(({ source }) => sources.has(source))
+    .map(({ text }) => ({ text }));
+
   return (
-    <section className="lattice-copilot-welcome mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-6 sm:px-6">
-      <div>
+    <section className="lattice-copilot-welcome mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col justify-center gap-4 px-4 py-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
         <h2 className="text-xl font-semibold tracking-tight text-[var(--lattice-text)]">
-          Grounded in this investigation
+          What can I help with?
         </h2>
-        <p className="mt-2 max-w-prose text-sm leading-6 text-[var(--lattice-text-muted)]">
-          Ask about the selected evidence, source coverage, or a relationship. Answers cite the saved snapshot.
-        </p>
-      </div>
-      <div className="lattice-copilot-welcome-input w-full min-w-0">
-        {input}
+        {suggestions.length ? (
+          <AISuggestionChips
+            label="Starter questions"
+            onPreviewChange={onPreviewChange}
+            onSelect={onSend}
+            suggestions={suggestions}
+          />
+        ) : (
+          <p className="text-sm leading-6 text-[var(--lattice-text-muted)]">
+            Ask a question about this investigation.
+          </p>
+        )}
       </div>
     </section>
-  );
-}
-
-function LatticeMessageView(props: CopilotChatMessageViewProps) {
-  const context = useContext(ChatSurfaceContext);
-  const isRunning = Boolean(props.isRunning && context?.requestPending);
-  const [thoughtDuration, setThoughtDuration] = useState<number>();
-  const runStartedAt = useRef<number | undefined>(undefined);
-  const renderedThread = useRef(context?.threadToken);
-  const visibleMessages = useMemo(
-    () => filterUnparsedAssistantMessages(
-      props.messages ?? [],
-      context?.previousAssistantMessageIds ?? EMPTY_MESSAGE_ID_SET,
-      context?.suppressUnparsedAssistantMessages ?? false,
-    ),
-    [
-      context?.previousAssistantMessageIds,
-      context?.suppressUnparsedAssistantMessages,
-      props.messages,
-    ],
-  );
-
-  useEffect(() => {
-    if (renderedThread.current === context?.threadToken) return;
-    renderedThread.current = context?.threadToken;
-    runStartedAt.current = undefined;
-    setThoughtDuration(undefined);
-  }, [context?.threadToken]);
-
-  useEffect(() => {
-    if (isRunning) {
-      if (runStartedAt.current === undefined) {
-        runStartedAt.current = performance.now();
-        setThoughtDuration(undefined);
-      }
-      return;
-    }
-
-    if (runStartedAt.current !== undefined) {
-      setThoughtDuration((performance.now() - runStartedAt.current) / 1_000);
-      runStartedAt.current = undefined;
-    }
-  }, [isRunning]);
-
-  return (
-    <div className="lattice-copilot-message-content flex min-h-0 flex-1 flex-col justify-end">
-      <CopilotChatMessageView
-        {...props}
-        messages={visibleMessages}
-        assistantMessage={LatticeAssistantMessageSlot as typeof CopilotChatAssistantMessage}
-        cursor={NoChatCursor}
-      />
-      {isRunning || thoughtDuration !== undefined ? (
-        <ThoughtLine
-          className="lattice-thought-line"
-          label="Thinking…"
-          doneLabel="Thought for"
-          glyph={<ThinkingOrb state="working" size={20} aria-hidden="true" />}
-          steps={[]}
-          collapsible={false}
-          working={isRunning}
-          elapsed={isRunning ? undefined : thoughtDuration}
-          color="var(--foreground)"
-          glyphColor="var(--lattice-color-turquoise)"
-          fontSize={14}
-          showTimer
-          shimmer
-        />
-      ) : null}
-    </div>
   );
 }
 
@@ -354,23 +504,67 @@ type ChatViewProps = ComponentProps<typeof CopilotChat.View>;
 
 function LatticeChatView(props: ChatViewProps) {
   const context = useContext(ChatSurfaceContext);
+  const isArchived = context?.isArchived;
+  const previousFailure = context?.failure;
+  const clearFailure = context?.clearFailure;
+  const reportFailure = context?.onFailure;
   const isRunning = Boolean(props.isRunning);
   const isConnecting = Boolean(props.isConnecting);
+  const [composerText, setComposerText] = useState("");
+  const [suggestionPreview, setSuggestionPreview] = useState<string>();
   const [requestPending, setRequestPending] = useState(false);
   const [suppressUnparsedAssistantMessages, setSuppressUnparsedAssistantMessages] = useState(false);
   const [previousAssistantMessageIds, setPreviousAssistantMessageIds] =
     useState<ReadonlySet<string>>(() => new Set());
   const messagesRef = useRef(props.messages ?? []);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const submittedAssistantIds = useRef(new Set<string>());
   const awaitingAnswerReveal = useRef(false);
   const runStarted = useRef(false);
   const renderedThread = useRef(context?.threadToken);
+  const sourceMessagesById = useMemo(
+    () => new Map(
+      (props.messages ?? [])
+        .filter((message): message is Message & { id: string } => typeof message.id === "string")
+        .map((message) => [message.id, message] as const),
+    ),
+    [props.messages],
+  );
+  const visibleMessages = useMemo(
+    () => filterUnparsedAssistantMessages(
+      props.messages ?? [],
+      previousAssistantMessageIds,
+      suppressUnparsedAssistantMessages,
+    ),
+    [previousAssistantMessageIds, props.messages, suppressUnparsedAssistantMessages],
+  );
+  const chatMessages = useMemo<ChatMessage[]>(
+    () => visibleMessages.flatMap((message) => {
+      if (
+        typeof message.id !== "string" ||
+        (message.role !== "user" && message.role !== "assistant")
+      ) {
+        return [];
+      }
+      return [{
+        id: message.id,
+        role: message.role,
+        text: message.role === "assistant"
+          ? getValidatedAnswerContext(message)?.answer.answer ?? contentToText(message.content)
+          : contentToText(message.content),
+      }];
+    }),
+    [visibleMessages],
+  );
   useEffect(() => {
     messagesRef.current = props.messages ?? [];
   }, [props.messages]);
   const shouldSuppressSelectedThreadWelcome =
     Boolean(props.isConnecting) || (props.messages?.length ?? 0) > 0;
   const onSubmitMessage = props.onSubmitMessage;
+  const focusComposer = useCallback(() => {
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }, []);
 
   const onAnswerContextAvailable = context?.onAnswerContextAvailable;
   useEffect(() => {
@@ -419,7 +613,15 @@ function LatticeChatView(props: ChatViewProps) {
   }, [isRunning, props.messages]);
 
   const handleSubmit = useCallback((value: string) => {
-    if (!context?.isArchived && value.trim()) {
+    if (
+      !isArchived &&
+      !isConnecting &&
+      !isRunning &&
+      (!requestPending || Boolean(previousFailure)) &&
+      value.trim()
+    ) {
+      clearFailure?.();
+      reportFailure?.(undefined);
       submittedAssistantIds.current = new Set(
         messagesRef.current
           .filter((message) => message.role === "assistant" && typeof message.id === "string")
@@ -430,16 +632,38 @@ function LatticeChatView(props: ChatViewProps) {
       awaitingAnswerReveal.current = true;
       runStarted.current = false;
       setRequestPending(true);
+      setComposerText("");
       onSubmitMessage?.(value);
     }
-  }, [context?.isArchived, onSubmitMessage]);
+  }, [
+    clearFailure,
+    isArchived,
+    isConnecting,
+    isRunning,
+    onSubmitMessage,
+    previousFailure,
+    reportFailure,
+    requestPending,
+    setComposerText,
+  ]);
   const onSubmitMessageAvailable = context?.onSubmitMessageAvailable;
+  const canSubmit = !isRunning && !isConnecting &&
+    (!requestPending || Boolean(previousFailure));
+  const latestAnswer = getLatestValidatedAnswerContext(props.messages ?? []);
+  const followUpSuggestions = getFollowUpSuggestions(latestAnswer);
+  const showFollowUpSuggestions = followUpSuggestions.length > 0 &&
+    canSubmit &&
+    !isArchived &&
+    !isConnecting &&
+    !isRunning &&
+    !requestPending &&
+    !previousFailure;
   useEffect(() => {
     onSubmitMessageAvailable?.(
-      isRunning || isConnecting ? undefined : handleSubmit,
+      canSubmit ? handleSubmit : undefined,
     );
     return () => onSubmitMessageAvailable?.(undefined);
-  }, [handleSubmit, isConnecting, isRunning, onSubmitMessageAvailable]);
+  }, [canSubmit, handleSubmit, onSubmitMessageAvailable]);
   const chatContext = useMemo(() => context ? {
     ...context,
     isRunning,
@@ -447,14 +671,20 @@ function LatticeChatView(props: ChatViewProps) {
     requestPending,
     suppressUnparsedAssistantMessages,
     previousAssistantMessageIds,
+    sourceMessagesById,
     submitMessage: handleSubmit,
+    setComposerText,
+    focusComposer,
   } : null, [
     context,
+    focusComposer,
     handleSubmit,
     isConnecting,
     isRunning,
     previousAssistantMessageIds,
     requestPending,
+    sourceMessagesById,
+    setComposerText,
     suppressUnparsedAssistantMessages,
   ]);
 
@@ -463,7 +693,7 @@ function LatticeChatView(props: ChatViewProps) {
       <div className="flex h-full min-h-0 flex-col">
         {isConnecting ? (
           <div
-            className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-sm text-[var(--lattice-text-muted)]"
+            className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-sm text-[var(--lattice-copilot-text-muted)]"
             role="status"
             aria-live="polite"
           >
@@ -471,22 +701,50 @@ function LatticeChatView(props: ChatViewProps) {
             <span>Restoring this conversation…</span>
           </div>
         ) : null}
-        <CopilotChat.View
-          {...props}
-          className="min-h-0 flex-1"
-          messageView={LatticeMessageView as typeof CopilotChatMessageView}
-          onSubmitMessage={handleSubmit}
-          input={{
-            textArea: {
-              disabled: (context?.isArchived ?? false) || isConnecting,
-              "aria-label": "Ask about this investigation",
-            },
-            showDisclaimer: false,
-          }}
-          hasExplicitThreadId={Boolean(
-            props.hasExplicitThreadId && shouldSuppressSelectedThreadWelcome,
+        <AIChat
+          className="lattice-kokonut-chat h-full min-h-0 w-full max-w-none flex-1"
+          disabled={(context?.isArchived ?? false) || isConnecting}
+          emptyState={shouldSuppressSelectedThreadWelcome || isArchived ? undefined : (
+            <LatticeWelcomeScreen
+              onPreviewChange={setSuggestionPreview}
+              onSend={(text) => {
+                setSuggestionPreview(undefined);
+                handleSubmit(text);
+              }}
+              sourceApplications={context?.sourceApplications ?? []}
+            />
           )}
-          welcomeScreen={LatticeWelcomeScreen}
+          composerAccessory={showFollowUpSuggestions ? (
+            <AISuggestionChips
+              className="lattice-kokonut-follow-up-suggestions"
+              followUp
+              label="Follow-up suggestions"
+              onPreviewChange={setSuggestionPreview}
+              onSelect={(text) => {
+                setSuggestionPreview(undefined);
+                handleSubmit(text);
+              }}
+              suggestions={followUpSuggestions}
+            />
+          ) : null}
+          inputRef={composerInputRef}
+          inputLabel={(context?.isArchived ?? false)
+            ? ARCHIVED_MESSAGE
+            : "Ask about this investigation"}
+          inputValue={composerText}
+          isRunning={isRunning}
+          messages={chatMessages}
+          onInputChange={setComposerText}
+          onSend={handleSubmit}
+          onStop={props.onStop}
+          placeholder={(context?.isArchived ?? false)
+            ? ARCHIVED_MESSAGE
+            : "Ask a question about this investigation"}
+          renderAssistantActions={LatticeAssistantActionsSlot}
+          renderAssistantContent={LatticeAssistantContentSlot}
+          renderUserActions={LatticeUserActionsSlot}
+          status={context?.failure ? "ready" : getKokonutChatStatus(requestPending, isRunning)}
+          suggestionPreview={suggestionPreview}
         />
       </div>
     </ChatSurfaceContext.Provider>
@@ -545,7 +803,7 @@ export function CopilotKitRetryControl({
     <div className="flex justify-end px-3 py-2">
       <button
         type="button"
-        className="min-h-11 rounded-md border border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-color-electric-blue)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--lattice-color-steel-grey)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60 dark:border-[var(--lattice-color-turquoise)] dark:bg-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-deep-blue)] dark:hover:bg-[var(--lattice-color-white)]"
+        className="min-h-11 rounded-md border border-[var(--lattice-copilot-action)] bg-[var(--lattice-copilot-action)] px-3 py-2 text-sm font-medium text-[var(--lattice-copilot-action-text)] transition-colors hover:bg-[var(--lattice-copilot-action-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-copilot-focus)] disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
         disabled={!isAgentReady || agent.isRunning}
         onClick={() => {
           if (!isAgentReady || agent.isRunning) return;
@@ -567,11 +825,14 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
 
   const context = useMemo<ChatSurfaceContextValue>(() => ({
     isArchived: props.isArchived,
+    sourceApplications: props.sourceApplications,
     isRunning: false,
     isConnecting: false,
+    failure,
     requestPending: false,
     suppressUnparsedAssistantMessages: false,
     previousAssistantMessageIds: EMPTY_MESSAGE_ID_SET,
+    sourceMessagesById: EMPTY_MESSAGE_MAP,
     threadToken: `${props.investigationId}${THREAD_SEPARATOR}${props.threadId}`,
     onAnswerContextAvailable: props.onAnswerContextAvailable,
     onCitationSelect: props.onCitationSelect,
@@ -582,7 +843,9 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
     onFailure: props.onFailure,
     clearFailure: () => setFailure(undefined),
   }), [
+    failure,
     props.isArchived,
+    props.sourceApplications,
     props.investigationId,
     props.threadId,
     props.onAnswerContextAvailable,
@@ -605,7 +868,7 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
 
   return (
     <ChatSurfaceContext.Provider value={context}>
-      <div className="lattice-copilot-chat flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--lattice-surface)] text-[var(--lattice-text)]">
+      <div className="lattice-copilot-chat flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--lattice-copilot-chat-surface)] text-[var(--lattice-copilot-text)]">
         <CopilotChat
           className="h-full min-h-0 w-full"
           threadId={`${props.investigationId}${THREAD_SEPARATOR}${props.threadId}`}
@@ -630,53 +893,42 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
       <style>{`
         .lattice-copilot-chat [data-copilotkit] {
           --font-sans: var(--font-dm-sans), "DM Sans", sans-serif;
-          --background: var(--lattice-surface);
-          --foreground: var(--lattice-text);
-          --card: var(--lattice-surface);
-          --card-foreground: var(--lattice-text);
-          --popover: var(--lattice-surface);
-          --popover-foreground: var(--lattice-text);
-          --primary: var(--lattice-color-electric-blue);
-          --primary-foreground: var(--lattice-color-white);
-          --secondary: var(--lattice-surface-subtle);
-          --secondary-foreground: var(--lattice-text);
-          --muted: var(--lattice-surface-subtle);
-          --muted-foreground: var(--lattice-text-muted);
-          --accent: var(--lattice-surface-subtle);
-          --accent-foreground: var(--lattice-text);
-          --border: var(--lattice-border);
-          --input: var(--lattice-border);
-          --ring: var(--lattice-focus-ring);
+          --background: var(--lattice-copilot-chat-surface);
+          --foreground: var(--lattice-copilot-text);
+          --card: var(--lattice-copilot-surface);
+          --card-foreground: var(--lattice-copilot-text);
+          --popover: var(--lattice-copilot-surface);
+          --popover-foreground: var(--lattice-copilot-text);
+          --primary: var(--lattice-copilot-action);
+          --primary-foreground: var(--lattice-copilot-action-text);
+          --secondary: var(--lattice-copilot-surface-raised);
+          --secondary-foreground: var(--lattice-copilot-text);
+          --muted: var(--lattice-copilot-user-message-surface);
+          --muted-foreground: var(--lattice-copilot-text-muted);
+          --accent: var(--lattice-copilot-surface-hover);
+          --accent-foreground: var(--lattice-copilot-text);
+          --border: var(--lattice-copilot-border);
+          --input: var(--lattice-copilot-control-border);
+          --ring: var(--lattice-copilot-focus);
           --destructive: #b91c1c;
           --destructive-foreground: #ffffff;
           --radius: 0.5rem;
-          color: var(--lattice-text);
-        }
-        .dark .lattice-copilot-chat [data-copilotkit] {
-          --background: var(--lattice-color-deep-blue);
-          --foreground: var(--lattice-color-white);
-          --card: var(--lattice-color-deep-blue);
-          --card-foreground: var(--lattice-color-white);
-          --popover: var(--lattice-color-deep-blue);
-          --popover-foreground: var(--lattice-color-white);
-          --primary: var(--lattice-color-turquoise);
-          --primary-foreground: var(--lattice-color-deep-blue);
-          --secondary: var(--lattice-surface-subtle);
-          --secondary-foreground: var(--lattice-color-white);
-          --muted: var(--lattice-surface-subtle);
-          --muted-foreground: var(--lattice-text-muted);
-          --accent: var(--lattice-surface-subtle);
-          --accent-foreground: var(--lattice-color-white);
-          --border: var(--lattice-border);
-          --input: var(--lattice-border);
-          --ring: var(--lattice-focus-ring);
-          --destructive: #ef4444;
-          --destructive-foreground: #ffffff;
-          color: var(--lattice-color-white);
+          color: var(--lattice-copilot-text);
         }
         .lattice-copilot-chat [data-copilotkit] :focus-visible {
-          outline: 2px solid var(--lattice-focus-ring);
+          outline: 2px solid var(--lattice-copilot-focus);
           outline-offset: 2px;
+        }
+        .lattice-copilot-chat .lattice-kokonut-textarea:focus-visible {
+          outline: none;
+          box-shadow: none;
+        }
+        .lattice-copilot-chat button:not(:disabled),
+        .lattice-copilot-chat a[href] {
+          cursor: pointer;
+        }
+        .lattice-copilot-chat button:disabled {
+          cursor: not-allowed;
         }
         .lattice-copilot-chat [data-copilotkit] button {
           min-height: 2.75rem;
@@ -689,8 +941,8 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
           transition: border-color 180ms ease-out, box-shadow 180ms ease-out;
         }
         .lattice-copilot-chat [data-copilotkit] .copilotKitInput:focus-within {
-          border-color: var(--lattice-focus-ring);
-          outline: 2px solid var(--lattice-focus-ring);
+          border-color: var(--lattice-copilot-focus);
+          outline: 2px solid var(--lattice-copilot-focus);
           outline-offset: 2px;
         }
         .lattice-copilot-chat [data-testid="copilot-chat-input"] > div[data-layout="compact"] {
@@ -700,7 +952,7 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
         }
         .lattice-copilot-chat [data-copilotkit] .copilotKitInput [data-testid="copilot-chat-textarea"] {
           min-height: 3rem;
-          color: var(--foreground);
+          color: var(--lattice-copilot-text);
           padding-block: 0.75rem;
           line-height: 1.5;
         }
@@ -773,8 +1025,8 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
           align-self: flex-end;
           width: fit-content;
           max-width: min(82%, 40rem);
-          background: color-mix(in srgb, var(--foreground) 5%, var(--background));
-          border: 1px solid color-mix(in srgb, var(--foreground) 13%, transparent);
+          background: var(--lattice-copilot-user-message-surface);
+          border: 1px solid var(--lattice-copilot-border);
           border-radius: 1rem 1rem 0.25rem 1rem;
           color: var(--foreground);
           line-height: 1.65;
@@ -792,6 +1044,70 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
           max-width: none;
           text-align: left;
         }
+        .lattice-copilot-chat .lattice-kokonut-chat {
+          color: var(--lattice-copilot-text);
+          font-family: var(--font-dm-sans), "DM Sans", sans-serif;
+        }
+        .lattice-copilot-chat .lattice-kokonut-user-bubble {
+          background: var(--lattice-copilot-user-message-surface);
+          border: 1px solid var(--lattice-copilot-border);
+          box-shadow: none;
+          color: var(--lattice-copilot-text);
+        }
+        .lattice-copilot-chat .lattice-kokonut-reply-content {
+          color: var(--lattice-copilot-text);
+        }
+        .lattice-copilot-chat .lattice-kokonut-actions button,
+        .lattice-copilot-chat .lattice-user-message-actions button {
+          color: var(--lattice-copilot-text-muted);
+        }
+        .lattice-copilot-chat .lattice-kokonut-actions button:hover,
+        .lattice-copilot-chat .lattice-user-message-actions button:hover,
+        .lattice-copilot-chat .lattice-kokonut-actions button[aria-pressed="true"] {
+          color: var(--lattice-copilot-action);
+        }
+        .lattice-copilot-chat .lattice-kokonut-suggestion-chip {
+          background-color: var(--lattice-copilot-surface);
+          color: var(--lattice-copilot-text-muted);
+        }
+        .lattice-copilot-chat .lattice-kokonut-suggestion-chip:hover {
+          background-color: var(--lattice-copilot-surface-hover);
+          color: var(--lattice-copilot-text);
+        }
+        .lattice-copilot-chat .lattice-kokonut-suggestion-preview {
+          color: var(--lattice-copilot-text-muted);
+        }
+        .lattice-copilot-chat .lattice-kokonut-composer > div {
+          background: var(--lattice-copilot-surface-hover);
+        }
+        .lattice-copilot-chat .lattice-kokonut-composer > div > div {
+          background: var(--lattice-copilot-surface);
+          border: 1px solid var(--lattice-copilot-control-border);
+          box-shadow: none;
+        }
+        .lattice-copilot-chat .lattice-kokonut-textarea {
+          color: var(--lattice-copilot-text);
+          caret-color: var(--lattice-copilot-action);
+        }
+        .lattice-copilot-chat .lattice-kokonut-composer button:not(:disabled) {
+          background: var(--lattice-copilot-action);
+          color: var(--lattice-copilot-action-text);
+        }
+        .lattice-copilot-chat .lattice-kokonut-composer button:disabled {
+          background: var(--lattice-copilot-surface-hover);
+          color: var(--lattice-copilot-text-muted);
+        }
+        .lattice-copilot-chat .copilot-answer-content a,
+        .lattice-copilot-chat .copilot-answer-content button {
+          color: var(--lattice-copilot-link);
+          text-decoration-color: var(--lattice-copilot-secondary);
+        }
+        @media (hover: hover) {
+          .lattice-copilot-chat .copilot-answer-content a:hover,
+          .lattice-copilot-chat .copilot-answer-content button:hover {
+            color: var(--lattice-copilot-link-hover);
+          }
+        }
         .lattice-copilot-chat .lattice-thought-line {
           width: 100%;
           max-width: none;
@@ -802,6 +1118,9 @@ function CopilotKitChatContents(props: CopilotKitChatSurfaceProps) {
         .lattice-copilot-chat [data-copilotkit] .copilotKitMarkdown {
           color: var(--foreground);
           line-height: 1.75;
+        }
+        .lattice-copilot-chat [data-testid="copilot-scroll-content"] {
+          overscroll-behavior: contain;
         }
         @media (prefers-reduced-motion: reduce) {
           .lattice-copilot-chat [data-copilotkit] *,

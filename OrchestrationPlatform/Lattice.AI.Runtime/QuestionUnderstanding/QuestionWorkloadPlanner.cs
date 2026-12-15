@@ -91,7 +91,9 @@ public static class QuestionWorkloadPlanner
         var sourcePassage = SourcePassageIntent.IsMatch(question);
         var exhaustive = ExhaustiveIntent.IsMatch(question);
         var isBroadEvidenceQuestion = applicationInventory || sourcePassage || exhaustive;
-        FactualFieldDefinition[] fields = isBroadEvidenceQuestion
+        var retainRelationshipFields =
+            FactFieldNeedResolver.IsWindchillCodebeamerRelationshipQuestion(question);
+        FactualFieldDefinition[] fields = isBroadEvidenceQuestion && !retainRelationshipFields
             ? []
             : requestedFieldIds
                 .SelectMany(registry.FindById)

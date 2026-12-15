@@ -531,6 +531,31 @@ describe("investigation copilot panel", () => {
     )).toHaveLength(1);
   });
 
+  it("passes only source applications represented by the active investigation to the chat", async () => {
+    const representedDomain: InvestigationGraph = {
+      ...domain,
+      entities: [
+        ...graphEntities,
+        { ...graphEntities[0], id: "windchill-part", source: "windchill" },
+        { ...graphEntities[0], id: "sap-material", source: "sap" },
+        { ...graphEntities[0], id: "teamcenter-part", source: "teamcenter" },
+      ],
+      metadata: {
+        sourceStatuses: {
+          configit: "unavailable",
+          codebeamer: "available",
+        },
+      },
+    };
+
+    await resolvedPanel({ domain: representedDomain });
+
+    expect(surfaceProbe.props).toHaveProperty(
+      "sourceApplications",
+      ["windchill", "teamcenter", "sap", "configit", "codebeamer"],
+    );
+  });
+
   it("restores the selected saved thread through the conversation rail", async () => {
     clientMocks.getCopilotThreads.mockResolvedValue(threadResponse([
       summary("thread-older", "Older conversation"),

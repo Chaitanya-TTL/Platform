@@ -20,7 +20,7 @@ import type {
   NormalizedSearchResult,
   SourceSearchOutcome,
 } from "./contracts";
-import { LATTICE_SOURCES, SOURCE_LABELS } from "./capability-matrix";
+import { SOURCE_LABELS } from "./capability-matrix";
 import { FederatedSearchOrchestrator } from "./federated-search-orchestrator";
 import { discoveryReducer, initialDiscoveryState } from "./discovery-reducer";
 import { RecentInvestigations } from "./RecentInvestigations";
@@ -33,11 +33,34 @@ import {
   presentSourceContext,
 } from "./discovery-presentation";
 
-const SOURCE_LOGOS: Partial<Record<LatticeSource, { src: string; alt: string }>> = {
-  windchill: { src: "/images/wc_Logo.png", alt: "Windchill logo" },
-  sap: { src: "/images/sap_Logo.png", alt: "SAP logo" },
-  configit: { src: "/images/configit_Logo.png", alt: "Configit logo" },
-  codebeamer: { src: "/images/cb.png", alt: "Codebeamer logo" },
+const DISCOVERY_SOURCES = [
+  "windchill",
+  "sap",
+  "configit",
+  "codebeamer",
+] as const satisfies readonly LatticeSource[];
+type DiscoverySource = (typeof DISCOVERY_SOURCES)[number];
+
+const SOURCE_LOGOS: Record<
+  DiscoverySource,
+  { src: string; alt: string; scale: string }
+> = {
+  windchill: {
+    src: "/images/windchill_logo.svg",
+    alt: "Windchill logo",
+    scale: "scale-150",
+  },
+  sap: { src: "/images/sap_logo.svg", alt: "SAP logo", scale: "scale-95" },
+  configit: {
+    src: "/images/configit_logo.webp",
+    alt: "Configit logo",
+    scale: "scale-125",
+  },
+  codebeamer: {
+    src: "/images/codebeamer_logo.svg",
+    alt: "Codebeamer logo",
+    scale: "scale-125",
+  },
 };
 
 export function DiscoveryWorkspace({
@@ -176,15 +199,15 @@ export function DiscoveryWorkspace({
             <fieldset className="mt-6">
               <legend className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--lattice-text-muted)]">Search in</legend>
               <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-2">
-                {LATTICE_SOURCES.map((source) => {
+                {DISCOVERY_SOURCES.map((source) => {
                   const included = state.selectedSources.has(source);
                   return (
                     <label
                       key={source}
-                      className={`group flex min-h-14 min-w-0 cursor-pointer items-center gap-3 rounded-xl border px-3 py-3 text-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out ${
+                      className={`group relative mx-auto flex h-12 w-40 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 text-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out focus-within:ring-2 focus-within:ring-inset focus-within:ring-neutral-500 dark:focus-within:ring-neutral-300 ${
                         included
-                          ? "border-[var(--lattice-color-electric-blue)] bg-[var(--lattice-surface-subtle)] text-[var(--lattice-color-steel-grey)] shadow-sm dark:border-[var(--lattice-color-turquoise)] dark:text-[var(--lattice-color-white)]"
-                          : "border-[var(--lattice-color-steel-grey)] bg-[var(--lattice-surface)] text-[var(--lattice-text-muted)] hover:border-[var(--lattice-color-electric-blue)] dark:border-white/40 dark:text-[var(--lattice-text-muted)] dark:hover:border-[var(--lattice-color-turquoise)]"
+                          ? "border-[var(--lattice-color-electric-blue)]/60 bg-neutral-100 ring-1 ring-[var(--lattice-color-electric-blue)]/25 shadow-[0_1px_6px_color-mix(in_srgb,var(--lattice-color-electric-blue)_15%,transparent)] dark:border-[var(--lattice-color-turquoise)]/70 dark:bg-neutral-700 dark:ring-[var(--lattice-color-turquoise)]/25 dark:shadow-[0_1px_6px_color-mix(in_srgb,var(--lattice-color-turquoise)_15%,transparent)]"
+                          : "border-neutral-300 bg-neutral-50 hover:border-neutral-500 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-400"
                       } ${state.snapshot?.active ? "cursor-not-allowed opacity-50" : ""}`}
                     >
                       <input
@@ -193,25 +216,15 @@ export function DiscoveryWorkspace({
                         disabled={Boolean(state.snapshot?.active)}
                         onChange={() => dispatch({ type: "toggle-source", source })}
                         aria-label={SOURCE_LABELS[source]}
-                        className="h-4 w-4 shrink-0 accent-[var(--lattice-color-electric-blue)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lattice-focus-ring)] dark:accent-[var(--lattice-color-turquoise)]"
+                        className="sr-only"
                       />
-                      {SOURCE_LOGOS[source] ? (
-                        <Image
-                          src={SOURCE_LOGOS[source].src}
-                          alt={SOURCE_LOGOS[source].alt}
-                          width={40}
-                          height={32}
-                          className="h-8 w-10 shrink-0 object-contain"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="inline-flex h-8 w-10 shrink-0 items-center justify-center rounded-md bg-[var(--lattice-surface-subtle)] text-xs font-bold tracking-tight text-[var(--lattice-color-steel-grey)] dark:text-[var(--lattice-color-white)]"
-                        >
-                          TC
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 break-words font-medium leading-4">{SOURCE_LABELS[source]}</span>
+                      <Image
+                        src={SOURCE_LOGOS[source].src}
+                        alt={SOURCE_LOGOS[source].alt}
+                        width={128}
+                        height={48}
+                        className={`h-full w-full rounded-full bg-white object-contain ${SOURCE_LOGOS[source].scale}`}
+                      />
                     </label>
                   );
                 })}

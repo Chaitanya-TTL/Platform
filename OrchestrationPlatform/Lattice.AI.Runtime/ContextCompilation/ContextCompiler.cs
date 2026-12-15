@@ -340,7 +340,8 @@ public sealed class ContextCompiler : IContextCompiler
                 foreach (var identityGroup in validFacts.GroupBy(FactIdentity, StringComparer.Ordinal))
                 {
                     var identityFacts = identityGroup.ToArray();
-                    if (identityFacts.Skip(1).Any(other => !SameFactValue(identityFacts[0], other)))
+                    if (identityFacts.Skip(1).Any(other => !SameFactValue(identityFacts[0], other)) &&
+                        !identityFacts.All(IsCodebeamerRequirementFact))
                     {
                         foreach (var fact in identityFacts)
                         {
@@ -356,7 +357,8 @@ public sealed class ContextCompiler : IContextCompiler
                              .Where(fact => !omittedFacts.ContainsKey(fact.FactId))
                              .OrderBy(fact => fact.FactId, StringComparer.Ordinal))
                 {
-                    if (selectedFactIds is not null && !selectedFactIds.Contains(fact.FactId))
+                    if (selectedFactIds is not null &&
+                        !selectedFactIds.Contains(fact.FactId))
                     {
                         OmitFact(
                             fact.FactId,
@@ -668,6 +670,9 @@ public sealed class ContextCompiler : IContextCompiler
             .Select(group => group.First())
             .ToArray();
         var relationshipResolution = GetBoundFactRelationshipResolution(input);
+        var boundCodebeamerRelationshipResolution = GetBoundFactCodebeamerRelationshipResolution(input);
+        var boundConfigitRelationshipResolution = GetBoundFactConfigitRelationshipResolution(input);
+        var boundCodebeamerRelationshipMappings = GetBoundFactCodebeamerRelationshipMappings(input);
         var relationshipSources = CreateRelationshipMappingSources(
             boundRelationshipMappings,
             input.Authorization.DecisionId);
@@ -683,7 +688,10 @@ public sealed class ContextCompiler : IContextCompiler
                 acceptedPassages,
                 sourceEvidenceDiagnostics,
                 relationshipMappings,
-                relationshipResolution),
+                relationshipResolution,
+                boundCodebeamerRelationshipMappings,
+                boundCodebeamerRelationshipResolution,
+                boundConfigitRelationshipResolution),
             SchemaVersion,
             CompilerVersion,
             input.Authorization.DecisionId,
@@ -693,11 +701,16 @@ public sealed class ContextCompiler : IContextCompiler
             packageSources.Concat(relationshipSources).ToArray(),
             omissions)
         {
+            FactEvidenceSnapshotRevision = input.FactEvidence?.SnapshotRevision,
             SourceEvidencePassages = Array.AsReadOnly(acceptedPassages.ToArray()),
             EngineeringFacts = Array.AsReadOnly(acceptedFacts.ToArray()),
             ApplicationParticipation = Array.AsReadOnly(acceptedParticipation.ToArray()),
             RelationshipMappings = Array.AsReadOnly(relationshipMappings),
             RelationshipResolution = relationshipResolution,
+            WindchillCodebeamerRelationshipMappings =
+                Array.AsReadOnly(boundCodebeamerRelationshipMappings.ToArray()),
+            WindchillCodebeamerRelationshipResolution = boundCodebeamerRelationshipResolution,
+            WindchillConfigitRelationshipResolution = boundConfigitRelationshipResolution,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
         };
 
@@ -706,6 +719,26 @@ public sealed class ContextCompiler : IContextCompiler
         if (relationshipContext is not null)
         {
             package = package with { RelationshipContext = relationshipContext };
+        }
+
+        var codebeamerRelationshipContext = new WindchillCodebeamerRelationshipContextBuilder()
+            .Build(input.WorkloadPlan, package);
+        if (codebeamerRelationshipContext is not null)
+        {
+            package = package with
+            {
+                WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext
+            };
+        }
+
+        var configitRelationshipContext = new WindchillConfigitRelationshipContextBuilder()
+            .Build(input.WorkloadPlan, package);
+        if (configitRelationshipContext is not null)
+        {
+            package = package with
+            {
+                WindchillConfigitRelationshipContext = configitRelationshipContext
+            };
         }
 
         var plan = CreateApprovedPlan(
@@ -774,8 +807,19 @@ public sealed class ContextCompiler : IContextCompiler
             return null;
         }
 
+        var unresolvedCodebeamerRelationship =
+            GetBoundFactCodebeamerRelationshipResolution(input) is
+                { ResolutionState: "unresolved" or "not-applicable" } &&
+            new WindchillCodebeamerRelationshipContextBuilder().HasSelectedRules(workload);
+        var unresolvedConfigitRelationship =
+            GetBoundFactConfigitRelationshipResolution(input) is
+                { ResolutionState: "unresolved" or "not-applicable" } &&
+            new WindchillConfigitRelationshipContextBuilder().HasSelectedRules(workload);
         if (categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) &&
-            (workload.FieldIds.Count == 0 || input.FactEvidence?.Facts.Count is not > 0))
+            (workload.FieldIds.Count == 0 ||
+             (input.FactEvidence?.Facts.Count is not > 0 &&
+              !unresolvedCodebeamerRelationship &&
+              !unresolvedConfigitRelationship)))
         {
             return null;
         }
@@ -823,7 +867,13 @@ public sealed class ContextCompiler : IContextCompiler
         ContextCompilationResult result,
         QuestionWorkloadPlan workload)
     {
-        if (result.Disposition != CompilationDisposition.Ready || result.Package is not { } package)
+        if (result.Package is not { } package)
+        {
+            return false;
+        }
+
+        var unresolvedCodebeamerRelationship = HasUnresolvedCodebeamerRelationship(package, workload);
+        if (result.Disposition != CompilationDisposition.Ready && !unresolvedCodebeamerRelationship)
         {
             return false;
         }
@@ -832,9 +882,11 @@ public sealed class ContextCompiler : IContextCompiler
         var requestedApplications = workload.SourceApplications.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var categoriesSatisfied = workload.Categories.All(category => category switch
         {
-            QuestionWorkloadCategory.ExactStructuredFact => package.EngineeringFacts.Any(fact =>
-                requestedFieldIds.Contains(fact.FieldId) &&
-                (requestedApplications.Count == 0 || requestedApplications.Contains(fact.SourceApplication))),
+            QuestionWorkloadCategory.ExactStructuredFact =>
+                package.EngineeringFacts.Any(fact =>
+                    requestedFieldIds.Contains(fact.FieldId) &&
+                    (requestedApplications.Count == 0 || requestedApplications.Contains(fact.SourceApplication))) ||
+                unresolvedCodebeamerRelationship,
             QuestionWorkloadCategory.SourcePassage => package.SourceEvidencePassages.Count > 0,
             QuestionWorkloadCategory.ApplicationInventory => package.ApplicationParticipation.Count > 0,
             _ => false
@@ -842,6 +894,11 @@ public sealed class ContextCompiler : IContextCompiler
         if (!categoriesSatisfied)
         {
             return false;
+        }
+
+        if (unresolvedCodebeamerRelationship)
+        {
+            return true;
         }
 
         if (!workload.ExplicitOnePerApplication)
@@ -859,6 +916,26 @@ public sealed class ContextCompiler : IContextCompiler
                 (!workload.Categories.Contains(QuestionWorkloadCategory.ApplicationInventory) ||
                     package.ApplicationParticipation.Any(participation =>
                         string.Equals(participation.SourceApplication, application, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private static bool HasUnresolvedCodebeamerRelationship(
+        ContextPackage package,
+        QuestionWorkloadPlan workload)
+    {
+        var relationshipContext = package.WindchillCodebeamerRelationshipContext;
+        if (relationshipContext is null ||
+            !workload.SourceApplications.Contains("windchill", StringComparer.OrdinalIgnoreCase) ||
+            !workload.SourceApplications.Contains("codebeamer", StringComparer.OrdinalIgnoreCase) ||
+            !workload.FieldIds.Intersect(
+                relationshipContext.RequestedFactFieldIds,
+                StringComparer.Ordinal).Any() ||
+            relationshipContext.Mappings.Count > 0 ||
+            relationshipContext.Facts.Count > 0)
+        {
+            return false;
+        }
+
+        return relationshipContext.Resolution.ResolutionState is "unresolved" or "not-applicable";
     }
 
     private static ContextCompilationResult Denied(
@@ -1199,6 +1276,110 @@ public sealed class ContextCompiler : IContextCompiler
             string.Equals(mapping.TargetEntityId, fact.SourceEntityId, StringComparison.Ordinal) &&
             mapping.EvidenceIds.Count > 0 &&
             mapping.CitationIds.Count > 0);
+    }
+
+    private static WindchillCodebeamerRelationshipResolutionEvidence?
+        GetBoundFactCodebeamerRelationshipResolution(ContextCompilationInput input)
+    {
+        if (input.FactEvidence is not { } result ||
+            GetFactEvidenceResultBindingFailureReason(result, input) is not null ||
+            result.WindchillCodebeamerRelationshipResolution is not { } retrievalResolution ||
+            input.WindchillCodebeamerRelationshipResolution is not { } resolution ||
+            resolution.ResolutionState != retrievalResolution.ResolutionState ||
+            resolution.CatalogVersion != retrievalResolution.CatalogVersion ||
+            resolution.ResolverVersion != retrievalResolution.ResolverVersion ||
+            resolution.CatalogVersion != "windchill-codebeamer-v2" ||
+            !resolution.TargetEntityIds.SequenceEqual(retrievalResolution.TargetEntityIds, StringComparer.Ordinal) ||
+            !resolution.CandidateEntityIds.SequenceEqual(retrievalResolution.CandidateEntityIds, StringComparer.Ordinal) ||
+            string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.InvestigationId != result.InvestigationId ||
+            resolution.SnapshotRevision != result.SnapshotRevision ||
+            resolution.AuthorizationDecisionId != result.AuthorizationDecisionId ||
+            resolution.RequestId != result.RequestId ||
+            resolution.TraceId != result.TraceId ||
+            (retrievalResolution.InvestigationId is not null &&
+             retrievalResolution.InvestigationId != result.InvestigationId) ||
+            (retrievalResolution.SnapshotRevision is not null &&
+             retrievalResolution.SnapshotRevision != result.SnapshotRevision) ||
+            (retrievalResolution.AuthorizationDecisionId is not null &&
+             retrievalResolution.AuthorizationDecisionId != result.AuthorizationDecisionId) ||
+            (retrievalResolution.RequestId is not null &&
+             retrievalResolution.RequestId != result.RequestId) ||
+            (retrievalResolution.TraceId is not null &&
+             retrievalResolution.TraceId != result.TraceId) ||
+            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.TargetEntityIds is null ||
+            resolution.CandidateEntityIds is null ||
+            resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
+            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0))
+        {
+            return null;
+        }
+
+        return resolution with
+        {
+            TargetEntityIds = Array.AsReadOnly(
+                resolution.TargetEntityIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()),
+            CandidateEntityIds = Array.AsReadOnly(
+                resolution.CandidateEntityIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray())
+        };
+    }
+
+    private static IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence>
+        GetBoundFactCodebeamerRelationshipMappings(ContextCompilationInput input) =>
+        Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
+
+    private static WindchillConfigitRelationshipResolutionEvidence?
+        GetBoundFactConfigitRelationshipResolution(ContextCompilationInput input)
+    {
+        if (input.FactEvidence is not { } result ||
+            GetFactEvidenceResultBindingFailureReason(result, input) is not null ||
+            result.WindchillConfigitRelationshipResolution is not { } retrievalResolution ||
+            input.WindchillConfigitRelationshipResolution is not { } resolution ||
+            resolution.ResolutionState != retrievalResolution.ResolutionState ||
+            resolution.CatalogVersion != retrievalResolution.CatalogVersion ||
+            resolution.ResolverVersion != retrievalResolution.ResolverVersion ||
+            resolution.CatalogVersion != "windchill-configit-v1" ||
+            !resolution.TargetEntityIds.SequenceEqual(retrievalResolution.TargetEntityIds, StringComparer.Ordinal) ||
+            !resolution.CandidateEntityIds.SequenceEqual(retrievalResolution.CandidateEntityIds, StringComparer.Ordinal) ||
+            string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
+            string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
+            resolution.InvestigationId != result.InvestigationId ||
+            resolution.SnapshotRevision != result.SnapshotRevision ||
+            resolution.AuthorizationDecisionId != result.AuthorizationDecisionId ||
+            resolution.RequestId != result.RequestId ||
+            resolution.TraceId != result.TraceId ||
+            (retrievalResolution.InvestigationId is not null &&
+             retrievalResolution.InvestigationId != result.InvestigationId) ||
+            (retrievalResolution.SnapshotRevision is not null &&
+             retrievalResolution.SnapshotRevision != result.SnapshotRevision) ||
+            (retrievalResolution.AuthorizationDecisionId is not null &&
+             retrievalResolution.AuthorizationDecisionId != result.AuthorizationDecisionId) ||
+            (retrievalResolution.RequestId is not null &&
+             retrievalResolution.RequestId != result.RequestId) ||
+            (retrievalResolution.TraceId is not null &&
+             retrievalResolution.TraceId != result.TraceId) ||
+            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.TargetEntityIds is null ||
+            resolution.CandidateEntityIds is null ||
+            resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
+            !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
+            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0))
+        {
+            return null;
+        }
+
+        return resolution with
+        {
+            TargetEntityIds = Array.AsReadOnly(
+                resolution.TargetEntityIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()),
+            CandidateEntityIds = Array.AsReadOnly(
+                resolution.CandidateEntityIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray())
+        };
     }
 
     private static WindchillSapRelationshipResolutionEvidence? GetBoundFactRelationshipResolution(
@@ -1565,6 +1746,12 @@ public sealed class ContextCompiler : IContextCompiler
             fact.ValidTo,
             fact.Provenance.NativeRevision
         });
+
+    private static bool IsCodebeamerRequirementFact(EngineeringFactEvidence fact) =>
+        string.Equals(fact.SourceApplication, "codebeamer", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(fact.FieldId) &&
+        (fact.FieldId.StartsWith("requirement.", StringComparison.Ordinal) ||
+         fact.FieldId.StartsWith("codebeamer.requirement.", StringComparison.Ordinal));
 
     private static bool SameFactValue(EngineeringFactEvidence left, EngineeringFactEvidence right) =>
         JsonElement.DeepEquals(left.ExactSourceValue, right.ExactSourceValue) &&
@@ -1967,7 +2154,10 @@ public sealed class ContextCompiler : IContextCompiler
         IReadOnlyList<SourceEvidencePassage> sourceEvidencePassages,
         SourceEvidenceRetrievalDiagnostics? sourceEvidenceDiagnostics,
         IReadOnlyList<WindchillSapRelationshipMappingEvidence> relationshipMappings,
-        WindchillSapRelationshipResolutionEvidence? relationshipResolution)
+        WindchillSapRelationshipResolutionEvidence? relationshipResolution,
+        IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> codebeamerRelationshipMappings,
+        WindchillCodebeamerRelationshipResolutionEvidence? codebeamerRelationshipResolution,
+        WindchillConfigitRelationshipResolutionEvidence? configitRelationshipResolution)
     {
         var metadata = new
         {
@@ -1986,7 +2176,10 @@ public sealed class ContextCompiler : IContextCompiler
             SourceEvidencePassages = sourceEvidencePassages,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics,
             RelationshipMappings = relationshipMappings,
-            RelationshipResolution = relationshipResolution
+            RelationshipResolution = relationshipResolution,
+            WindchillCodebeamerRelationshipMappings = codebeamerRelationshipMappings,
+            WindchillCodebeamerRelationshipResolution = codebeamerRelationshipResolution,
+            WindchillConfigitRelationshipResolution = configitRelationshipResolution
         };
         var material = JsonSerializer.SerializeToUtf8Bytes(metadata);
         var digest = SHA256.HashData(material);

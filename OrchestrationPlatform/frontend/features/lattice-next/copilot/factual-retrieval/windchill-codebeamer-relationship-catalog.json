@@ -1,0 +1,38 @@
+{
+  "version": "windchill-codebeamer-v2",
+  "rules": [
+    {
+      "ruleId": "WC_CODEBEAMER_PART_REQUIREMENT",
+      "canonicalType": "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
+      "sourceApplication": "windchill",
+      "targetApplication": "codebeamer",
+      "direction": "windchill-to-codebeamer",
+      "sourceFieldIds": [
+        "windchill.part.identity",
+        "windchill.part.native-id",
+        "windchill.part.number"
+      ],
+      "targetFieldIds": [
+        "requirement.native-id",
+        "requirement.title",
+        "requirement.status",
+        "requirement.description",
+        "codebeamer.requirement.priority",
+        "codebeamer.requirement.requirement-id",
+        "codebeamer.requirement.version",
+        "codebeamer.requirement.project-id",
+        "codebeamer.requirement.project-name",
+        "codebeamer.requirement.tracker-id",
+        "codebeamer.requirement.tracker-name",
+        "codebeamer.requirement.catalog-revision",
+        "codebeamer.requirement.catalog-status",
+        "codebeamer.requirement.categories",
+        "codebeamer.requirement.child-names",
+        "codebeamer.requirement.severities",
+        "codebeamer.requirement.source-execution-id",
+        "codebeamer.requirement.stale"
+      ],
+      "relationshipBasis": "approved-field-wiring"
+    }
+  ]
+}

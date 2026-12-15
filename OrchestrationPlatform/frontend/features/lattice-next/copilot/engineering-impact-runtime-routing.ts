@@ -201,16 +201,10 @@ function mapRuntimeResponse(
       : "";
     const factValue = `${label}: ${valueParts.join(" ")}`;
     const text = `${factValue}${sourceContext ? ` (${sourceContext})` : ""}`;
-    const markers = citationIds.map((citationId) =>
-      citations.some((citation) => citation.citationId === citationId)
-        ? `(cite:${citationId.slice("cite:".length)})`
-        : "",
-    ).filter(Boolean);
     return [{
       text,
       kind: "fact" as const,
       citationIds,
-      display: `${factValue}${markers.length ? ` ${markers.join(" ")}` : ""}`,
     }];
   });
   const applicationContextClaims = (response.applicationContexts ?? []).flatMap((applicationContext) => {
@@ -228,7 +222,6 @@ function mapRuntimeResponse(
       text,
       kind: "fact" as const,
       citationIds,
-      display: `${text} ${citationIds.map(id => `(${id})`).join(" ")}`,
     }];
   });
   const sourceEvidenceClaims = (response.sourceEvidence ?? []).flatMap((assertion) => {
@@ -242,7 +235,6 @@ function mapRuntimeResponse(
       text: assertion.explanation,
       kind: "fact" as const,
       citationIds,
-      display: `${assertion.explanation} ${citationIds.map(id => `(${id})`).join(" ")}`,
     }];
   });
   const impacts = response.impacts.map((impact) => {
@@ -269,7 +261,6 @@ function mapRuntimeResponse(
   const answer = [
     summary,
     ...impacts.map((impact) => impact.display),
-    ...factClaims.map((claim) => claim.display),
     ...(disposition === "Answer" ? issues : []),
   ].filter((part): part is string => Boolean(part)).join("\n\n") ||
     (disposition === "Clarify"

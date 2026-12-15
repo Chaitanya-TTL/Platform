@@ -30,6 +30,174 @@ namespace Lattice.AI.Runtime.Tests.Application;
 public sealed class ImpactAnswerServiceTests
 {
     [Fact]
+    public async Task AnswerAsync_ReportsExplicitWindchillCodebeamerRoute()
+    {
+        const string question = "What is the Windchill Part identity and Codebeamer requirement ID and title? RAW-QUESTION-SECRET";
+        var (fixture, trace, _) = CreateWindchillCodebeamerTraceFixture(
+            question,
+            conflictingWindchillFacts: true);
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var output = Assert.Single(trace.Events, item => item.Event == "routing.decided").Output!.Value;
+        Assert.True(output.GetProperty("windchillCodebeamerPathSelected").GetBoolean(), output.ToString());
+        Assert.Equal("EXPLICIT_APPLICATION_NAMES", output.GetProperty("selectionReasonCode").GetString());
+        Assert.True(output.GetProperty("windchillNameExplicitlyMentioned").GetBoolean());
+        Assert.True(output.GetProperty("codebeamerNameExplicitlyMentioned").GetBoolean());
+        Assert.Contains("windchill", output.GetProperty("selectedApplications").EnumerateArray()
+            .Select(application => application.GetString()), StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("codebeamer", output.GetProperty("selectedApplications").EnumerateArray()
+            .Select(application => application.GetString()), StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("windchill.part.identity", output.GetProperty("requestedFieldIds").EnumerateArray()
+            .Select(fieldId => fieldId.GetString()));
+        Assert.Contains("codebeamer.requirement.requirement-id", output.GetProperty("requestedFieldIds").EnumerateArray()
+            .Select(fieldId => fieldId.GetString()));
+        Assert.Contains("requirement.title", output.GetProperty("requestedFieldIds").EnumerateArray()
+            .Select(fieldId => fieldId.GetString()));
+        var retrieval = Assert.Single(trace.Events, item =>
+            item.Event == "retrieval.completed" && item.Stage == "fact-retrieval").Output!.Value;
+        AssertFactCount(retrieval, "windchill", "windchill.part.identity", 2);
+        AssertFactCount(retrieval, "codebeamer", "codebeamer.requirement.requirement-id", 1);
+        AssertFactCount(retrieval, "codebeamer", "requirement.title", 1);
+        var completion = Assert.Single(trace.Events, item => item.Event == "request.completed").Output!.Value;
+        AssertFactCount(completion, "windchill", "windchill.part.identity", 0);
+        AssertFactCount(completion, "codebeamer", "codebeamer.requirement.requirement-id", 0);
+        AssertFactCount(completion, "codebeamer", "requirement.title", 0);
+        var context = Assert.Single(trace.Events, item => item.Event == "context.compiled").Output!.Value;
+        AssertContextCount(context, "windchill", "Fact", "INCLUDED", included: 2, omitted: 0);
+        AssertContextCount(context, "codebeamer", "Fact", "INCLUDED", included: 2, omitted: 0);
+        var citations = Assert.Single(trace.Events, item => item.Event == "citation.resolution.completed").Output!.Value;
+        Assert.Equal(5, citations.GetProperty("requestedCitationCount").GetInt32());
+        Assert.Equal(0, citations.GetProperty("resolvedCitationCount").GetInt32());
+        Assert.Equal(5, citations.GetProperty("unresolvedCitationCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnswerAsync_ReportsRouteDecisionForAttributeLedQuestion()
+    {
+        const string question = "What is the part identity and requirement title? RAW-QUESTION-SECRET";
+        var (fixture, trace, _) = CreateWindchillCodebeamerTraceFixture(question);
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var output = Assert.Single(trace.Events, item => item.Event == "routing.decided").Output!.Value;
+        Assert.False(output.GetProperty("windchillCodebeamerPathSelected").GetBoolean());
+        Assert.Equal(
+            "WINDCHILL_CODEBEAMER_PATH_NOT_SELECTED",
+            output.GetProperty("selectionReasonCode").GetString());
+        Assert.False(output.GetProperty("windchillNameExplicitlyMentioned").GetBoolean());
+        Assert.False(output.GetProperty("codebeamerNameExplicitlyMentioned").GetBoolean());
+        Assert.Contains("windchill.part.identity", output.GetProperty("requestedFieldIds").EnumerateArray()
+            .Select(fieldId => fieldId.GetString()));
+        Assert.Contains("requirement.title", output.GetProperty("requestedFieldIds").EnumerateArray()
+            .Select(fieldId => fieldId.GetString()));
+        var retrieval = Assert.Single(trace.Events, item =>
+            item.Event == "retrieval.completed" && item.Stage == "fact-retrieval").Output!.Value;
+        AssertFactCount(retrieval, "windchill", "windchill.part.identity", 2);
+        AssertFactCount(retrieval, "codebeamer", "codebeamer.requirement.requirement-id", 1);
+        AssertFactCount(retrieval, "codebeamer", "requirement.title", 1);
+        var completion = Assert.Single(trace.Events, item => item.Event == "request.completed").Output!.Value;
+        AssertFactCount(completion, "windchill", "windchill.part.identity", 0);
+        AssertFactCount(completion, "codebeamer", "requirement.title", 0);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_TracesZeroRetrievalAndOmissionCountsBySource()
+    {
+        var (fixture, trace, retriever) = CreateWindchillCodebeamerTraceFixture(
+            "What is the Windchill Part identity and Codebeamer requirement ID and title?",
+            includeFacts: false);
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "What is the Windchill Part identity and Codebeamer requirement ID and title?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Empty(retriever.LastResult!.Facts);
+        var retrieval = Assert.Single(trace.Events, item =>
+            item.Event == "retrieval.completed" && item.Stage == "fact-retrieval").Output!.Value;
+        AssertFactCount(retrieval, "windchill", "windchill.part.identity", 0);
+        AssertFactCount(retrieval, "codebeamer", "codebeamer.requirement.requirement-id", 0);
+        AssertFactCount(retrieval, "codebeamer", "requirement.title", 0);
+        var context = Assert.Single(trace.Events, item => item.Event == "context.compiled").Output!.Value;
+        AssertContextCount(context, "windchill", "Fact", "NO_CANDIDATES", included: 0, omitted: 0);
+        AssertContextCount(context, "codebeamer", "Fact", "NO_CANDIDATES", included: 0, omitted: 0);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_TracesModelFailureAfterSuccessfulRetrieval()
+    {
+        var (fixture, trace, retriever) = CreateWindchillCodebeamerTraceFixture(
+            "What is the Windchill Part identity and Codebeamer requirement ID and title?",
+            modelFailure: new HttpRequestException("RAW-MODEL-FAILURE"));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "What is the Windchill Part identity and Codebeamer requirement ID and title?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
+        Assert.NotEmpty(retriever.LastResult!.Facts);
+        var retrieval = Assert.Single(trace.Events, item =>
+            item.Event == "retrieval.completed" && item.Stage == "fact-retrieval");
+        Assert.Equal("completed", retrieval.Outcome);
+        AssertFactCount(retrieval.Output!.Value, "windchill", "windchill.part.identity", 2);
+        AssertFactCount(retrieval.Output.Value, "codebeamer", "codebeamer.requirement.requirement-id", 1);
+        var failure = Assert.Single(trace.Events, item => item.Event == "model.invocation.failed");
+        Assert.Equal("failed", failure.Outcome);
+        Assert.Equal("MODEL_PROVIDER_FAILED", failure.Diagnostics!.Value.GetProperty("reasonCode").GetString());
+        Assert.Equal(retrieval.RequestId, failure.RequestId);
+        Assert.Equal(retrieval.TraceId, failure.TraceId);
+        Assert.All(trace.Events, item =>
+        {
+            Assert.Equal("summary", item.PayloadDetail);
+            Assert.Null(item.FullPayload);
+        });
+    }
+
+    [Fact]
+    public async Task AnswerAsync_SummaryTraceContainsNoQuestionOrFactValues()
+    {
+        const string question = "From the source documents, what is the Windchill Part identity and Codebeamer requirement ID and title? RAW-QUESTION-SECRET";
+        const string modelContent = """{"schemaVersion":"answer-v1","summary":"RAW-ANSWER-SECRET","impacts":[],"warnings":[]}""";
+        var (fixture, trace, _) = CreateWindchillCodebeamerTraceFixture(
+            question,
+            includePassage: true,
+            modelContent: modelContent);
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.All(trace.Events, item =>
+        {
+            Assert.Equal("summary", item.PayloadDetail);
+            Assert.Null(item.FullPayload);
+            var summary = JsonSerializer.Serialize(item);
+            Assert.DoesNotContain("RAW-QUESTION-SECRET", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-FACT-VALUE", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-EVIDENCE-PASSAGE-SECRET", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-ANSWER-SECRET", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-CANDIDATE-ID", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-RECORD-ID", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-EVIDENCE-ID", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("RAW-CITATION-ID", summary, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task AnswerAsync_TracesActualContextPromptModelAndCitationStages()
     {
         var trace = new RecordingExecutionTrace();
@@ -698,13 +866,15 @@ public sealed class ImpactAnswerServiceTests
             EvidenceIds = ["SYNTH-WINDCHILL-EVIDENCE"],
             CitationIds = ["SYNTH-WINDCHILL-CITATION"]
         };
+        var trace = new RecordingExecutionTrace();
         var fixture = new Fixture(
             evidence: FourApplicationEvidence(),
             contextCompiler: compiler,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([oversizedPassage]),
             modelConfiguration: new ModelConfiguration(
                 "model-1", "test", "test-model", "test-deployment", 256, 8192),
-            modelGateway: gateway);
+            modelGateway: gateway,
+            executionTrace: trace);
 
         var result = await fixture.Service.AnswerAsync(
             new ImpactAnswerRequest(
@@ -720,7 +890,9 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(CompilationDisposition.ContextWindowExceeded, compiler.LastResult?.Disposition);
         Assert.NotNull(compiler.LastResult?.Package);
         Assert.NotNull(compiler.LastResult?.ApprovedPlan);
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.True(
+            result.Disposition == AnswerDisposition.Answer,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => issue.Code + ": " + issue.Message))}; reduce: {string.Join(" | ", trace.Events.Where(item => item.Event == "prompt.assembled" && item.Input?.GetProperty("phase").GetString() == "reduce").Select(item => item.Output?.GetProperty("estimatedInputTokens").GetInt32()))}");
         Assert.NotEmpty(gateway.MapRequests);
         Assert.Single(gateway.ReduceRequests);
         Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
@@ -819,6 +991,67 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(AnswerDisposition.Answer, subjectWideResult.Disposition);
         Assert.NotEmpty(subjectWideGateway.MapRequests);
         Assert.Single(subjectWideGateway.ReduceRequests);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_AttachesRelationshipContextToTheMapPackAndReduceRequest()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var facts = new[]
+        {
+            StageFact(
+                "sap-blocked-stock",
+                "SAP",
+                "sap.stock.blocked",
+                "12.5",
+                EngineeringFactValueType.Quantity,
+                observedAt),
+            StageFact(
+                "windchill-part-number",
+                "Windchill",
+                "windchill.part.number",
+                "\"PN-1\"",
+                EngineeringFactValueType.Identifier,
+                observedAt)
+        };
+        var compiler = new RelationshipContextOmittingCompiler(new TrackingContextCompiler());
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+                "investigation-1",
+                1,
+                "source-v1",
+                "ontology-v1",
+                "decision-1",
+                "request-1",
+                "trace-1",
+                facts)),
+            modelGateway: gateway,
+            scopePlanTransform: scope => scope with
+            {
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [],
+                    ["sap.stock.blocked"],
+                    ["Windchill", "SAP"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "Summarize everything across this investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var relationshipMapRequest = Assert.Single(gateway.MapRequests, request =>
+            GetMapApplicationKey(request) == ApplicationAnswerPackBuilder.CrossApplicationKey);
+        Assert.Contains("WC_SAP_PART_TO_STOCK", relationshipMapRequest.Messages[^1].Content, StringComparison.Ordinal);
+        var reduceRequest = Assert.Single(gateway.ReduceRequests);
+        Assert.Contains("WC_SAP_PART_TO_STOCK", reduceRequest.Messages[^1].Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1523,6 +1756,8 @@ public sealed class ImpactAnswerServiceTests
         var factRetriever = new FakeFactEvidenceRetriever(result: factResult);
         var compiler = new TrackingContextCompiler();
         var fixture = new Fixture(
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"The material type is ROH.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
             contextCompiler: compiler,
             factEvidenceRetriever: factRetriever);
         var request = new ImpactAnswerRequest(
@@ -1549,6 +1784,49 @@ public sealed class ImpactAnswerServiceTests
             compiler.LastInput?.FactEvidence?.Facts ?? [],
             retrievedFact => retrievedFact.FactId == fact.FactId);
         Assert.Equal(1, fixture.Gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_ProjectsRequestedExactFactsWhenModelOmitsFactAssertions()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var fact = StageFact(
+            "sap-material-type",
+            "SAP",
+            "sap.material.material-type",
+            "\"ROH\"",
+            EngineeringFactValueType.Text,
+            observedAt);
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact])
+        {
+            AuthoritativeEntityIds = [fact.SourceEntityId]
+        };
+        var fixture = new Fixture(
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"The material type is ROH.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "What is the material type?", "conversation-1"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var answerFact = Assert.Single(result.Facts);
+        Assert.Equal(fact.FactId, answerFact.FactId);
+        Assert.Equal(fact.ExactSourceValue.GetRawText(), answerFact.ExactValueJson);
+        Assert.Equal(fact.EvidenceIds, answerFact.EvidenceIds);
+        Assert.Equal(fact.CitationIds, answerFact.SourceIds);
+        Assert.Contains(result.Sources, source => source.CitationId == fact.CitationIds.Single());
     }
 
     [Fact]
@@ -1637,7 +1915,27 @@ public sealed class ImpactAnswerServiceTests
                 "windchill-sap-relationship-resolver-v1")
         };
         var compiler = new TrackingContextCompiler();
+        var modelContent = JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = "Windchill Part WT-PART-1 maps to SAP Material MAT-1, which has 12.5 units of unrestricted stock.",
+            impacts = new[]
+            {
+                new
+                {
+                    claimId = mapping.MappingId,
+                    explanation = "Windchill Part WT-PART-1 maps to SAP Material MAT-1.",
+                    evidenceIds = mapping.EvidenceIds,
+                    sourceIds = mapping.CitationIds
+                }
+            },
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = Array.Empty<string>()
+        });
         var fixture = new Fixture(
+            modelContent: modelContent,
             contextCompiler: compiler,
             factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
             scopePlanTransform: scope => scope with
@@ -1670,9 +1968,1828 @@ public sealed class ImpactAnswerServiceTests
         Assert.True(Assert.IsType<ContextCompilationResult>(compiler.LastResult).NarrowWorkloadSatisfied);
         Assert.Equal([mapping], compiler.LastInput!.RelationshipMappings);
         Assert.Equal("resolved", compiler.LastInput.RelationshipResolution?.ResolutionState);
+        var acceptedImpact = Assert.Single(result.Impacts);
+        Assert.Equal(mapping.MappingId, acceptedImpact.ClaimId);
+        Assert.Equal(mapping.EvidenceIds, acceptedImpact.EvidenceIds);
+        Assert.Equal(mapping.CitationIds, acceptedImpact.SourceIds);
+        Assert.Contains(result.Sources, source =>
+            source.SourceType == "relationship-mapping" &&
+            source.ProvenanceId == mapping.MappingId);
+        Assert.Equal("12.5", Assert.Single(result.Facts).ExactValueJson);
         Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
         Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
         Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_UsesAssumedCodebeamerCandidatesWithoutUriMappings()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var targetTitle = StageFact(
+            "codebeamer-title",
+            "codebeamer",
+            "requirement.title",
+            "\"Seal requirements\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SubjectId = "REQ-123"
+        };
+        var resolution = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "assumed",
+            ["CB-REQ-9"],
+            ["CB-REQ-9"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [targetTitle])
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipMappings = [],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+        var compiler = new TrackingContextCompiler();
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            executionTrace: trace,
+            modelContentFactory: CreateTypedStageAnswer,
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    ["requirement.title"],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    [
+                        "windchill.part.identity",
+                        "windchill.part.native-id",
+                        "windchill.part.number",
+                        "requirement.native-id",
+                        "requirement.title",
+                        "requirement.status",
+                        "requirement.description",
+                        "codebeamer.requirement.priority",
+                        "codebeamer.requirement.requirement-id",
+                        "codebeamer.requirement.version",
+                        "codebeamer.requirement.project-id",
+                        "codebeamer.requirement.project-name",
+                        "codebeamer.requirement.tracker-id",
+                        "codebeamer.requirement.tracker-name",
+                        "codebeamer.requirement.catalog-revision",
+                        "codebeamer.requirement.catalog-status",
+                        "codebeamer.requirement.categories",
+                        "codebeamer.requirement.child-names",
+                        "codebeamer.requirement.severities",
+                        "codebeamer.requirement.source-execution-id",
+                        "codebeamer.requirement.stale"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "Which Codebeamer requirement is linked to Windchill Part PART-1?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Empty(compiler.LastInput!.WindchillCodebeamerRelationshipMappings);
+        Assert.Equal("assumed", compiler.LastInput.WindchillCodebeamerRelationshipResolution?.ResolutionState);
+        Assert.Equal("request-1", compiler.LastInput.WindchillCodebeamerRelationshipResolution?.RequestId);
+        var relationshipContext = compiler.LastResult!.Package!.WindchillCodebeamerRelationshipContext;
+        Assert.NotNull(relationshipContext);
+        Assert.Equal("assumed", relationshipContext.Resolution.ResolutionState);
+        Assert.Empty(relationshipContext.Mappings);
+        Assert.True(new WindchillCodebeamerRelationshipContextBuilder()
+            .HasSelectedRules(compiler.LastInput.WorkloadPlan));
+        Assert.Contains(result.Facts, fact => fact.FactId == "codebeamer-title");
+        var modelMessages = fixture.Gateway.Requests.SelectMany(request => request.Messages).ToArray();
+        Assert.Contains(
+            modelMessages,
+            message => message.Role == "system" &&
+                       message.Content.Contains("report every supplied candidate", StringComparison.Ordinal));
+        Assert.Contains(
+            modelMessages,
+            message => message.Role == "system" &&
+                       message.Content.Contains(
+                           "only state one when the supplied mapping evidence explicitly supports it",
+                           StringComparison.Ordinal));
+        Assert.Contains(
+            modelMessages,
+            message => message.Role == "user" &&
+                       message.Content.Contains("CB-REQ-9", StringComparison.Ordinal));
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.NotNull(scopeValidation.Output);
+        Assert.True(scopeValidation.Output.Value.GetProperty("scopeCaveatRequired").GetBoolean());
+        var completion = Assert.Single(
+            trace.Events,
+            item => item.Event == "request.completed" && item.Stage == "runtime");
+        Assert.NotNull(completion.Output);
+        Assert.True(completion.Output.Value.GetProperty("summaryCharacters").GetInt32() > 100);
+        Assert.Contains(
+            "does not establish an individual Windchill Part-to-Codebeamer Requirement assignment",
+            result.Summary,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("URI", result.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_MapReducePreservesExactFactsWhenMapModelOmitsAssertions()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var facts = new[]
+        {
+            StageFact(
+                "codebeamer-requirement-id",
+                "Codebeamer",
+                "codebeamer.requirement.requirement-id",
+                "\"REQ-123\"",
+                EngineeringFactValueType.Identifier,
+                observedAt),
+            StageFact(
+                "codebeamer-requirement-title",
+                "Codebeamer",
+                "requirement.title",
+                "\"Seal requirements\"",
+                EngineeringFactValueType.Text,
+                observedAt)
+        };
+        var passageText =
+            "The Codebeamer candidates are in investigation-wide field-wiring scope; no URI-verified per-Part link is proven.";
+        var passage = SourcePassage("SYNTH-PASSAGE-codebeamer-caveat", passageText) with
+        {
+            SourceApplication = "Codebeamer",
+            EvidenceIds = ["SYNTH-EVIDENCE-codebeamer-caveat"],
+            CitationIds = ["SYNTH-CITATION-codebeamer-caveat"]
+        };
+        var resolution = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "assumed",
+            ["CB-REQ-9"],
+            ["CB-REQ-9"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipMappings = [],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+        var compiler = new TrackingContextCompiler();
+        var gateway = new MapReduceTrackingModelGateway(
+            mapContentFactory: _ => JsonSerializer.Serialize(new
+            {
+                schemaVersion = "answer-v2",
+                summary = passageText,
+                impacts = Array.Empty<object>(),
+                facts = Array.Empty<object>(),
+                applicationContexts = Array.Empty<object>(),
+                sourceEvidence = Array.Empty<object>(),
+                warnings = Array.Empty<string>()
+            }));
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([passage]),
+            modelGateway: gateway,
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    ["codebeamer.requirement.requirement-id", "requirement.title"],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExhaustiveInvestigation],
+                    [
+                        "windchill.part.identity",
+                        "codebeamer.requirement.requirement-id",
+                        "requirement.native-id",
+                        "requirement.title"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize all Windchill and Codebeamer relationship facts in this investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.NotEmpty(gateway.MapRequests);
+        var reduceRequest = Assert.Single(gateway.ReduceRequests);
+        using var reducePayload = JsonDocument.Parse(reduceRequest.Messages[^1].Content);
+        var reducedFacts = reducePayload.RootElement.GetProperty("mapResults")
+            .EnumerateArray()
+            .SelectMany(mapResult => mapResult.GetProperty("facts").EnumerateArray())
+            .ToArray();
+        var reducedPassages = reducePayload.RootElement.GetProperty("mapResults")
+            .EnumerateArray()
+            .SelectMany(mapResult => mapResult.GetProperty("sourceEvidence").EnumerateArray())
+            .ToArray();
+        Assert.Equal(
+            facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal),
+            result.Facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal));
+        foreach (var fact in facts)
+        {
+            Assert.Contains(reducedFacts, reducedFact =>
+                reducedFact.GetProperty("factId").GetString() == fact.FactId &&
+                JsonElement.DeepEquals(
+                    fact.ExactSourceValue,
+                    reducedFact.GetProperty("exactValue")));
+            var answerFact = Assert.Single(result.Facts, item => item.FactId == fact.FactId);
+            Assert.True(JsonElement.DeepEquals(fact.ExactSourceValue, answerFact.ExactValue));
+            Assert.Contains(fact.CitationIds[0], reducedFacts
+                .Where(reducedFact => reducedFact.GetProperty("factId").GetString() == fact.FactId)
+                .SelectMany(reducedFact => reducedFact.GetProperty("sourceIds").EnumerateArray())
+                .Select(sourceId => sourceId.GetString()));
+            Assert.Contains(result.Sources, source =>
+                fact.CitationIds.Contains(source.CitationId, StringComparer.Ordinal));
+        }
+        Assert.Contains(reducedPassages, reducedPassage =>
+            reducedPassage.GetProperty("passageId").GetString() == passage.PassageId &&
+            reducedPassage.GetProperty("explanation").GetString()!.Contains(passageText, StringComparison.Ordinal));
+        Assert.Contains(result.SourceEvidence, assertion => assertion.PassageId == passage.PassageId);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_CarriesForwardApprovedFactsWhenDirectModelOmitsThem()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var facts = new[]
+        {
+            StageFact(
+                "codebeamer-id",
+                "codebeamer",
+                "codebeamer.requirement.requirement-id",
+                "\"CRS-1190\"",
+                EngineeringFactValueType.Text,
+                observedAt) with
+            {
+                SourceEntityId = "CB-REQ-9",
+                SubjectId = "REQ-123"
+            },
+            StageFact(
+                "codebeamer-title",
+                "codebeamer",
+                "requirement.title",
+                "\"SR-001 Steering Material\"",
+                EngineeringFactValueType.Text,
+                observedAt) with
+            {
+                SourceEntityId = "CB-REQ-9",
+                SubjectId = "REQ-123"
+            }
+        };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipResolution =
+                new WindchillCodebeamerRelationshipResolutionEvidence(
+                    "assumed",
+                ["CB-REQ-9"],
+                ["CB-REQ-9"],
+                    "windchill-codebeamer-v2",
+                    "windchill-codebeamer-relationship-resolver-v2")
+        };
+        var compiler = new TrackingContextCompiler();
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            contextCompiler: compiler,
+            executionTrace: trace,
+            modelContentFactory: _ => JsonSerializer.Serialize(new
+            {
+                schemaVersion = "answer-v2",
+                summary = "For Windchill Part number 00000003874, the supplied candidates are:",
+                impacts = Array.Empty<object>(),
+                facts = Array.Empty<object>(),
+                applicationContexts = Array.Empty<object>(),
+                sourceEvidence = Array.Empty<object>(),
+                warnings = Array.Empty<string>()
+            }),
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    [
+                        "windchill.part.identity",
+                        "codebeamer.requirement.requirement-id",
+                        "requirement.native-id",
+                        "requirement.title"
+                    ],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.SubjectImpact],
+                    [
+                        "windchill.part.identity",
+                        "codebeamer.requirement.requirement-id",
+                        "requirement.native-id",
+                        "requirement.title"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part number `0000003874`, report the supplied Codebeamer candidates' IDs and titles. Treat the number only as a Windchill selector; do not equate it with a Codebeamer ID."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(2, compiler.LastInput?.FactEvidence?.Facts.Count);
+        Assert.True(
+            compiler.LastResult?.Package?.EngineeringFacts.Count == 2,
+            string.Join("; ", compiler.LastResult?.Package?.Omissions.Select(omission => omission.Reason) ?? []));
+        Assert.Equal(
+            facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal),
+            result.Facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal));
+        foreach (var fact in facts)
+        {
+            var answerFact = Assert.Single(result.Facts, item => item.FactId == fact.FactId);
+            Assert.True(JsonElement.DeepEquals(fact.ExactSourceValue, answerFact.ExactValue));
+            Assert.Contains(result.Sources, source =>
+                fact.CitationIds.Contains(source.CitationId, StringComparer.Ordinal));
+        }
+        Assert.Contains("CRS-1190", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("SR-001 Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Facts:", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("URI", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Windchill Part number", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("associated with", result.Summary, StringComparison.OrdinalIgnoreCase);
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.False(scopeValidation.Output!.Value.GetProperty("assignmentQuestion").GetBoolean());
+        Assert.True(scopeValidation.Output.Value.GetProperty("candidateListQuestion").GetBoolean());
+        Assert.False(scopeValidation.Output.Value.GetProperty("scopeCaveatRequired").GetBoolean());
+        Assert.Contains(
+            fixture.Gateway.Requests.SelectMany(request => request.Messages),
+            message => message.Role == "system" &&
+                       message.Content.Contains(
+                           "do not repeat or normalize the Windchill selector",
+                           StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(
+            fixture.Gateway.Requests.SelectMany(request => request.Messages),
+            message => message.Role == "system" &&
+                       message.Content.Contains("URI-confirmed source link", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_PreservesCombinedWindchillAndCodebeamerAnswerWhenAssignmentIsNegated()
+    {
+        const string question = "For Windchill Part number `0000003874`, report the exact part number and revision alongside every supplied Codebeamer Requirement ID and title. Cite every value. Treat the number only as a Windchill selector; state that this does not prove an individual Part-to-Requirement assignment.";
+        const string modelSummary = "Windchill Part number 0000003874; Codebeamer Requirement CRS-1190, title SR-001 Steering Material.";
+        var modelContent = JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = modelSummary,
+            impacts = Array.Empty<object>(),
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = Array.Empty<string>()
+        });
+        var (fixture, trace, _) = CreateWindchillCodebeamerTraceFixture(
+            question,
+            includeWindchillAttributes: true,
+            modelContent: modelContent);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Contains(modelSummary, result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Part number: 0000003874", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Revision: A", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "0000003874" &&
+            fact.SourceIds.Contains("citation-RAW-WINDCHILL-PART-NUMBER", StringComparer.Ordinal));
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "A" &&
+            fact.SourceIds.Contains("citation-RAW-WINDCHILL-PART-REVISION", StringComparer.Ordinal));
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.False(scopeValidation.Output!.Value.GetProperty("assignmentQuestion").GetBoolean());
+        Assert.True(scopeValidation.Output.Value.GetProperty("candidateListQuestion").GetBoolean());
+        Assert.False(scopeValidation.Output.Value.GetProperty("scopeCaveatRequired").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotUseCodebeamerDescriptionAsMissingWindchillValue()
+    {
+        const string question =
+            "What is the Windchill Part's weight alongside every supplied Codebeamer Requirement's ID and title?";
+        const string unsupportedModelSummary =
+            "The Windchill Part weighs 2.5 kg. The Codebeamer requirements are available.";
+        var modelContent = JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = unsupportedModelSummary,
+            impacts = Array.Empty<object>(),
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = Array.Empty<string>()
+        });
+        var (fixture, _, _) = CreateWindchillCodebeamerTraceFixture(
+            question,
+            modelContent: modelContent);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.DoesNotContain("2.5 kg", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Weight: not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("RAW-FACT-VALUE-CB-1", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("RAW-FACT-VALUE-CB-2", result.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotReuseAvailablePartNumberAsMissingProductView()
+    {
+        const string question =
+            "What part number and product view are recorded, and what source execution ID and stale status appear for each supplied requirement? Cite every reported value.";
+        const string unsupportedModelSummary =
+            "The part number and product view are both 0000003874.";
+        var modelContent = JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = unsupportedModelSummary,
+            impacts = Array.Empty<object>(),
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = Array.Empty<string>()
+        });
+        var (fixture, _, _) = CreateWindchillCodebeamerTraceFixture(
+            question,
+            includeWindchillAttributes: true,
+            modelContent: modelContent);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.DoesNotContain("product view are both", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Part number: 0000003874", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Product view: not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("RAW-FACT-VALUE-CB-1", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("RAW-FACT-VALUE-CB-2", result.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_ComposesAllApplicationSummariesAndPreservesCitedFacts()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-11T08:00:00Z");
+        var windchillNumber = StageFact(
+            "all-windchill-number",
+            "Windchill",
+            "windchill.part.number",
+            "\"0000003874\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "windchill-part-3874",
+            CanonicalEntityKind = "part"
+        };
+        var codebeamerTitle = StageFact(
+            "all-codebeamer-title",
+            "Codebeamer",
+            "requirement.title",
+            "\"Steering Material\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            CanonicalEntityKind = "requirement"
+        };
+        var codebeamerConflict = StageFact(
+            "all-codebeamer-title-conflict",
+            "Codebeamer",
+            "requirement.title",
+            "\"Legacy Steering Material\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            CanonicalEntityKind = "requirement"
+        };
+        var configitExpression = StageFact(
+            "all-configit-expression",
+            "Configit",
+            "configit.rule.expression",
+            "\"FEATURE_A && FEATURE_B\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var sapMaterial = StageFact(
+            "all-sap-material",
+            "SAP",
+            "sap.material.material-number",
+            "\"MAT-100\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "sap-material-100",
+            CanonicalEntityKind = "material"
+        };
+        var sapStockPlant = StageFact(
+            "all-sap-stock-plant",
+            "SAP",
+            "sap.stock.plant",
+            "\"1001\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "sap-stock-line-100",
+            CanonicalEntityKind = "stock",
+            SourceNativeId = "MAT-100:Blocked stock"
+        };
+        var sapStockUnit = StageFact(
+            "all-sap-stock-unit",
+            "SAP",
+            "sap.stock.unit",
+            "\"EA\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "sap-stock-line-100",
+            CanonicalEntityKind = "stock",
+            SourceNativeId = "MAT-100:Blocked stock"
+        };
+        var sapStockPlantWithoutUnit = StageFact(
+            "all-sap-stock-plant-without-unit",
+            "SAP",
+            "sap.stock.plant",
+            "\"1002\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "sap-stock-line-102",
+            CanonicalEntityKind = "stock",
+            SourceNativeId = "MAT-100:Physical stock"
+        };
+        var codebeamerResolution = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "assumed",
+            ["CB-REQ-9"],
+            ["CB-REQ-9"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var configitResolution = new WindchillConfigitRelationshipResolutionEvidence(
+            "assumed",
+            ["configit-rule-1"],
+            ["configit-rule-1"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [
+                windchillNumber,
+                codebeamerTitle,
+                codebeamerConflict,
+                configitExpression,
+                sapMaterial,
+                sapStockPlant,
+                sapStockUnit,
+                sapStockPlantWithoutUnit
+            ])
+        {
+            AuthoritativeEntityIds =
+            [
+                "windchill-part-3874",
+                "CB-REQ-9",
+                "configit-rule-1",
+                "sap-material-100",
+                "sap-stock-line-100",
+                "sap-stock-line-102"
+            ],
+            WindchillCodebeamerRelationshipResolution = codebeamerResolution,
+            WindchillConfigitRelationshipResolution = configitResolution
+        };
+        var modelContent = JsonSerializer.Serialize(new
+        {
+            schemaVersion = "answer-v2",
+            summary = "The synthesized answer also covers SAP material MAT-100.",
+            impacts = Array.Empty<object>(),
+            facts = Array.Empty<object>(),
+            applicationContexts = Array.Empty<object>(),
+            sourceEvidence = Array.Empty<object>(),
+            warnings = new[] { "The Configit rule enabled value was not supplied." }
+        });
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            modelContent: modelContent,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            executionTrace: trace,
+            scopePlanTransform: planned => planned with
+            {
+                WorkloadPlan = planned.WorkloadPlan is null
+                    ? new QuestionWorkloadPlan(
+                        [QuestionWorkloadCategory.ExhaustiveInvestigation],
+                        [],
+                        ["Windchill", "Codebeamer", "Configit", "SAP"],
+                        [],
+                        [],
+                        false)
+                    : planned.WorkloadPlan with
+                    {
+                        Categories = [QuestionWorkloadCategory.ExactStructuredFact],
+                        FieldIds =
+                        [
+                            "windchill.part.number",
+                            "windchill.part.identity",
+                            "codebeamer.requirement.requirement-id",
+                            "requirement.title",
+                            "configit.rule.expression",
+                            "configit.rule.enabled",
+                            "sap.material.material-number",
+                            "sap.stock.plant",
+                            "sap.stock.unit",
+                            "sap.stock.value",
+                            "sap.accounting-line.unit",
+                            "sap.material-movement.unit"
+                        ],
+                        SourceApplications = ["Windchill", "Codebeamer", "Configit", "SAP"]
+                    }
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part number `0000003874`, report all supplied facts across Windchill, Codebeamer, Configit, and SAP: Codebeamer requirement title; Configit rule expression and enabled value; SAP material number and stock. Cite every value."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.True(
+            scopeValidation.Output!.Value.GetProperty("allApplicationRequest").GetBoolean(),
+            scopeValidation.Output.Value.ToString());
+        Assert.Contains("0000003874", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("MAT-100", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("1001", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("EA", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Blocked stock: Plant 1001, Unit EA", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Physical stock: Plant 1002, Unit not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Not supplied: Stock value", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Not supplied: Stock value, Unit, Unit", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Codebeamer", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Legacy Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Configit", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("FEATURE_A && FEATURE_B", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Rule enabled: not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("directly corresponds", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "0000003874" &&
+            fact.SourceIds.Contains("citation-all-windchill-number", StringComparer.Ordinal));
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "Steering Material" &&
+            fact.SourceIds.Contains("citation-all-codebeamer-title", StringComparer.Ordinal));
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "Legacy Steering Material" &&
+            fact.SourceIds.Contains("citation-all-codebeamer-title-conflict", StringComparer.Ordinal));
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "FEATURE_A && FEATURE_B" &&
+            fact.SourceIds.Contains("citation-all-configit-expression", StringComparer.Ordinal));
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "MAT-100" &&
+            fact.SourceIds.Contains("citation-all-sap-material", StringComparer.Ordinal));
+        Assert.Contains(trace.Events, item =>
+            item.Event == "model.invocation.skipped" &&
+            item.Input?.GetProperty("reasonCode").GetString() == "deterministic-configit-facts");
+    }
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotUseNarrowFastPathWhenAllApplicationEvidenceIsMissingForRequestedApps()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-11T08:00:00Z");
+        var sapMaterial = StageFact(
+            "all-app-sap-material",
+            "sap",
+            "sap.material.material-number",
+            "\"MAT-7893\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "sap-material-7893",
+            CanonicalEntityKind = "material"
+        };
+        var factEvidence = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [sapMaterial])
+        {
+            AuthoritativeEntityIds = ["sap-material-7893"]
+        };
+        var compiler = new TrackingContextCompiler();
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", "windchill-part-3874", "Part 0000003874"),
+                ["windchill-part-3874"],
+                []),
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factEvidence),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part 0000003874, report the Codebeamer requirement status, Configit rule expression, and SAP material number."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains(compiler.Results, compilation => compilation.NarrowWorkloadSatisfied);
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.True(scopeValidation.Output!.Value.GetProperty("allApplicationRequest").GetBoolean());
+        var graphRetrieval = Assert.Single(
+            trace.Events,
+            item => item.Stage == "plm-retrieval" &&
+                (item.Event == "retrieval.started" || item.Event == "retrieval.not-run"));
+        Assert.Equal(
+            "ALL_APPLICATION_FACT_COVERAGE_INCOMPLETE",
+            graphRetrieval.Diagnostics?.GetProperty("reasonCode").GetString());
+        Assert.True(fixture.EvidenceSource.CallCount + fixture.EvidenceSource.InvestigationCallCount > 0);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_PairConfigitSummaryDoesNotFallbackToOutOfRelationshipFacts()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-11T08:00:00Z");
+        var partNumber = StageFact(
+            "pair-windchill-number",
+            "windchill",
+            "windchill.part.number",
+            "\"0000003874\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "windchill-part-3874",
+            CanonicalEntityKind = "part"
+        };
+        var outOfRelationshipCandidate = StageFact(
+            "pair-configit-outside-target",
+            "configit",
+            "configit.rule.identity",
+            "\"OUT-OF-PAIR-CANDIDATE\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-outside-target",
+            CanonicalEntityKind = "configuration-rule",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var resolution = new WindchillConfigitRelationshipResolutionEvidence(
+            "assumed",
+            ["configit-rule-1"],
+            ["configit-rule-1"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1")
+        {
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
+        var factEvidence = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [partNumber, outOfRelationshipCandidate])
+        {
+            AuthoritativeEntityIds = ["windchill-part-3874", "configit-rule-1", "configit-rule-outside-target"],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+        var fixture = new Fixture(
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"The pair result uses only supplied pair evidence.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factEvidence),
+            scopePlanTransform: planned => planned with
+            {
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    [],
+                    ["Windchill", "Configit"],
+                    ["windchill.part.identity", "configit.rule.identity"],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part 0000003874, what is the Configit rule identity?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.DoesNotContain("OUT-OF-PAIR-CANDIDATE", result.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_PreservesExactConfigitCandidateValuesWithoutClaimingPartAssignment()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var partNumber = StageFact(
+            "windchill-number",
+            "windchill",
+            "windchill.part.number",
+            "\"0000003874\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "windchill-part-3874",
+            CanonicalEntityKind = "part"
+        };
+        var ruleIdentity = StageFact(
+            "configit-rule-identity",
+            "configit",
+            "configit.rule.identity",
+            "\"candidate 2\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var productModelDescription = StageFact(
+            "configit-product-model-description",
+            "configit",
+            "configit.product-model.description",
+            "\"Steering\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "product-detail",
+            SourceNativeId = "MODEL-1",
+            DisplayLabel = "Product-model description"
+        };
+        var familyCode = StageFact(
+            "configit-family-code",
+            "configit",
+            "configit.family.code",
+            "\"FAM-2\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule"
+        };
+        var workItemIdentity = StageFact(
+            "configit-work-item-identity",
+            "configit",
+            "configit.work-item.identity",
+            "\"305\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-work-item-305",
+            CanonicalEntityKind = "work-item",
+            SourceNativeId = "305",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var workItemNativeId = StageFact(
+            "configit-work-item-native-id",
+            "configit",
+            "configit.work-item.native-id",
+            "\"305\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-work-item-305",
+            CanonicalEntityKind = "work-item",
+            SourceNativeId = "305",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var workItemStatus = StageFact(
+            "configit-work-item-status",
+            "configit",
+            "configit.work-item.status",
+            "\"Gather Intelligence\"",
+            EngineeringFactValueType.Status,
+            observedAt) with
+        {
+            SourceEntityId = "configit-work-item-305",
+            CanonicalEntityKind = "product-detail",
+            SourceNativeId = "305",
+            DisplayLabel = "Configit product detail record"
+        };
+        var ruleExpression = StageFact(
+            "configit-rule-expression",
+            "configit",
+            "configit.rule.expression",
+            "\"FEATURE_A && FEATURE_B\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule"
+        };
+        var conflictingRuleExpression = StageFact(
+            "configit-rule-expression-conflict",
+            "configit",
+            "configit.rule.expression",
+            "\"FEATURE_C && FEATURE_D\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-1",
+            CanonicalEntityKind = "configuration-rule"
+        };
+        var outOfRelationshipCandidate = StageFact(
+            "configit-out-of-relationship-candidate",
+            "configit",
+            "configit.rule.identity",
+            "\"OUT-OF-RELATIONSHIP-CANDIDATE\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "configit-rule-outside-pair",
+            CanonicalEntityKind = "configuration-rule",
+            FactRole = EngineeringFactRole.EntityIdentity
+        };
+        var resolution = new WindchillConfigitRelationshipResolutionEvidence(
+            "assumed",
+            ["configit-rule-1"],
+            ["configit-rule-1"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1")
+        {
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
+        resolution = resolution with
+        {
+            TargetEntityIds = ["configit-rule-1", "configit-work-item-305"],
+            CandidateEntityIds = ["configit-rule-1", "configit-work-item-305"]
+        };
+        var factEvidence = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [
+                partNumber,
+                ruleIdentity,
+                ruleExpression,
+                conflictingRuleExpression,
+                productModelDescription,
+                familyCode,
+                workItemIdentity,
+                workItemNativeId,
+                workItemStatus,
+                outOfRelationshipCandidate
+            ])
+        {
+            AuthoritativeEntityIds = ["windchill-part-3874", "configit-rule-1", "configit-work-item-305"],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"The mapped rule expression is unavailable.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factEvidence),
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part 0000003874, what is the Configit rule expression, rule description, product model description, feature description, family code, enabled status, work-item status and native ID?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        Assert.Contains("0000003874", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Configit candidate 2:", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Configit candidate candidate 2", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("FEATURE_A && FEATURE_B", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("FEATURE_C && FEATURE_D", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Rule enabled: not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Rule description: not supplied", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Family code: FAM-2", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Not supplied: Feature description", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Source-native work-item ID: 305", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Configit work item record 305: Work-item status: Gather Intelligence", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Configit product detail record 305", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Configit product detail record MODEL-1: Product-model description: Steering", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("OUT-OF-RELATIONSHIP-CANDIDATE", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("do not establish an individual Windchill Part-to-Configit assignment", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "FEATURE_A && FEATURE_B" &&
+            fact.SourceIds.Count > 0);
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "FEATURE_C && FEATURE_D" &&
+            fact.SourceIds.Count > 0);
+        Assert.Contains(result.Facts, fact =>
+            fact.ExactValue.GetString() == "0000003874" &&
+            fact.SourceIds.Count > 0);
+        var retrievalTrace = Assert.Single(
+            trace.Events,
+            item => item.Event == "retrieval.completed" &&
+                item.Stage == "fact-retrieval");
+        Assert.Equal(
+            "assumed",
+            retrievalTrace.Output!.Value
+                .GetProperty("windchillConfigitResolution")
+                .GetProperty("resolutionState")
+                .GetString());
+        var contextTrace = Assert.Single(trace.Events, item => item.Event == "context.compiled");
+        Assert.Equal(
+            "partial",
+            contextTrace.Output!.Value
+                .GetProperty("windchillConfigitContext")
+                .GetProperty("factCoverage")
+                .GetString());
+    }
+
+    [Fact]
+    public async Task AnswerAsync_PreservesCandidateFactsWhenPartAssignmentClaimIsUnresolved()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var candidateId = StageFact(
+            "codebeamer-id",
+            "codebeamer",
+            "codebeamer.requirement.requirement-id",
+            "\"CRS-1190\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SourceNativeId = "1190",
+            SubjectId = "REQ-123",
+            DisplayLabel = "Requirement ID"
+        };
+        var candidateTitle = StageFact(
+            "codebeamer-title",
+            "codebeamer",
+            "requirement.title",
+            "\"SR-001 Steering Material\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SourceNativeId = "1190",
+            SubjectId = "REQ-123",
+            DisplayLabel = "Title"
+        };
+        var candidateStatus = StageFact(
+            "codebeamer-status",
+            "codebeamer",
+            "requirement.status",
+            "\"New\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SourceNativeId = "1190",
+            SubjectId = "REQ-123",
+            DisplayLabel = "Status"
+        };
+        var candidatePriority = StageFact(
+            "codebeamer-priority",
+            "codebeamer",
+            "codebeamer.requirement.priority",
+            "\"High\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SourceNativeId = "1190",
+            SubjectId = "REQ-123",
+            DisplayLabel = "Priority"
+        };
+        var partRevision = StageFact(
+            "windchill-revision",
+            "windchill",
+            "windchill.part.revision",
+            "\"A\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "PART-1",
+            SubjectId = "PART-1",
+            DisplayLabel = "Revision"
+        };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [candidateId, candidateTitle, candidateStatus, candidatePriority, partRevision])
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipResolution =
+                new WindchillCodebeamerRelationshipResolutionEvidence(
+                    "assumed",
+                    ["CB-REQ-9"],
+                    ["CB-REQ-9"],
+                    "windchill-codebeamer-v2",
+                    "windchill-codebeamer-relationship-resolver-v2")
+        };
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            contextCompiler: new TrackingContextCompiler(),
+            executionTrace: trace,
+            modelContentFactory: _ => JsonSerializer.Serialize(new
+            {
+                schemaVersion = "answer-v2",
+                summary = "CRS-1190 is assigned to the first Windchill Part.",
+                impacts = new[]
+                {
+                    new
+                    {
+                        claimId = "unsupported-assignment",
+                        explanation = "CRS-1190 belongs to PART-1.",
+                        evidenceIds = new[] { "unmatched-evidence" },
+                        sourceIds = new[] { "unmatched-source" }
+                    }
+                },
+                facts = Array.Empty<object>(),
+                applicationContexts = Array.Empty<object>(),
+                sourceEvidence = Array.Empty<object>(),
+                warnings = Array.Empty<string>()
+            }),
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    [
+                        "windchill.part.identity",
+                        "windchill.part.revision",
+                        "windchill.part.lifecycle-state",
+                        "codebeamer.requirement.requirement-id",
+                        "requirement.title",
+                        "requirement.status",
+                        "codebeamer.requirement.priority"
+                    ],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.SubjectImpact],
+                    [
+                        "windchill.part.identity",
+                        "windchill.part.revision",
+                        "windchill.part.lifecycle-state",
+                        "codebeamer.requirement.requirement-id",
+                        "requirement.title",
+                        "requirement.status",
+                        "codebeamer.requirement.priority"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Compare the part's revision and lifecycle state with each requirement's status and priority. State whether the supplied evidence establishes a specific assignment."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Empty(result.Impacts);
+        Assert.Equal(
+            [
+                "codebeamer-id",
+                "codebeamer-priority",
+                "codebeamer-status",
+                "codebeamer-title",
+                "windchill-revision"
+            ],
+            result.Facts.Select(fact => fact.FactId).Order(StringComparer.Ordinal));
+        Assert.Contains("CRS-1190", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("SR-001 Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("status: New", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("priority: High", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Revision: A", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("does not establish an individual", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Lifecycle state: not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Sources, source => source.CitationId == "citation-codebeamer-id");
+        Assert.Contains(result.Sources, source => source.CitationId == "citation-codebeamer-title");
+        var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
+        Assert.True(scopeValidation.Output!.Value.GetProperty("assignmentQuestion").GetBoolean());
+        Assert.False(scopeValidation.Output.Value.GetProperty("candidateListQuestion").GetBoolean());
+        Assert.True(scopeValidation.Output.Value.GetProperty("scopeCaveatRequired").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AnswerAsync_SummarizesConflictingCandidateValuesWithTheirProvenance()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        EngineeringFactEvidence CandidateFact(string factId, string fieldId, string value) =>
+            StageFact(
+                factId,
+                "codebeamer",
+                fieldId,
+                JsonSerializer.Serialize(value),
+                EngineeringFactValueType.Text,
+                observedAt) with
+            {
+                SourceEntityId = "CB-REQ-9",
+                SourceNativeId = "1190",
+                SubjectId = "REQ-123"
+            };
+        var facts = new[]
+        {
+            CandidateFact("title-v1", "requirement.title", "SR-001 Steering Material"),
+            CandidateFact("title-v2", "requirement.title", "SR-001 Steering Assembly"),
+            CandidateFact("status-v1", "requirement.status", "New"),
+            CandidateFact("status-v2", "requirement.status", "Approved")
+        };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            AuthoritativeEntityIds = ["CB-REQ-9"]
+        };
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            contextCompiler: new TrackingContextCompiler(),
+            modelContentFactory: CreateTypedStageAnswer,
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["codebeamer"],
+                    ["requirement.title", "requirement.status"],
+                    [],
+                    "codebeamer-requirement-candidate"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    ["requirement.title", "requirement.status"],
+                    ["codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "If the supplied Codebeamer evidence has conflicting titles or statuses for a candidate, show every value with its own provenance; do not merge or choose one."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(4, result.Facts.Count);
+        Assert.Equal(4, result.Sources.Count);
+        Assert.Contains("SR-001 Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("SR-001 Steering Assembly", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("New", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Approved", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Codebeamer 1190", result.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_SeparatesUriFactsFromFieldWiredCandidateScope()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        EngineeringFactEvidence CandidateFact(string factId, string fieldId, string value) =>
+            StageFact(
+                factId,
+                "codebeamer",
+                fieldId,
+                JsonSerializer.Serialize(value),
+                EngineeringFactValueType.Text,
+                observedAt) with
+            {
+                SourceEntityId = "CB-REQ-9",
+                SourceNativeId = "1190",
+                SubjectId = "REQ-123"
+            };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [
+                CandidateFact("candidate-id", "codebeamer.requirement.requirement-id", "CRS-1190"),
+                CandidateFact("candidate-title", "requirement.title", "SR-001 Steering Material")
+            ])
+        {
+            AuthoritativeEntityIds = ["CB-REQ-9"]
+        };
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            contextCompiler: new TrackingContextCompiler(),
+            modelContent: """{"schemaVersion":"answer-v2","summary":"The available evidence summarizes the candidates.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["codebeamer"],
+                    ["codebeamer.requirement.requirement-id", "requirement.title"],
+                    [],
+                    "codebeamer-requirement-candidate"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    ["codebeamer.requirement.requirement-id", "requirement.title"],
+                    ["codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "If Windchill and Codebeamer URI values are missing or conflict, does that change this field-wired candidate scope? Report the candidates and distinguish ordinary URI facts from relationship evidence."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("CRS-1190", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("SR-001 Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("do not change", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ordinary URI facts", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("individual Windchill Part-to-Codebeamer Requirement assignment", result.Summary, StringComparison.Ordinal);
+        Assert.Equal(2, result.Facts.Count);
+        Assert.Equal(2, result.Sources.Count);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_ListsAllCandidateAttributesAndMarksMissingValues()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        EngineeringFactEvidence CandidateFact(
+            string factId,
+            string entityId,
+            string nativeId,
+            string fieldId,
+            string value) =>
+            StageFact(
+                factId,
+                "codebeamer",
+                fieldId,
+                JsonSerializer.Serialize(value),
+                EngineeringFactValueType.Text,
+                observedAt) with
+            {
+                SourceEntityId = entityId,
+                SourceNativeId = nativeId,
+                SubjectId = "REQ-123"
+            };
+        var fields = new[]
+        {
+            "requirement.native-id",
+            "requirement.title",
+            "requirement.status",
+            "requirement.description",
+            "codebeamer.requirement.priority",
+            "codebeamer.requirement.requirement-id",
+            "codebeamer.requirement.version",
+            "codebeamer.requirement.project-id",
+            "codebeamer.requirement.project-name",
+            "codebeamer.requirement.tracker-id",
+            "codebeamer.requirement.tracker-name",
+            "codebeamer.requirement.catalog-revision",
+            "codebeamer.requirement.catalog-status",
+            "codebeamer.requirement.categories",
+            "codebeamer.requirement.child-names",
+            "codebeamer.requirement.severities",
+            "codebeamer.requirement.source-execution-id",
+            "codebeamer.requirement.stale"
+        };
+        var facts = new[]
+        {
+            CandidateFact("cb-1190-id", "CB-1190", "1190", "codebeamer.requirement.requirement-id", "CRS-1190"),
+            CandidateFact("cb-1190-native", "CB-1190", "1190", "requirement.native-id", "1190"),
+            CandidateFact("cb-1190-title", "CB-1190", "1190", "requirement.title", "SR-001 Steering Material"),
+            CandidateFact("cb-1190-status", "CB-1190", "1190", "requirement.status", "New"),
+            CandidateFact("cb-1190-priority", "CB-1190", "1190", "codebeamer.requirement.priority", "Should have"),
+            CandidateFact("cb-1190-version", "CB-1190", "1190", "codebeamer.requirement.version", "1.0"),
+            CandidateFact("cb-1190-project", "CB-1190", "1190", "codebeamer.requirement.project-name", "Steering Requirements"),
+            CandidateFact("cb-1190-tracker", "CB-1190", "1190", "codebeamer.requirement.tracker-name", "Customer Requirement Specifications"),
+            CandidateFact("cb-1190-category", "CB-1190", "1190", "codebeamer.requirement.categories", "Steering"),
+            CandidateFact("cb-1190-severity", "CB-1190", "1190", "codebeamer.requirement.severities", "High"),
+            CandidateFact("cb-1190-stale", "CB-1190", "1190", "codebeamer.requirement.stale", "false"),
+            CandidateFact("cb-1191-id", "CB-1191", "1191", "codebeamer.requirement.requirement-id", "CRS-1191"),
+            CandidateFact("cb-1191-native", "CB-1191", "1191", "requirement.native-id", "1191"),
+            CandidateFact("cb-1191-title", "CB-1191", "1191", "requirement.title", "SR-002 Steering Dimensions")
+        };
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            AuthoritativeEntityIds = ["CB-1190", "CB-1191"]
+        };
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            contextCompiler: new TrackingContextCompiler(),
+            modelContent: """{"schemaVersion":"answer-v2","summary":"The available evidence summarizes the candidates.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["codebeamer"],
+                    fields,
+                    [],
+                    "codebeamer-requirement-candidate"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    fields,
+                    ["codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Give a complete evidence-based account of all supplied Codebeamer Requirement candidates and their available attributes—including project, tracker, category, severity, version, and stale status. Preserve exact values and provenance, and state the assumed-scope limitations."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("CRS-1190", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("SR-001 Steering Material", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Steering Requirements", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Customer Requirement Specifications", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Steering", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("High", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("1.0", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("false", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("not supplied", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("assumed field-wiring scope", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(facts.Length, result.Facts.Count);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_PreservesInvestigationWideCodebeamerCandidatesWhenPartResolutionIsUnresolved()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var candidateTitle = StageFact(
+            "codebeamer-title",
+            "codebeamer",
+            "requirement.title",
+            "\"SR-001 Steering Material\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            SubjectId = "REQ-123"
+        };
+        var unresolved = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "unresolved",
+            [],
+            ["CB-REQ-9"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [candidateTitle])
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipResolution = unresolved
+        };
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            modelContentFactory: CreateTypedStageAnswer,
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    ["requirement.title"],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    [
+                        "windchill.part.identity",
+                        "windchill.part.native-id",
+                        "windchill.part.number",
+                        "requirement.native-id",
+                        "requirement.title",
+                        "requirement.status",
+                        "requirement.description",
+                        "codebeamer.requirement.priority",
+                        "codebeamer.requirement.requirement-id",
+                        "codebeamer.requirement.version",
+                        "codebeamer.requirement.project-id",
+                        "codebeamer.requirement.project-name",
+                        "codebeamer.requirement.tracker-id",
+                        "codebeamer.requirement.tracker-name",
+                        "codebeamer.requirement.catalog-revision",
+                        "codebeamer.requirement.catalog-status",
+                        "codebeamer.requirement.categories",
+                        "codebeamer.requirement.child-names",
+                        "codebeamer.requirement.severities",
+                        "codebeamer.requirement.source-execution-id",
+                        "codebeamer.requirement.stale"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part OR:wt.part.WTPart:1717121, are Codebeamer Requirement candidates available in this investigation? State whether any per-Part links are proven."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains(result.Facts, fact => fact.FactId == "codebeamer-title");
+        Assert.Contains(
+            "does not establish an individual Windchill Part-to-Codebeamer Requirement assignment",
+            result.Summary,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("URI", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("corresponds to", result.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotBroadenRetrievalWhenCodebeamerRelationshipIsUnresolved()
+    {
+        var unresolved = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "unresolved",
+            [],
+            ["CB-REQ-9"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(
+                result: new FactEvidenceRetrievalResult(
+                    "investigation-1",
+                    1,
+                    "source-v1",
+                    "ontology-v1",
+                    "decision-1",
+                    "request-1",
+                    "trace-1",
+                    [])
+                {
+                    WindchillCodebeamerRelationshipResolution = unresolved
+                }),
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["REQ-123"],
+                    ["windchill", "codebeamer"],
+                    ["requirement.title"],
+                    ["PART-1"],
+                    "windchill-codebeamer-requirement"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    [
+                        "windchill.part.identity",
+                        "windchill.part.native-id",
+                        "windchill.part.number",
+                        "requirement.native-id",
+                        "requirement.title",
+                        "requirement.status",
+                        "requirement.description",
+                        "codebeamer.requirement.priority",
+                        "codebeamer.requirement.requirement-id",
+                        "codebeamer.requirement.version",
+                        "codebeamer.requirement.project-id",
+                        "codebeamer.requirement.project-name",
+                        "codebeamer.requirement.tracker-id",
+                        "codebeamer.requirement.tracker-name",
+                        "codebeamer.requirement.catalog-revision",
+                        "codebeamer.requirement.catalog-status",
+                        "codebeamer.requirement.categories",
+                        "codebeamer.requirement.child-names",
+                        "codebeamer.requirement.severities",
+                        "codebeamer.requirement.source-execution-id",
+                        "codebeamer.requirement.stale"
+                    ],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "Which Codebeamer requirement is linked to Windchill Part PART-1?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.True(compiler.LastResult?.NarrowWorkloadSatisfied);
+        Assert.Contains("No Codebeamer Requirement candidates", result.Summary, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+    }
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotAbstainForNonPairDualApplicationWorkload()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var partIdentity = StageFact(
+            "windchill-part-identity",
+            "windchill",
+            "windchill.part.identity",
+            "\"PART-1\"",
+            EngineeringFactValueType.Identifier,
+            observedAt) with
+        {
+            SourceEntityId = "PART-1",
+            CanonicalEntityKind = "Part"
+        };
+        var requirementPriority = StageFact(
+            "codebeamer-priority",
+            "codebeamer",
+            "codebeamer.requirement.priority",
+            "\"High\"",
+            EngineeringFactValueType.Text,
+            observedAt) with
+        {
+            SourceEntityId = "CB-REQ-9",
+            CanonicalEntityKind = "requirement"
+        };
+        var notApplicable = new WindchillCodebeamerRelationshipResolutionEvidence(
+            "not-applicable",
+            [],
+            [],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [partIdentity, requirementPriority])
+        {
+            AuthoritativeEntityIds = ["PART-1", "CB-REQ-9"],
+            WindchillCodebeamerRelationshipResolution = notApplicable
+        };
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            contextCompiler: compiler,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
+            modelContentFactory: CreateTypedStageAnswer,
+            scopePlanTransform: scope => scope with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    ["PART-1", "CB-REQ-9"],
+                    ["windchill", "codebeamer"],
+                    ["windchill.part.identity", "codebeamer.requirement.priority"],
+                    ["PART-1"],
+                    "unrelated-dual-application-facts"),
+                WorkloadPlan = new QuestionWorkloadPlan(
+                    [QuestionWorkloadCategory.ExactStructuredFact],
+                    ["windchill.part.identity", "codebeamer.requirement.priority"],
+                    ["windchill", "codebeamer"],
+                    [],
+                    [],
+                    false)
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What are the Windchill Part identity and Codebeamer Requirement priority?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains(
+            compiler.LastResult!.Package!.EngineeringFacts,
+            fact => fact.FactId == "codebeamer-priority");
+        Assert.Null(compiler.LastResult.Package.WindchillCodebeamerRelationshipContext);
     }
 
     [Fact]
@@ -2001,6 +4118,8 @@ public sealed class ImpactAnswerServiceTests
         var trace = new RecordingExecutionTrace();
         var compiler = new TrackingContextCompiler();
         var fixture = new Fixture(
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"The requested facts, participation, and source passage are available.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
             contextCompiler: compiler,
             sourceEvidenceRetriever: sourceRetriever,
             factEvidenceRetriever: factRetriever,
@@ -2438,6 +4557,36 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_AbstainsWhenRelationshipClaimHasNoAcceptedClaimEvidence()
+    {
+        const string modelContent =
+            """{"schemaVersion":"answer-v2","summary":"Change Notice 00042 caused SAP movement 4900000311.","impacts":[{"claimId":"relationship:unsupported-change-movement","explanation":"Change Notice 00042 caused SAP movement 4900000311.","evidenceIds":["SYNTH-EVIDENCE-001"],"sourceIds":["SYNTH-PASSAGE-001"]}],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""";
+        var fixture = new Fixture(
+            evidence: EmptyEvidence(),
+            modelContent: modelContent,
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(
+            [
+                SourcePassage(
+                    "SYNTH-PASSAGE-001",
+                    "SAP movement 4900000311 is recorded in the source system.")
+            ]));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Did Windchill Change Notice 00042 cause SAP material movement 4900000311?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Empty(result.Impacts);
+        Assert.Empty(result.Sources);
+        Assert.Contains("could not be verified", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Issues, issue => issue.Code == "unresolved-answer-evidence");
+    }
+
+    [Fact]
     public async Task AnswerAsync_AddsCitedRequirementDetailWithoutChangingPlmImpactClaims()
     {
         const string plmOnlyContent =
@@ -2668,7 +4817,7 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
-    public async Task AnswerAsync_DoesNotDropAggregatedCandidateThroughAnswerValidation()
+    public async Task AnswerAsync_AbstainsWhenAggregatedImpactHasNoAcceptedEvidence()
     {
         const string modelContent =
             """{"schemaVersion":"answer-v1","summary":"REQ-999 is affected.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["missing-evidence"],"sourceIds":["missing-source"]}],"warnings":["unsupported"]}""";
@@ -2677,9 +4826,10 @@ public sealed class ImpactAnswerServiceTests
         var result = await fixture.Service.AnswerAsync(
             Request(), Authorization(), RequestContext(), CancellationToken.None);
 
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        Assert.Equal("REQ-999 is affected.", result.Summary);
-        Assert.Empty(result.Issues);
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Empty(result.Impacts);
+        Assert.Contains("could not be verified", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Issues, issue => issue.Code == "unresolved-answer-evidence");
     }
 
     [Fact]
@@ -3129,6 +5279,25 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_ExplainsMissingCrossApplicationMappingWhenEvidenceIsEmpty()
+    {
+        var fixture = new Fixture(evidence: EmptyEvidence());
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            "Which SAP material is explicitly mapped to Windchill Part OR:wt.part.WTPart:1717121?");
+
+        var result = await fixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Contains("available Windchill/SAP identity fields or shared preferredProductId", result.Summary, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+    [Fact]
     public async Task AnswerAsync_RejectsMalformedModelJson()
     {
         var fixture = new Fixture(modelContent: "{not-json");
@@ -3177,6 +5346,175 @@ public sealed class ImpactAnswerServiceTests
 
     private static ImpactAnswerRequest Request() =>
         new("investigation-1", "What impacts if REQ-123 changes?", "conversation-1");
+
+    private static (
+        Fixture Fixture,
+        RecordingExecutionTrace Trace,
+        FakeFactEvidenceRetriever Retriever) CreateWindchillCodebeamerTraceFixture(
+            string question,
+            bool includeFacts = true,
+            Exception? modelFailure = null,
+            bool conflictingWindchillFacts = false,
+            bool includeWindchillAttributes = false,
+            bool includePassage = false,
+            string? modelContent = null)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        EngineeringFactEvidence[] facts = includeFacts
+            ?
+            [
+                StageFact(
+                    "RAW-CANDIDATE-ID-WC-1",
+                    "windchill",
+                    "windchill.part.identity",
+                    "\"RAW-FACT-VALUE-WC-1\"",
+                    EngineeringFactValueType.Identifier,
+                    observedAt) with
+                {
+                    SourceEntityId = "RAW-RECORD-ID-WC-1",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-WC-1"],
+                    CitationIds = ["RAW-CITATION-ID-WC-1"]
+                },
+                StageFact(
+                    "RAW-CANDIDATE-ID-WC-2",
+                    "windchill",
+                    "windchill.part.identity",
+                    "\"RAW-FACT-VALUE-WC-2\"",
+                    EngineeringFactValueType.Identifier,
+                    observedAt) with
+                {
+                    SourceEntityId = conflictingWindchillFacts
+                        ? "RAW-RECORD-ID-WC-1"
+                        : "RAW-RECORD-ID-WC-2",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-WC-2"],
+                    CitationIds = ["RAW-CITATION-ID-WC-2"]
+                },
+                StageFact(
+                    "RAW-CANDIDATE-ID-CB-1",
+                    "codebeamer",
+                    "codebeamer.requirement.requirement-id",
+                    "\"RAW-FACT-VALUE-CB-1\"",
+                    EngineeringFactValueType.Identifier,
+                    observedAt) with
+                {
+                    SourceEntityId = "RAW-RECORD-ID-CB-1",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-CB-1"],
+                    CitationIds = ["RAW-CITATION-ID-CB-1"]
+                },
+                StageFact(
+                    "RAW-CANDIDATE-ID-CB-2",
+                    "codebeamer",
+                    "requirement.title",
+                    "\"RAW-FACT-VALUE-CB-2\"",
+                    EngineeringFactValueType.Text,
+                    observedAt) with
+                {
+                    SourceEntityId = "RAW-RECORD-ID-CB-2",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-CB-2"],
+                    CitationIds = ["RAW-CITATION-ID-CB-2"]
+                }
+            ]
+            : [];
+        if (includeFacts && includeWindchillAttributes)
+        {
+            facts = facts.Concat(
+            [
+                StageFact(
+                    "RAW-WINDCHILL-PART-NUMBER",
+                    "windchill",
+                    "windchill.part.number",
+                    "\"0000003874\"",
+                    EngineeringFactValueType.Identifier,
+                    observedAt) with
+                {
+                    SourceEntityId = "RAW-RECORD-ID-WC-1",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-WC-NUMBER"],
+                    CitationIds = ["citation-RAW-WINDCHILL-PART-NUMBER"],
+                    CanonicalEntityKind = "Part"
+                },
+                StageFact(
+                    "RAW-WINDCHILL-PART-REVISION",
+                    "windchill",
+                    "windchill.part.revision",
+                    "\"A\"",
+                    EngineeringFactValueType.Text,
+                    observedAt) with
+                {
+                    SourceEntityId = "RAW-RECORD-ID-WC-1",
+                    EvidenceIds = ["RAW-EVIDENCE-ID-WC-REVISION"],
+                    CitationIds = ["citation-RAW-WINDCHILL-PART-REVISION"],
+                    CanonicalEntityKind = "Part"
+                }
+            ]).ToArray();
+        }
+        facts = facts
+            .Select(fact => fact with { SubjectId = fact.SourceEntityId })
+            .ToArray();
+        var retriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            AuthoritativeEntityIds = facts
+                .Select(fact => fact.SourceEntityId)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray()
+        });
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            modelContent: modelContent,
+            factEvidenceRetriever: retriever,
+            sourceEvidenceRetriever: includePassage
+                ? new FakeSourceEvidenceRetriever(
+                    [SourcePassage("SYNTH-PASSAGE-RAW", "RAW-EVIDENCE-PASSAGE-SECRET")])
+                : null,
+            modelFailure: modelFailure,
+            executionTrace: trace);
+        return (fixture, trace, retriever);
+    }
+
+    private static void AssertFactCount(
+        JsonElement output,
+        string application,
+        string fieldId,
+        int expectedCount)
+    {
+        var count = Assert.Single(
+            output.GetProperty("factsByApplicationAndField").EnumerateArray(),
+            item =>
+                string.Equals(
+                    item.GetProperty("sourceApplication").GetString(),
+                    application,
+                    StringComparison.OrdinalIgnoreCase) &&
+                item.GetProperty("fieldId").GetString() == fieldId);
+        Assert.Equal(expectedCount, count.GetProperty("factCount").GetInt32());
+    }
+
+    private static void AssertContextCount(
+        JsonElement output,
+        string application,
+        string kind,
+        string reasonCode,
+        int included,
+        int omitted)
+    {
+        var count = Assert.Single(
+            output.GetProperty("contextCandidateCountsByApplicationKindAndReason").EnumerateArray(),
+            item =>
+                string.Equals(
+                    item.GetProperty("sourceApplication").GetString(),
+                    application,
+                    StringComparison.OrdinalIgnoreCase) &&
+                item.GetProperty("kind").GetString() == kind &&
+                item.GetProperty("reasonCode").GetString() == reasonCode);
+        Assert.Equal(included, count.GetProperty("includedCount").GetInt32());
+        Assert.Equal(omitted, count.GetProperty("omissionCount").GetInt32());
+    }
 
     [Theory]
     [InlineData(AnswerDisposition.Answer)]
@@ -3469,6 +5807,33 @@ public sealed class ImpactAnswerServiceTests
         }
     }
 
+    private sealed class RelationshipContextOmittingCompiler(IContextCompiler inner) : IContextCompiler
+    {
+        public ContextCompilationResult Compile(ContextCompilationInput input)
+        {
+            var result = inner.Compile(input);
+            if (result.Package is not { } package)
+                return result;
+
+            var packageWithoutRelationshipContext = package with { RelationshipContext = null };
+            var approvedPlan = result.ApprovedPlan is { } plan
+                ? plan with
+                {
+                    Ledger = packageWithoutRelationshipContext,
+                    Stages = plan.Stages.Select(stage => stage with
+                    {
+                        Package = stage.Package with { RelationshipContext = null }
+                    }).ToArray()
+                }
+                : null;
+            return result with
+            {
+                Package = packageWithoutRelationshipContext,
+                ApprovedPlan = approvedPlan
+            };
+        }
+    }
+
     private sealed class DeniedContextCompiler : IContextCompiler
     {
         public ContextCompilationResult Compile(ContextCompilationInput input) =>
@@ -3504,7 +5869,8 @@ public sealed class ImpactAnswerServiceTests
             ImpactAnswerRequest request,
             PromptBundle prompt,
             string? tokenizerModelName = null,
-            IReadOnlyList<FewShotPromptExample>? examples = null) => 0;
+            IReadOnlyList<FewShotPromptExample>? examples = null,
+            bool includeRelationshipGuidance = false) => 0;
 
         public ModelRequest Assemble(
             ImpactAnswerRequest request,
@@ -3546,8 +5912,14 @@ public sealed class ImpactAnswerServiceTests
             ImpactAnswerRequest request,
             PromptBundle prompt,
             string? tokenizerModelName = null,
-            IReadOnlyList<FewShotPromptExample>? examples = null) =>
-            _inner.EstimateFixedPromptTokens(request, prompt, tokenizerModelName, examples);
+            IReadOnlyList<FewShotPromptExample>? examples = null,
+            bool includeRelationshipGuidance = false) =>
+            _inner.EstimateFixedPromptTokens(
+                request,
+                prompt,
+                tokenizerModelName,
+                examples,
+                includeRelationshipGuidance);
 
         public ModelRequest Assemble(
             ImpactAnswerRequest request,

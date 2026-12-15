@@ -7,7 +7,11 @@ namespace Lattice.AI.Runtime.QuestionUnderstanding;
 public sealed class QuestionInterpreter : IQuestionInterpreter
 {
     private static readonly Regex ExplicitIdentifier = new(
-        @"(?<![A-Z0-9_-])(?:REQ|R)-\d+(?![A-Z0-9_-])",
+        @"(?<![A-Z0-9_-])(?:(?:REQ|R)-\d+|OR:wt\.part\.WTPart:\d+)(?![A-Z0-9_-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ExplicitWindchillPartNumber = new(
+        @"\b(?:windchill\s+)?part(?:\s+number)?\s*(?:#\s*)?`?(?<identifier>\d+)`?\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex ImpactIntent = new(
@@ -25,8 +29,21 @@ public sealed class QuestionInterpreter : IQuestionInterpreter
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(requestContext);
 
-        var matches = ExplicitIdentifier.Matches(request.Question ?? string.Empty)
+        var question = request.Question ?? string.Empty;
+        var matches = ExplicitIdentifier.Matches(question)
             .Select(match => match.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var explicitIdentifiers = matches
+            .Concat(ExplicitWindchillPartNumber.Matches(question)
+                .Select(match => match.Groups["identifier"].Value))
+            .ToList();
+        if (FactFieldNeedResolver.IsWindchillConfigitRelationshipQuestion(question) &&
+            FactFieldNeedResolver.ExtractBareNumericPartNumberReference(question) is { } partNumber)
+        {
+            explicitIdentifiers.Add(partNumber);
+        }
+        var distinctExplicitIdentifiers = explicitIdentifiers
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var clarificationReasons = new List<string>();
@@ -35,7 +52,6 @@ public sealed class QuestionInterpreter : IQuestionInterpreter
             clarificationReasons.Add("An active investigation is required.");
         }
 
-        var question = request.Question ?? string.Empty;
         var hasImpactIntent = ImpactIntent.IsMatch(question) || ConditionalChangeIntent.IsMatch(question);
         if (hasImpactIntent && matches.Length > 1)
         {
@@ -51,6 +67,7 @@ public sealed class QuestionInterpreter : IQuestionInterpreter
             null,
             clarificationReasons)
         {
+            ExplicitIdentifiers = Array.AsReadOnly(distinctExplicitIdentifiers),
             RequestedFactFieldIds = FactFieldNeedResolver.ResolveFieldIds(
                 question,
                 requestedSourceApplications),

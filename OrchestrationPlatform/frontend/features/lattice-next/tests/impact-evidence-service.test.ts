@@ -219,6 +219,22 @@ const snapshot = {
   },
 } as unknown as InvestigationSnapshot;
 
+function snapshotWithGraphEntities(
+  entities: InvestigationKnowledgeGraph["entities"],
+): InvestigationSnapshot {
+  const canonicalValue = snapshot.canonical?.value as Record<string, unknown>;
+  return {
+    ...snapshot,
+    canonical: {
+      ...snapshot.canonical,
+      value: {
+        ...canonicalValue,
+        knowledgeGraph: { ...graph, entities },
+      },
+    },
+  } as InvestigationSnapshot;
+}
+
 describe("private PLM impact evidence service", () => {
   it("resolves exact canonical/native IDs only inside the requested investigation", async () => {
     const loadSnapshot = vi.fn(async (_id: string) => snapshot);
@@ -232,6 +248,43 @@ describe("private PLM impact evidence service", () => {
     expect(result.entity?.canonicalId).toBe("part-canonical-1");
     expect(result.requestId).toBe(authorization.requestId);
     expect(result.traceId).toBe(authorization.traceId);
+  });
+
+  it("uses a Windchill WTPart OID to resolve its source representation instead of same-ID projections", async () => {
+    const nativeId = "OR:wt.part.WTPart:1717121";
+    const entities: InvestigationKnowledgeGraph["entities"] = [
+      { ...graph.entities[0], id: "subject:steering", kind: "source-representation", nativeId },
+      { ...graph.entities[0], id: "windchill:revision:1717121", kind: "change-task", nativeId },
+      { ...graph.entities[0], id: "windchill:attribute:1717121", kind: "physical-attribute", nativeId },
+      { ...graph.entities[0], id: "windchill:context:1717121", kind: "product-context", nativeId },
+    ];
+    const service = createImpactEvidenceService(
+      async () => snapshotWithGraphEntities(entities),
+      (value) => value,
+    );
+
+    const result = await service.resolveEntity("investigation-1", nativeId, authorization);
+
+    expect(result.disposition).toBe("Resolved");
+    expect(result.entity?.canonicalId).toBe("subject:steering");
+    expect(result.entity?.entityType).toBe("source-representation");
+  });
+
+  it("does not resolve a Windchill WTPart OID to a projection when its part is absent", async () => {
+    const nativeId = "OR:wt.part.WTPart:1717121";
+    const entities: InvestigationKnowledgeGraph["entities"] = [
+      { ...graph.entities[0], id: "windchill:attribute:1717121", kind: "physical-attribute", nativeId },
+      { ...graph.entities[0], id: "windchill:context:1717121", kind: "product-context", nativeId },
+    ];
+    const service = createImpactEvidenceService(
+      async () => snapshotWithGraphEntities(entities),
+      (value) => value,
+    );
+
+    const result = await service.resolveEntity("investigation-1", nativeId, authorization);
+
+    expect(result.disposition).toBe("Unresolved");
+    expect(result.candidateIds).toEqual([]);
   });
 
   it("returns existing path/chain IDs, provenance, source version, and ontology version unchanged", async () => {

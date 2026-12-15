@@ -49,6 +49,8 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const platformRoute =
     latticeRoute ||
     pathname.startsWith("/bom-comparison");
+  // Temporarily suppress the shared navigation without removing its markup.
+  const showPlatformNavigation = false;
   const [collapsed, setCollapsed] = useState(false),
     [mobile, setMobile] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -90,7 +92,10 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         Skip to content
       </a>
       <div className="flex min-h-screen">
+        {/* Keep the sidebar markup intact for re-enabling later. */}
         <aside
+          hidden={!showPlatformNavigation}
+          aria-hidden={!showPlatformNavigation}
           className={`fixed inset-y-0 left-0 z-[300] hidden border-r transition-[width] duration-200 lg:flex lg:flex-col ${latticeRoute ? "border-[var(--lattice-border)] bg-[var(--lattice-surface)]" : "border-slate-200 bg-white dark:border-slate-800 dark:bg-[#080d18]"} ${collapsed ? "w-[72px]" : "w-[248px]"}`}
           aria-label="Platform navigation"
         >
@@ -102,7 +107,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
             brandFocus={brandFocus}
           />
         </aside>
-        {mobile ? (
+        {showPlatformNavigation && mobile ? (
           <div className="fixed inset-0 z-[500] lg:hidden">
             <button
               aria-label="Close navigation"
@@ -128,17 +133,19 @@ export function PlatformShell({ children }: { children: ReactNode }) {
           </div>
         ) : null}
         <div
-          className={`min-w-0 flex-1 transition-[padding] duration-200 ${collapsed ? "lg:pl-[72px]" : "lg:pl-[248px]"}`}
+          className={`min-w-0 flex-1 transition-[padding] duration-200 ${showPlatformNavigation ? (collapsed ? "lg:pl-[72px]" : "lg:pl-[248px]") : ""}`}
         >
           <header className={`sticky top-0 z-[250] flex min-h-16 items-center justify-between gap-4 border-b px-4 py-2 backdrop-blur-xl sm:px-6 ${latticeRoute ? "border-[var(--lattice-border)] bg-[var(--lattice-surface)]" : "border-slate-200 bg-white/95 dark:border-slate-800 dark:bg-[#080d18]/95"}`}>
             <div className="flex min-w-0 items-center gap-3">
-              <button
-                onClick={() => setMobile(true)}
-                aria-label="Open navigation"
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border lg:hidden ${latticeRoute ? "border-[var(--lattice-border)]" : "border-slate-200 dark:border-slate-700"} ${brandFocus}`}
-              >
-                <IconMenu2 className="h-5 w-5" />
-              </button>
+              {showPlatformNavigation ? (
+                <button
+                  onClick={() => setMobile(true)}
+                  aria-label="Open navigation"
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border lg:hidden ${latticeRoute ? "border-[var(--lattice-border)]" : "border-slate-200 dark:border-slate-700"} ${brandFocus}`}
+                >
+                  <IconMenu2 className="h-5 w-5" />
+                </button>
+              ) : null}
               <div className="min-w-0">
                 <nav
                   aria-label="Breadcrumb"

@@ -56,7 +56,8 @@ const completenessFor = (source?: SourceRecord): GenericFactV1["completeness"] =
   source?.status === "partial" ? "partial" : "unknown";
 
 const nativeIdFor = (entity: IntelligenceEntity): string | undefined => {
-  const raw = entity.properties["codebeamer.itemId"]?.sourceValue;
+  const raw = entity.properties["codebeamer.itemId"]?.sourceValue ??
+    entity.provenance.nativeId;
   return typeof raw === "string" || typeof raw === "number" ? String(raw) : undefined;
 };
 
@@ -131,7 +132,7 @@ const toFact = (
     : evidence.map((item) => item.id);
   const citedEvidence = evidence.filter((item) => requestedCitationIds.includes(item.id));
   const citationIds = [...new Set(citedEvidence.map((item) => item.id))];
-  const rawNativeId = nativeIdFor(entity);
+  const rawNativeId = property.sourceProvenance?.nativeId ?? nativeIdFor(entity);
   const value = property.sourceValue;
   const sourceProvenance = property.sourceProvenance ?? entity.provenance;
   const sourceScope = property.sourceScope;

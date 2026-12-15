@@ -1,8 +1,8 @@
 import type {IntelligenceEntity,IntelligenceProperty} from "../../../contracts/intelligence-v1";
 type Application="windchill"|"sap"|"configit"|"codebeamer";
 const allowedPaths:Record<Application,ReadonlySet<string>>={
-	windchill:new Set(["esiMaterialNumber","enterpriseIdentity","partNumber","productContextId","windchillResourceUri"]),
-	sap:new Set(["materialNumber","enterpriseIdentity","productContextId"]),
+	windchill:new Set(["esiMaterialNumber","enterpriseIdentity","partNumber","preferredProductId","productContextId","windchillResourceUri"]),
+	sap:new Set(["materialNumber","enterpriseIdentity","preferredProductId","productContextId"]),
 	configit:new Set(["plmComponentReferences","productContextId","sapMaterialReferences","materialMembership","productModelCode"]),
 	codebeamer:new Set(["oslcTraceLinkTargetUris","externalReferences","configitModelCode","productContextId"]),
 };
