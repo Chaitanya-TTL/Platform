@@ -23,6 +23,10 @@ internal static class FactFieldNeedResolver
         @"\bSAP\s+materials?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bWindchill\s+parts?\b|\bWindchill\s+parts?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bSAP\s+materials?\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
+    private static readonly Regex ExplicitTargetRootedWindchillConfigitRelationship = new(
+        @"\bFor\s+Configit\s+Work\s+Items?\b.*\b(?:which\s+)?Windchill\s+Parts?\b.*\blinked\s+to\s+it\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
     private static readonly Regex NumericPartNumberReference = new(
         @"\bfor\s+`?(?<identifier>\d{6,})`?(?!\d)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -424,6 +428,9 @@ internal static class FactFieldNeedResolver
             resolvedFieldIds = resolvedFieldIds
                 .Concat(WindchillConfigitDefaultFieldIds)
                 .Concat(configitIdentityFieldIds)
+                .Concat(IsExplicitTargetRootedWindchillConfigitRelationship(question)
+                    ? ["configit.work-item.native-id"]
+                    : [])
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
         }
@@ -878,8 +885,16 @@ internal static class FactFieldNeedResolver
             CreateFieldAliasPattern(alias),
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static bool IsExplicitTargetRootedWindchillConfigitRelationship(string question) =>
+        ExplicitTargetRootedWindchillConfigitRelationship.IsMatch(question);
+
     internal static bool IsWindchillConfigitRelationshipQuestion(string question)
     {
+        if (IsExplicitTargetRootedWindchillConfigitRelationship(question))
+        {
+            return true;
+        }
+
         var configitFields = Registry.Fields
             .Where(field => string.Equals(
                 field.SourceApplication,

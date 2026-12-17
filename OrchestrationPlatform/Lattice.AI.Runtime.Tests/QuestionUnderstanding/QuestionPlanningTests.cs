@@ -126,6 +126,41 @@ public sealed class QuestionPlanningTests
         }
     }
 
+    [Theory]
+    [InlineData(
+        "For SAP Material M-200, which Windchill Part is linked to it?",
+        "windchill,sap",
+        "windchill.part.identity,sap.material.material-number")]
+    [InlineData(
+        "For Configit Work Item 305, which Windchill Part is linked to it?",
+        "windchill,configit",
+        "windchill.part.identity,configit.work-item.native-id")]
+    [InlineData(
+        "For Codebeamer Requirement 1190, which Windchill Part is linked to it?",
+        "windchill,codebeamer",
+        "windchill.part.identity,codebeamer.requirement.requirement-id,requirement.native-id")]
+    public void Interpret_PlansTargetRootedWindchillPairRequests(
+        string question,
+        string applicationsCsv,
+        string fieldIdsCsv)
+    {
+        var expectedApplications = applicationsCsv.Split(',');
+        var expectedFieldIds = fieldIdsCsv.Split(',');
+
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Equal(
+            expectedApplications.Order(StringComparer.OrdinalIgnoreCase),
+            workload.SourceApplications.Order(StringComparer.OrdinalIgnoreCase));
+        foreach (var fieldId in expectedFieldIds)
+        {
+            Assert.Contains(fieldId, workload.FieldIds);
+        }
+    }
+
     [Fact]
     public void ResolveFieldIds_DoesNotAddPairDefaultsToAllApplicationRequests()
     {
