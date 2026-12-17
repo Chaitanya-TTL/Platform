@@ -53,7 +53,11 @@ export function adaptGovernedOntologyEvidence(
   const matches: GovernedOntologyEvidenceMatch[] = [];
 
   for (const relationship of plmBrain.relationships) {
-    if (relationship.type !== definition.forward.type) continue;
+    const matchesDefinitionForwardType = relationship.type === definition.forward.type;
+    const matchesGovernedSapAlias =
+      definition.id === "WC_PART_TO_SAP_MATERIAL" &&
+      relationship.type === "operationally-represented-as";
+    if (!matchesDefinitionForwardType && !matchesGovernedSapAlias) continue;
     if (relationship.status !== "confirmed" || relationship.strength !== "strong") continue;
 
     const handshake = evidenceById.get(relationship.evidenceId);

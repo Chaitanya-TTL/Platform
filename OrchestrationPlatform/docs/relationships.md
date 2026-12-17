@@ -122,6 +122,11 @@ of record-resolution confidence. Exact identity fields, an exact shared
 `preferredProductId`, or high-confidence fuzzy matching may locate a target
 Material, but do not determine whether the business relationship exists.
 
+For the governed `WC_PART_TO_SAP_MATERIAL` crosswalk only, the ontology
+adapter accepts the governed PLM Brain relationship type
+`operationally-represented-as` while continuing to expose the ontology
+display semantics `represents-same-product` (`same-product-as` inversely).
+
 ```lattice-relationship-ontology
 {
   "schemaVersion": "1.0",

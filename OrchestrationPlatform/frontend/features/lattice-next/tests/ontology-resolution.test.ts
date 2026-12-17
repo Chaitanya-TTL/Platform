@@ -7,14 +7,16 @@ describe("Sprint 1A.5 governed ontology evidence", () => {
     expect(graph?.resolvedRelationships).toHaveLength(3);
     expect(graph?.resolvedRelationships.map((relationship) => relationship.forwardType).sort()).toEqual([
       "configured-by",
-      "operationally-represented-as",
+      "represents-same-product",
       "specified-by",
     ]);
   });
 
   it("retains reversible handshake provenance on adapted evidence", () => {
     const relationships = buildSprint1A5GoldenInvestigation().knowledgeGraph?.resolvedRelationships ?? [];
-    const sapMaterial = relationships.find((relationship) => relationship.forwardType === "operationally-represented-as");
+    const sapMaterial = relationships.find((relationship) =>
+      relationship.evidence.some((item) => item.mappingId === "MAP-WC-SAP-001"),
+    );
     expect(sapMaterial?.evidence).toHaveLength(2);
     expect(sapMaterial?.evidence.every((item) =>
       item.mappingId === "MAP-WC-SAP-001" &&
