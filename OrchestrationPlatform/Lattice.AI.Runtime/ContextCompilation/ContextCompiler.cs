@@ -1774,6 +1774,7 @@ public sealed class ContextCompiler : IContextCompiler
                     mapping.AuthorizationDecisionId,
                     mapping.RequestId,
                     mapping.TraceId,
+                    input.Subject,
                     resolution.TargetEntityIds,
                     "WC_CODEBEAMER_PART_REQUIREMENT",
                     "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
@@ -1781,7 +1782,8 @@ public sealed class ContextCompiler : IContextCompiler
                     "codebeamer",
                     "windchill-codebeamer-v2",
                     resolution.CatalogVersion,
-                    resolution.ResolverVersion))
+                    resolution.ResolverVersion,
+                    trimmedExactValues: true))
             .ToArray();
     }
 
@@ -1887,6 +1889,7 @@ public sealed class ContextCompiler : IContextCompiler
                     mapping.AuthorizationDecisionId,
                     mapping.RequestId,
                     mapping.TraceId,
+                    input.Subject,
                     resolution.TargetEntityIds,
                     "WC_CONFIGIT_PART_FACT_SCOPE",
                     "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
@@ -1894,7 +1897,8 @@ public sealed class ContextCompiler : IContextCompiler
                     "configit",
                     "windchill-configit-v1",
                     resolution.CatalogVersion,
-                    resolution.ResolverVersion))
+                    resolution.ResolverVersion,
+                    trimmedExactValues: true))
             .ToArray();
     }
 
@@ -1999,6 +2003,7 @@ public sealed class ContextCompiler : IContextCompiler
         string? authorizationDecisionId,
         string? requestId,
         string? traceId,
+        ResolvedEntity? subject,
         IReadOnlyList<string> targetEntityIds,
         string expectedRuleId,
         string expectedCanonicalType,
@@ -2006,12 +2011,13 @@ public sealed class ContextCompiler : IContextCompiler
         string expectedTargetApplication,
         string expectedCatalogVersion,
         string resolutionCatalogVersion,
-        string resolutionResolverVersion) =>
+        string resolutionResolverVersion,
+        bool trimmedExactValues) =>
         !string.IsNullOrWhiteSpace(mappingId) &&
         ruleId == expectedRuleId &&
         canonicalType == expectedCanonicalType &&
-        string.Equals(sourceApplication, expectedSourceApplication, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(targetApplication, expectedTargetApplication, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(sourceApplication, expectedSourceApplication, StringComparison.Ordinal) &&
+        string.Equals(targetApplication, expectedTargetApplication, StringComparison.Ordinal) &&
         !string.IsNullOrWhiteSpace(sourceEntityId) &&
         !string.IsNullOrWhiteSpace(targetEntityId) &&
         targetEntityIds.Contains(targetEntityId, StringComparer.Ordinal) &&
@@ -2039,6 +2045,11 @@ public sealed class ContextCompiler : IContextCompiler
         targetCitationIds!.All(citationIds!.Contains) &&
         evidenceIds!.All(id => sourceEvidenceIds!.Contains(id) || targetEvidenceIds!.Contains(id)) &&
         citationIds!.All(id => sourceCitationIds!.Contains(id) || targetCitationIds!.Contains(id)) &&
+        IsSelectedRelationshipEndpoint(
+            subject,
+            sourceEntityId!,
+            targetEntityId!,
+            expectedTargetApplication) &&
         HasAcceptedMappingEndpoint(
             input,
             result,
@@ -2048,7 +2059,8 @@ public sealed class ContextCompiler : IContextCompiler
             sourceFieldPath!,
             sourceValue!,
             sourceEvidenceIds!,
-            sourceCitationIds!) &&
+            sourceCitationIds!,
+            trimmedExactValues) &&
         HasAcceptedMappingEndpoint(
             input,
             result,
@@ -2058,7 +2070,21 @@ public sealed class ContextCompiler : IContextCompiler
             targetFieldPath!,
             targetValue!,
             targetEvidenceIds!,
-            targetCitationIds!);
+            targetCitationIds!,
+            trimmedExactValues);
+
+    private static bool IsSelectedRelationshipEndpoint(
+        ResolvedEntity? subject,
+        string sourceEntityId,
+        string targetEntityId,
+        string targetApplication) =>
+        subject is not null &&
+        !string.IsNullOrWhiteSpace(subject.CanonicalId) &&
+        ((string.Equals(subject.System, "windchill", StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(subject.System, "plm", StringComparison.OrdinalIgnoreCase)) &&
+         string.Equals(subject.CanonicalId, sourceEntityId, StringComparison.Ordinal) ||
+         string.Equals(subject.System, targetApplication, StringComparison.OrdinalIgnoreCase) &&
+         string.Equals(subject.CanonicalId, targetEntityId, StringComparison.Ordinal));
 
     private static bool HasAcceptedMappingEndpoint(
         ContextCompilationInput input,
@@ -2069,11 +2095,12 @@ public sealed class ContextCompiler : IContextCompiler
         string fieldPath,
         string value,
         IReadOnlyList<string> evidenceIds,
-        IReadOnlyList<string> citationIds) =>
+        IReadOnlyList<string> citationIds,
+        bool trimmedExactValues) =>
         result.AuthoritativeEntityIds is { } authoritativeEntityIds &&
         authoritativeEntityIds.Contains(entityId, StringComparer.Ordinal) &&
         acceptedFacts.Any(fact =>
-            string.Equals(fact.SourceApplication, application, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(fact.SourceApplication, application, StringComparison.Ordinal) &&
             fact.SourceEntityId == entityId &&
             fact.SourceFieldName == fieldPath &&
             fact.InvestigationId == input.InvestigationId &&
@@ -2082,9 +2109,12 @@ public sealed class ContextCompiler : IContextCompiler
             fact.CitationEligible &&
             fact.SourceAuthority == EngineeringFactAuthority.SourceAuthoritative &&
             fact.Provenance.Authority == EngineeringFactAuthority.SourceAuthoritative &&
-            string.Equals(fact.Provenance.Source, application, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(fact.Provenance.Source, application, StringComparison.Ordinal) &&
             fact.ExactSourceValue.ValueKind == JsonValueKind.String &&
-            fact.ExactSourceValue.GetString() == value &&
+            string.Equals(
+                trimmedExactValues ? fact.ExactSourceValue.GetString()?.Trim() : fact.ExactSourceValue.GetString(),
+                trimmedExactValues ? value.Trim() : value,
+                StringComparison.Ordinal) &&
             fact.EvidenceIds is not null &&
             fact.CitationIds is not null &&
             evidenceIds.All(fact.EvidenceIds.Contains) &&

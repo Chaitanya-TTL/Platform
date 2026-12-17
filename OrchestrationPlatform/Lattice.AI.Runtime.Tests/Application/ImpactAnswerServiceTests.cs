@@ -1987,10 +1987,13 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
     public async Task AnswerAsync_BindsCodebeamerAndConfigitMappingsToContextCompilation(
-        bool mismatchMappingRequestBinding)
+        bool mismatchMappingRequestBinding,
+        bool mismatchSelectedSubject)
     {
         var observedAt = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
         var uri = "https://windchill.example/part/PART-1";
@@ -2080,7 +2083,11 @@ public sealed class ImpactAnswerServiceTests
             windchillUri,
             codebeamerUri,
             "windchill-codebeamer-v2",
-            "windchill-codebeamer-relationship-resolver-v2");
+            "windchill-codebeamer-relationship-resolver-v2") with
+        {
+            SourceValue = $" {uri} ",
+            TargetValue = $" {uri} "
+        };
         var configitMapping = new WindchillConfigitRelationshipMappingEvidence(
             "configit-map-1",
             "WC_CONFIGIT_PART_FACT_SCOPE",
@@ -2101,7 +2108,11 @@ public sealed class ImpactAnswerServiceTests
             [.. windchillNumber.EvidenceIds, .. configitIdentity.EvidenceIds],
             [.. windchillNumber.CitationIds, .. configitIdentity.CitationIds],
             "windchill-configit-v1",
-            "windchill-configit-relationship-resolver-v1");
+            "windchill-configit-relationship-resolver-v1") with
+        {
+            SourceValue = " P-100 ",
+            TargetValue = " P-100 "
+        };
         if (mismatchMappingRequestBinding)
         {
             cbMapping = cbMapping with { RequestId = "other-request" };
@@ -2144,6 +2155,15 @@ public sealed class ImpactAnswerServiceTests
         };
         var compiler = new TrackingContextCompiler();
         var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity(
+                    "Windchill",
+                    "Part",
+                    mismatchSelectedSubject ? "PART-OTHER" : "PART-1",
+                    "Selected part"),
+                [mismatchSelectedSubject ? "PART-OTHER" : "PART-1"],
+                []),
             contextCompiler: compiler,
             factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factResult),
             modelContentFactory: CreateTypedStageAnswer,
@@ -2189,22 +2209,22 @@ public sealed class ImpactAnswerServiceTests
 
         Assert.Equal(AnswerDisposition.Answer, answer.Disposition);
         Assert.Equal(
-            mismatchMappingRequestBinding ? [] : [cbMapping],
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? [] : [cbMapping],
             compiler.LastInput!.WindchillCodebeamerRelationshipMappings);
         Assert.Equal(
-            mismatchMappingRequestBinding ? [] : [configitMapping],
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? [] : [configitMapping],
             compiler.LastInput.WindchillConfigitRelationshipMappings);
         Assert.Equal(
-            mismatchMappingRequestBinding ? null : "resolved",
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? null : "resolved",
             compiler.LastInput.WindchillCodebeamerRelationshipResolution?.ResolutionState);
         Assert.Equal(
-            mismatchMappingRequestBinding ? null : "resolved",
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? null : "resolved",
             compiler.LastInput.WindchillConfigitRelationshipResolution?.ResolutionState);
         Assert.Equal(
-            mismatchMappingRequestBinding ? null : [cbMapping],
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? null : [cbMapping],
             compiler.LastResult!.Package!.WindchillCodebeamerRelationshipContext?.Mappings);
         Assert.Equal(
-            mismatchMappingRequestBinding ? null : [configitMapping],
+            mismatchMappingRequestBinding || mismatchSelectedSubject ? null : [configitMapping],
             compiler.LastResult.Package.WindchillConfigitRelationshipContext?.Mappings);
 
         static WindchillCodebeamerRelationshipMappingEvidence CodebeamerMapping(

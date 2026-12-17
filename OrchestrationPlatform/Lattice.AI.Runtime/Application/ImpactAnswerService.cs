@@ -1102,19 +1102,23 @@ public sealed class ImpactAnswerService(
                 graphEvidence,
                 request.InvestigationId,
                 authorization.Scope.DecisionId,
-                requestContext);
+                requestContext,
+                subject);
             var configitRelationshipResolution = GetBoundConfigitRelationshipResolution(
                 factEvidence,
                 graphEvidence,
                 request.InvestigationId,
                 authorization.Scope.DecisionId,
-                requestContext);
+                requestContext,
+                subject);
             var codebeamerRelationshipMappings = GetBoundCodebeamerRelationshipMappings(
                 factEvidence,
-                codebeamerRelationshipResolution);
+                codebeamerRelationshipResolution,
+                subject);
             var configitRelationshipMappings = GetBoundConfigitRelationshipMappings(
                 factEvidence,
-                configitRelationshipResolution);
+                configitRelationshipResolution,
+                subject);
             return new ContextCompilationInput(
                 requestContext,
                 request.InvestigationId,
@@ -7596,7 +7600,8 @@ public sealed class ImpactAnswerService(
             EvidenceRetrievalResult graphEvidence,
             string investigationId,
             string authorizationDecisionId,
-            RuntimeRequestContext requestContext)
+            RuntimeRequestContext requestContext,
+            ResolvedEntity? subject)
     {
         if (result is null ||
             result.WindchillCodebeamerRelationshipResolution is not { } resolution ||
@@ -7631,7 +7636,7 @@ public sealed class ImpactAnswerService(
 
         if (resolution.ResolutionState is "resolved" or "ambiguous")
         {
-            var mappings = GetBoundCodebeamerRelationshipMappings(result, resolution);
+            var mappings = GetBoundCodebeamerRelationshipMappings(result, resolution, subject);
             if (mappings.Count == 0 ||
                 !resolution.TargetEntityIds.All(targetId =>
                     mappings.Any(mapping => mapping.TargetEntityId == targetId)))
@@ -7653,7 +7658,8 @@ public sealed class ImpactAnswerService(
     private static IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence>
         GetBoundCodebeamerRelationshipMappings(
             FactEvidenceRetrievalResult? result,
-            WindchillCodebeamerRelationshipResolutionEvidence? resolution)
+            WindchillCodebeamerRelationshipResolutionEvidence? resolution,
+            ResolvedEntity? subject)
     {
         if (result?.Facts is not { } facts ||
             resolution is null ||
@@ -7668,6 +7674,7 @@ public sealed class ImpactAnswerService(
             .Where(mapping =>
                 mapping is not null &&
                 HasBoundRelationshipMapping(
+                    subject,
                     result,
                     facts,
                     result.AuthoritativeEntityIds,
@@ -7704,7 +7711,8 @@ public sealed class ImpactAnswerService(
                     "codebeamer",
                     "windchill-codebeamer-v2",
                     resolution.CatalogVersion,
-                    resolution.ResolverVersion) &&
+                    resolution.ResolverVersion,
+                    trimmedExactValues: true) &&
                 targetEntityIds.Contains(mapping.TargetEntityId, StringComparer.Ordinal))
             .ToArray();
     }
@@ -7715,7 +7723,8 @@ public sealed class ImpactAnswerService(
             EvidenceRetrievalResult graphEvidence,
             string investigationId,
             string authorizationDecisionId,
-            RuntimeRequestContext requestContext)
+            RuntimeRequestContext requestContext,
+            ResolvedEntity? subject)
     {
         if (result is null ||
             result.WindchillConfigitRelationshipResolution is not { } resolution ||
@@ -7752,7 +7761,7 @@ public sealed class ImpactAnswerService(
 
         if (resolution.ResolutionState is "resolved" or "ambiguous")
         {
-            var mappings = GetBoundConfigitRelationshipMappings(result, resolution);
+            var mappings = GetBoundConfigitRelationshipMappings(result, resolution, subject);
             if (mappings.Count == 0 ||
                 !resolution.TargetEntityIds.All(targetId =>
                     mappings.Any(mapping => mapping.TargetEntityId == targetId)))
@@ -7774,7 +7783,8 @@ public sealed class ImpactAnswerService(
     private static IReadOnlyList<WindchillConfigitRelationshipMappingEvidence>
         GetBoundConfigitRelationshipMappings(
             FactEvidenceRetrievalResult? result,
-            WindchillConfigitRelationshipResolutionEvidence? resolution)
+            WindchillConfigitRelationshipResolutionEvidence? resolution,
+            ResolvedEntity? subject)
     {
         if (result?.Facts is not { } facts ||
             resolution is null ||
@@ -7789,6 +7799,7 @@ public sealed class ImpactAnswerService(
             .Where(mapping =>
                 mapping is not null &&
                 HasBoundRelationshipMapping(
+                    subject,
                     result,
                     facts,
                     result.AuthoritativeEntityIds,
@@ -7825,12 +7836,14 @@ public sealed class ImpactAnswerService(
                     "configit",
                     "windchill-configit-v1",
                     resolution.CatalogVersion,
-                    resolution.ResolverVersion) &&
+                    resolution.ResolverVersion,
+                    trimmedExactValues: true) &&
                 targetEntityIds.Contains(mapping.TargetEntityId, StringComparer.Ordinal))
             .ToArray();
     }
 
     private static bool HasBoundRelationshipMapping(
+        ResolvedEntity? subject,
         FactEvidenceRetrievalResult result,
         IReadOnlyList<EngineeringFactEvidence> facts,
         IReadOnlyList<string> authoritativeEntityIds,
@@ -7867,12 +7880,13 @@ public sealed class ImpactAnswerService(
         string expectedTargetApplication,
         string expectedCatalogVersion,
         string resolutionCatalogVersion,
-        string resolutionResolverVersion) =>
+        string resolutionResolverVersion,
+        bool trimmedExactValues) =>
         !string.IsNullOrWhiteSpace(mappingId) &&
         ruleId == expectedRuleId &&
         canonicalType == expectedCanonicalType &&
-        string.Equals(sourceApplication, expectedSourceApplication, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(targetApplication, expectedTargetApplication, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(sourceApplication, expectedSourceApplication, StringComparison.Ordinal) &&
+        string.Equals(targetApplication, expectedTargetApplication, StringComparison.Ordinal) &&
         !string.IsNullOrWhiteSpace(sourceEntityId) &&
         !string.IsNullOrWhiteSpace(targetEntityId) &&
         !string.IsNullOrWhiteSpace(resolutionMethod) &&
@@ -7901,6 +7915,11 @@ public sealed class ImpactAnswerService(
         targetCitationIds!.All(citationIds!.Contains) &&
         evidenceIds!.All(id => sourceEvidenceIds!.Contains(id) || targetEvidenceIds!.Contains(id)) &&
         citationIds!.All(id => sourceCitationIds!.Contains(id) || targetCitationIds!.Contains(id)) &&
+        IsSelectedRelationshipEndpoint(
+            subject,
+            sourceEntityId!,
+            targetEntityId!,
+            expectedTargetApplication) &&
         HasRelationshipMappingEndpoint(
             facts,
             result,
@@ -7910,7 +7929,8 @@ public sealed class ImpactAnswerService(
             sourceFieldPath!,
             sourceValue!,
             sourceEvidenceIds!,
-            sourceCitationIds!) &&
+            sourceCitationIds!,
+            trimmedExactValues) &&
         HasRelationshipMappingEndpoint(
             facts,
             result,
@@ -7920,7 +7940,21 @@ public sealed class ImpactAnswerService(
             targetFieldPath!,
             targetValue!,
             targetEvidenceIds!,
-            targetCitationIds!);
+            targetCitationIds!,
+            trimmedExactValues);
+
+    private static bool IsSelectedRelationshipEndpoint(
+        ResolvedEntity? subject,
+        string sourceEntityId,
+        string targetEntityId,
+        string targetApplication) =>
+        subject is not null &&
+        !string.IsNullOrWhiteSpace(subject.CanonicalId) &&
+        ((string.Equals(subject.System, "windchill", StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(subject.System, "plm", StringComparison.OrdinalIgnoreCase)) &&
+         string.Equals(subject.CanonicalId, sourceEntityId, StringComparison.Ordinal) ||
+         string.Equals(subject.System, targetApplication, StringComparison.OrdinalIgnoreCase) &&
+         string.Equals(subject.CanonicalId, targetEntityId, StringComparison.Ordinal));
 
     private static bool HasRelationshipMappingEndpoint(
         IReadOnlyList<EngineeringFactEvidence> facts,
@@ -7931,12 +7965,13 @@ public sealed class ImpactAnswerService(
         string fieldPath,
         string value,
         IReadOnlyList<string> evidenceIds,
-        IReadOnlyList<string> citationIds) =>
+        IReadOnlyList<string> citationIds,
+        bool trimmedExactValues) =>
         authoritativeEntityIds is not null &&
         authoritativeEntityIds.Contains(entityId, StringComparer.Ordinal) &&
         facts.Any(fact =>
             fact is not null &&
-            string.Equals(fact.SourceApplication, application, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(fact.SourceApplication, application, StringComparison.Ordinal) &&
             fact.SourceEntityId == entityId &&
             fact.SourceFieldName == fieldPath &&
             fact.InvestigationId == result.InvestigationId &&
@@ -7945,9 +7980,12 @@ public sealed class ImpactAnswerService(
             fact.CitationEligible &&
             fact.SourceAuthority == EngineeringFactAuthority.SourceAuthoritative &&
             fact.Provenance?.Authority == EngineeringFactAuthority.SourceAuthoritative &&
-            string.Equals(fact.Provenance.Source, application, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(fact.Provenance.Source, application, StringComparison.Ordinal) &&
             fact.ExactSourceValue.ValueKind == JsonValueKind.String &&
-            fact.ExactSourceValue.GetString() == value &&
+            string.Equals(
+                trimmedExactValues ? fact.ExactSourceValue.GetString()?.Trim() : fact.ExactSourceValue.GetString(),
+                trimmedExactValues ? value.Trim() : value,
+                StringComparison.Ordinal) &&
             fact.EvidenceIds is not null &&
             fact.CitationIds is not null &&
             evidenceIds.All(fact.EvidenceIds.Contains) &&
