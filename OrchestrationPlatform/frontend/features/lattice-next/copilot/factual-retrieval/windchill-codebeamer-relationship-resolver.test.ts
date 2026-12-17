@@ -34,6 +34,20 @@ function entity(
 }
 
 describe("resolveWindchillCodebeamerFactScope", () => {
+  it("does not reverse-resolve a Windchill Part from a Codebeamer Requirement identifier", () => {
+    const part = entity("windchill:part:42", "windchill", "part", "WC-42");
+    const requirement = entity("codebeamer:requirement:501", "codebeamer", "requirement", "501");
+
+    const result = resolveWindchillCodebeamerFactScope(
+      [part, requirement],
+      { linkedEntityIds: [], exactIdentifiers: [requirement.provenance.nativeId], fieldIds: ["requirement.native-id"] },
+    );
+
+    expect(result.targetEntityIds).toEqual([]);
+    expect(result.candidateEntityIds).toEqual([]);
+    expect(result.resolutionState).toBe("unresolved");
+  });
+
   it("includes every supplied authoritative Requirement for the selected Part without URI matching", () => {
     const part = entity("windchill:part:42", "windchill", "part", "WC-42");
     const first = entity("codebeamer:requirement:501", "codebeamer", "requirement", "501");

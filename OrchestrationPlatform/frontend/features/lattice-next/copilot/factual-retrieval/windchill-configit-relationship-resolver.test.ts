@@ -40,6 +40,22 @@ function entity(
 }
 
 describe("Windchill-Configit field-wired candidate scope", () => {
+  it("does not reverse-resolve a Windchill Part from a Configit identifier", () => {
+    const part = entity("wc-part-3874", "windchill", "part", "OR:wt.part.WTPart:3874");
+    const workItemKind = configitFields.find((field) =>
+      field.fieldId === "configit.work-item.identity")!.canonicalEntityKinds[0];
+    const workItem = entity("configit-item-3874", "configit", workItemKind, "3874");
+
+    const result = resolveWindchillConfigitFactScope(
+      [part, workItem],
+      { linkedEntityIds: [], exactIdentifiers: [workItem.provenance.nativeId], fieldIds: ["configit.work-item.identity"] },
+    );
+
+    expect(result.targetEntityIds).toEqual([]);
+    expect(result.candidateEntityIds).toEqual([]);
+    expect(result.resolutionState).toBe("unresolved");
+  });
+
   it("defines the complete three-by-forty-four approved mapping", () => {
     const rule = windchillConfigitRelationshipCatalog.rules[0];
     const registeredConfigitIds = configitFields.map((field) => field.fieldId).sort();

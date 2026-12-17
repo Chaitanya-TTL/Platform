@@ -84,6 +84,29 @@ const plan = {
 } as const;
 
 describe("resolveWindchillSapFactScope", () => {
+  it("does not reverse-resolve a Windchill Part from a SAP Material identifier", () => {
+    const part = entity("windchill:part-1", "windchill", "part", {
+      partNumber: "PUMP-100",
+    });
+    const material = entity("sap:material-3874", "sap", "material", {
+      materialNumber: "3874",
+    });
+
+    const result = resolveWindchillSapFactScope(
+      [part, material],
+      [],
+      {
+        linkedEntityIds: [],
+        exactIdentifiers: [material.provenance.nativeId],
+        fieldIds: ["sap.stock.available"],
+      },
+    );
+
+    expect(result.targetEntityIds).toEqual([]);
+    expect(result.candidateEntityIds).toEqual([]);
+    expect(result.resolutionState).toBe("not-applicable");
+  });
+
   it("resolves exact shared identity fields with field-level evidence", () => {
     const part = entity("windchill:part-1", "windchill", "part", {
       partNumber: "PUMP-100",
