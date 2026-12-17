@@ -5,6 +5,11 @@ import {
   validateEngineeringFactEvidenceV1,
   validateGenericFactV1,
 } from "./factual-evidence-v1";
+import type {
+  WindchillCodebeamerRelationshipResolutionEvidenceV1,
+  WindchillConfigitRelationshipMappingEvidenceV1,
+  WindchillConfigitRelationshipResolutionEvidenceV1,
+} from "./factual-evidence-v1";
 
 const provenance = {
   source: "sap",
@@ -60,6 +65,49 @@ function fact(overrides: Record<string, unknown> = {}) {
 }
 
 describe("versioned factual evidence contracts", () => {
+  it("defines Configit mapping evidence and bidirectional resolved states", () => {
+    const mapping: WindchillConfigitRelationshipMappingEvidenceV1 = {
+      mappingId: "WC_CONFIGIT_PART_FACT_SCOPE:windchill-part-42:configit-work-item-42",
+      ruleId: "WC_CONFIGIT_PART_FACT_SCOPE",
+      canonicalType: "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+      sourceApplication: "windchill",
+      sourceEntityId: "windchill-part-42",
+      targetApplication: "configit",
+      targetEntityId: "configit-work-item-42",
+      resolutionMethod: "approved-field-wiring",
+      sourceFieldPath: "properties.partNumber",
+      targetFieldPath: "properties.plmComponentReference",
+      sourceValue: "P-42",
+      targetValue: "P-42",
+      sourceEvidenceIds: ["accepted-windchill-configit-42"],
+      targetEvidenceIds: ["accepted-windchill-configit-42"],
+      sourceCitationIds: ["cite:accepted-windchill-configit-42"],
+      targetCitationIds: ["cite:accepted-windchill-configit-42"],
+      evidenceIds: ["accepted-windchill-configit-42"],
+      citationIds: ["cite:accepted-windchill-configit-42"],
+      catalogVersion: "windchill-configit-v1",
+      resolverVersion: "windchill-configit-relationship-resolver-v1",
+    };
+    const resolved: WindchillConfigitRelationshipResolutionEvidenceV1 = {
+      resolutionState: "resolved",
+      targetEntityIds: ["configit-work-item-42"],
+      candidateEntityIds: ["configit-work-item-42"],
+      catalogVersion: "windchill-configit-v1",
+      resolverVersion: "windchill-configit-relationship-resolver-v1",
+    };
+    const ambiguous: WindchillCodebeamerRelationshipResolutionEvidenceV1 = {
+      resolutionState: "ambiguous",
+      targetEntityIds: ["codebeamer-requirement-42"],
+      candidateEntityIds: ["codebeamer-requirement-42"],
+      catalogVersion: "windchill-codebeamer-v2",
+      resolverVersion: "windchill-codebeamer-relationship-resolver-v2",
+    };
+
+    expect(mapping.targetEntityId).toBe("configit-work-item-42");
+    expect(resolved.resolutionState).toBe("resolved");
+    expect(ambiguous.resolutionState).toBe("ambiguous");
+  });
+
   it("preserves exact typed values and authorization-bound provenance", () => {
     const candidate = fact();
     expect(validateGenericFactV1(candidate).valid).toBe(true);

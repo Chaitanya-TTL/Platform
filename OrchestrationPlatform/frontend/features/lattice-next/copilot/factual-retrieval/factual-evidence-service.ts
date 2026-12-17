@@ -6,6 +6,7 @@ import type {
   GenericFactV1,
   WindchillCodebeamerRelationshipMappingEvidenceV1,
   WindchillCodebeamerRelationshipResolutionEvidenceV1,
+  WindchillConfigitRelationshipMappingEvidenceV1,
   WindchillConfigitRelationshipResolutionEvidenceV1,
 } from "../../contracts/factual-evidence-v1";
 import type {
@@ -203,6 +204,26 @@ export interface WindchillCodebeamerMappingEvidence
   traceId: string;
 }
 
+export interface WindchillConfigitMappingEvidence
+  extends WindchillConfigitRelationshipMappingEvidenceV1 {
+  provenance: {
+    source: string;
+    provider: string;
+    nativeId?: string;
+    nativeRevision: string;
+    artifactReference: string;
+    observedAt: string;
+    authority: "source-authoritative";
+  };
+  investigationId: string;
+  snapshotRevision: number;
+  sourceVersion: string;
+  ontologyVersion: string;
+  authorizationDecisionId: string;
+  requestId: string;
+  traceId: string;
+}
+
 export interface FactEvidenceServiceResponse {
   contractVersion: "1.0";
   evidence: {
@@ -218,11 +239,12 @@ export interface FactEvidenceServiceResponse {
     relationshipMappings: readonly (
       | WindchillSapRelationshipMappingEvidence
       | WindchillCodebeamerMappingEvidence
+      | WindchillConfigitMappingEvidence
     )[];
     relationshipResolution: WindchillSapRelationshipResolutionEvidence;
     windchillCodebeamerRelationshipMappings: readonly WindchillCodebeamerMappingEvidence[];
     windchillCodebeamerRelationshipResolution: WindchillCodebeamerRelationshipResolutionEvidenceV1;
-    windchillConfigitRelationshipMappings: readonly [];
+    windchillConfigitRelationshipMappings: readonly WindchillConfigitMappingEvidence[];
     windchillConfigitRelationshipResolution: WindchillConfigitRelationshipResolutionEvidenceV1;
     relationshipTraversals: readonly RelationshipTraversalResultV1[];
     relationshipResults: readonly RelationshipResultEnvelopeV1[];
@@ -264,6 +286,37 @@ const containsIgnoreCase = (values: readonly string[], value: string): boolean =
 
 const unique = (values: readonly string[]): readonly string[] =>
   [...new Set(values.filter(Boolean))].sort();
+
+const evidenceCitationId = (evidenceId: string): string =>
+  `cite:evidence:${encodeURIComponent(evidenceId)}`;
+
+function endpointLineage(
+  edgeEvidenceId: string,
+  entity: IntelligenceEntity | undefined,
+  observationAttributePath: string,
+  observationValue: string,
+  projectedFacts: readonly GenericFactV1[],
+) {
+  const facts = projectedFacts.filter((fact) =>
+    fact.sourceEntityId === entity?.id &&
+    String(fact.exactSourceValue).trim() === observationValue.trim());
+  const metadata = entity
+    ? Object.values(entity.sourceFieldMetadata ?? {}).flat().filter((candidate) =>
+        candidate.sourceFieldName === observationAttributePath ||
+        candidate.sourceFieldName.endsWith(observationAttributePath.split(".").pop() ?? "") ||
+        String(candidate.sourceValue).trim() === observationValue.trim())
+    : [];
+  const evidenceIds = unique([
+    edgeEvidenceId,
+    ...facts.flatMap(evidenceIdsOf),
+  ]);
+  const citationIds = unique([
+    evidenceCitationId(edgeEvidenceId),
+    ...facts.flatMap((fact) => fact.citationIds),
+    ...metadata.flatMap((candidate) => candidate.citationIds),
+  ]);
+  return { evidenceIds, citationIds };
+}
 
 const hasMatchProof = (match: WindchillSapRelationshipMatch): boolean =>
   match.sourceEvidenceIds.length > 0 &&
@@ -411,9 +464,11 @@ function relationshipEvidenceFor(
     return [];
   }
 
+  const acceptedEvidenceIdSet = new Set(acceptedEvidenceIds);
   const universalEvidence = (canonical.universalRelationshipEvidence ?? [])
     .filter((evidence) =>
       evidence.ruleId === "WC_PART_TO_SAP_MATERIAL" &&
+      acceptedEvidenceIdSet.has(evidence.id) &&
       isAcceptedRelationshipStatus(evidence.status) &&
       evidence.mechanism !== "domain-owner-approved-pilot" &&
       (evidence.mechanism === "windchill-esi-material-publication" ||
@@ -430,7 +485,6 @@ function relationshipEvidenceFor(
       evidenceIds: [evidence.id],
     }));
 
-  const acceptedEvidenceIdSet = new Set(acceptedEvidenceIds);
   const canonicalEvidenceById = new Map(
     canonical.evidence.map((evidence) => [evidence.id, evidence]),
   );
@@ -458,6 +512,31 @@ function relationshipEvidenceFor(
     }));
 
   return [...universalEvidence, ...canonicalPairEvidence];
+}
+
+type AcceptedUniversalEdge = NonNullable<
+  EngineeringIntelligenceInvestigationV1["universalRelationshipEvidence"]
+>[number];
+
+function acceptedUniversalEdges(
+  canonical: EngineeringIntelligenceInvestigationV1,
+  acceptedEvidenceIds: readonly string[],
+  ruleId: AcceptedUniversalEdge["ruleId"],
+  partnerApplication: "sap" | "configit" | "codebeamer",
+  startingApplication: "windchill" | "sap" | "configit" | "codebeamer",
+  startingEntityId: string,
+): readonly AcceptedUniversalEdge[] {
+  const accepted = new Set(acceptedEvidenceIds);
+  return (canonical.universalRelationshipEvidence ?? []).filter((edge) =>
+    edge.ruleId === ruleId &&
+    accepted.has(edge.id) &&
+    isAcceptedRelationshipStatus(edge.status) &&
+    edge.approvalBasis === "domain-owner-confirmed" &&
+    edge.source.application === "windchill" &&
+    edge.target.application === partnerApplication &&
+    (startingApplication === "windchill"
+      ? edge.source.entityId === startingEntityId
+      : edge.target.entityId === startingEntityId));
 }
 
 function resolveRelationshipTraversal(
@@ -931,11 +1010,56 @@ export function createFactualEvidenceService(
         resolverPlan,
       );
       const graphEntityById = new Map(canonicalEntities.map((entity) => [entity.id, entity]));
+      const canonical = snapshot.canonical?.value;
+      const acceptedCanonical = isEngineeringIntelligenceInvestigationV1(canonical)
+        ? canonical
+        : undefined;
+      const reverseTraversal = plan.relationshipTraversal &&
+        plan.relationshipTraversal.sourceApplication.toLowerCase() !== "windchill";
+      const reverseStartingEntityId = reverseTraversal
+        ? plan.relationshipTraversal?.sourceEntityId
+        : undefined;
+      const reverseStartingApplication = reverseTraversal
+        ? plan.relationshipTraversal?.sourceApplication.toLowerCase()
+        : undefined;
+      const reverseSapEdges = acceptedCanonical && reverseStartingEntityId &&
+        (reverseStartingApplication === "sap")
+        ? acceptedUniversalEdges(
+            acceptedCanonical,
+            snapshot.acceptedEvidenceIds,
+            "WC_PART_TO_SAP_MATERIAL",
+            "sap",
+            "sap",
+            reverseStartingEntityId,
+          )
+        : [];
+      const reverseConfigitEdges = acceptedCanonical && reverseStartingEntityId &&
+        (reverseStartingApplication === "configit")
+        ? acceptedUniversalEdges(
+            acceptedCanonical,
+            snapshot.acceptedEvidenceIds,
+            "WC_PART_TO_CONFIGIT_MODEL",
+            "configit",
+            "configit",
+            reverseStartingEntityId,
+          )
+        : [];
+      const reverseCodebeamerEdges = acceptedCanonical && reverseStartingEntityId &&
+        (reverseStartingApplication === "codebeamer")
+        ? acceptedUniversalEdges(
+            acceptedCanonical,
+            snapshot.acceptedEvidenceIds,
+            "WC_PART_TO_CB_REQUIREMENT",
+            "codebeamer",
+            "codebeamer",
+            reverseStartingEntityId,
+          )
+        : [];
       const resolvedTargetIds = new Set(rawResolution.targetEntityIds.filter((entityId) =>
         graphEntityIds.has(entityId) &&
         graphEntityById.get(entityId)?.provenance.source === "sap",
       ));
-      const acceptedMatches = rawResolution.matches.filter((match) =>
+      let acceptedMatches = rawResolution.matches.filter((match) =>
         resolvedTargetIds.has(match.targetEntityId) &&
         hasMatchProof(match) &&
         sourceAuthoritative(graphEntityById.get(match.sourceEntityId)) &&
@@ -943,6 +1067,45 @@ export function createFactualEvidenceService(
         sourceAuthoritative(graphEntityById.get(match.targetEntityId)) &&
         graphEntityById.get(match.targetEntityId)?.provenance.source === "sap",
       );
+      if (reverseStartingApplication === "sap") {
+        acceptedMatches = reverseSapEdges
+          .filter((edge) =>
+            sourceAuthoritative(graphEntityById.get(edge.source.entityId)) &&
+            sourceAuthoritative(graphEntityById.get(edge.target.entityId)))
+          .map((edge) => {
+            const source = graphEntityById.get(edge.source.entityId);
+            const target = graphEntityById.get(edge.target.entityId);
+            const sourceLineage = endpointLineage(
+              edge.id,
+              source,
+              edge.source.attributePath,
+              edge.source.value,
+              projection.facts,
+            );
+            const targetLineage = endpointLineage(
+              edge.id,
+              target,
+              edge.target.attributePath,
+              edge.target.value,
+              projection.facts,
+            );
+            return {
+              sourceEntityId: edge.source.entityId,
+              targetEntityId: edge.target.entityId,
+              sourceFieldPath: edge.source.attributePath,
+              targetFieldPath: edge.target.attributePath,
+              sourceValue: edge.source.value,
+              targetValue: edge.target.value,
+              matchMethod: "accepted-evidence" as const,
+              sourceEvidenceIds: sourceLineage.evidenceIds,
+              targetEvidenceIds: targetLineage.evidenceIds,
+              sourceCitationIds: sourceLineage.citationIds,
+              targetCitationIds: targetLineage.citationIds,
+              evidenceIds: unique([...sourceLineage.evidenceIds, ...targetLineage.evidenceIds]),
+              citationIds: unique([...sourceLineage.citationIds, ...targetLineage.citationIds]),
+            };
+          });
+      }
       const acceptedTargetIds = new Set(acceptedMatches.map((match) => match.targetEntityId));
       const materialNumberFactsByTargetId = new Map<string, GenericFactV1[]>();
       for (const fact of projection.facts) {
@@ -986,7 +1149,8 @@ export function createFactualEvidenceService(
           application.toLowerCase() === "windchill") &&
         plan.sourceApplications.some((application) =>
           application.toLowerCase() === "codebeamer") &&
-        hasWindchillCodebeamerCandidateIdentityFields;
+        (reverseStartingApplication === "codebeamer" ||
+          hasWindchillCodebeamerCandidateIdentityFields);
       const windchillCodebeamerRawResolution =
         resolveWindchillCodebeamerFactScope(
           windchillCodebeamerPairRequested ? canonicalEntities : [],
@@ -1000,7 +1164,81 @@ export function createFactualEvidenceService(
             fieldIds: plan.fieldIds,
           },
         );
-      const windchillCodebeamerMappings: readonly WindchillCodebeamerMappingEvidence[] = [];
+      const forwardCodebeamerEdges = acceptedCanonical
+        ? selectedPartIds.flatMap((sourceEntityId) =>
+            acceptedUniversalEdges(
+              acceptedCanonical,
+              snapshot.acceptedEvidenceIds,
+              "WC_PART_TO_CB_REQUIREMENT",
+              "codebeamer",
+              "windchill",
+              sourceEntityId,
+            ))
+        : [];
+      const evidencedCodebeamerEdges = reverseStartingApplication === "codebeamer"
+        ? reverseCodebeamerEdges
+        : forwardCodebeamerEdges;
+      const windchillCodebeamerMappings: readonly WindchillCodebeamerMappingEvidence[] =
+        windchillCodebeamerPairRequested
+          ? evidencedCodebeamerEdges.flatMap((edge) => {
+              const source = graphEntityById.get(edge.source.entityId);
+              const target = graphEntityById.get(edge.target.entityId);
+              if (!source || !target ||
+                  !sourceAuthoritative(source) ||
+                  !sourceAuthoritative(target) ||
+                  target.provenance.source !== "codebeamer") {
+                return [];
+              }
+              const sourceLineage = endpointLineage(
+                edge.id, source, edge.source.attributePath, edge.source.value, projection.facts);
+              const targetLineage = endpointLineage(
+                edge.id, target, edge.target.attributePath, edge.target.value, projection.facts);
+              const evidenceIds = unique([...sourceLineage.evidenceIds, ...targetLineage.evidenceIds]);
+              const citationIds = unique([...sourceLineage.citationIds, ...targetLineage.citationIds]);
+              return [{
+                mappingId: [
+                  "WC_CODEBEAMER_PART_REQUIREMENT",
+                  encodeURIComponent(edge.source.entityId),
+                  encodeURIComponent(edge.target.entityId),
+                ].join(":"),
+                ruleId: "WC_CODEBEAMER_PART_REQUIREMENT",
+                canonicalType: "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
+                sourceApplication: "windchill" as const,
+                sourceEntityId: edge.source.entityId,
+                targetApplication: "codebeamer" as const,
+                targetEntityId: edge.target.entityId,
+                resolutionMethod: "approved-field-wiring",
+                sourceFieldPath: edge.source.attributePath,
+                targetFieldPath: edge.target.attributePath,
+                sourceValue: edge.source.value,
+                targetValue: edge.target.value,
+                sourceEvidenceIds: sourceLineage.evidenceIds,
+                targetEvidenceIds: targetLineage.evidenceIds,
+                sourceCitationIds: sourceLineage.citationIds,
+                targetCitationIds: targetLineage.citationIds,
+                evidenceIds,
+                citationIds,
+                catalogVersion: windchillCodebeamerRawResolution.catalogVersion,
+                resolverVersion: windchillCodebeamerRawResolution.resolverVersion,
+                provenance: {
+                  source: "windchill/codebeamer",
+                  provider: "windchill-codebeamer-relationship-resolver",
+                  nativeId: source.provenance.nativeId,
+                  nativeRevision: String(graph.snapshotRevision),
+                  artifactReference: source.id,
+                  observedAt: source.provenance.observedAt,
+                  authority: "source-authoritative",
+                },
+                investigationId,
+                snapshotRevision: graph.snapshotRevision,
+                sourceVersion: String(graph.snapshotRevision),
+                ontologyVersion: graph.ontologyVersion,
+                authorizationDecisionId: authorization.decisionId,
+                requestId: authorization.requestId,
+                traceId: authorization.traceId,
+              }];
+            })
+          : [];
       const windchillConfigitRule =
         windchillConfigitRelationshipCatalog.rules.find((rule) =>
           rule.ruleId === "WC_CONFIGIT_PART_FACT_SCOPE");
@@ -1014,8 +1252,9 @@ export function createFactualEvidenceService(
           application.toLowerCase() === "windchill") &&
         plan.sourceApplications.some((application) =>
           application.toLowerCase() === "configit") &&
-        plan.fieldIds.includes("windchill.part.identity") &&
-        requestedConfigitFieldIds.size > 0;
+        (reverseStartingApplication === "configit" ||
+          (plan.fieldIds.includes("windchill.part.identity") &&
+           requestedConfigitFieldIds.size > 0));
       const windchillConfigitRawResolution =
         resolveWindchillConfigitFactScope(
           windchillConfigitPairRequested ? canonicalEntities : [],
@@ -1029,20 +1268,109 @@ export function createFactualEvidenceService(
             fieldIds: plan.fieldIds,
           },
         );
+      const forwardConfigitEdges = acceptedCanonical
+        ? selectedPartIds.flatMap((sourceEntityId) =>
+            acceptedUniversalEdges(
+              acceptedCanonical,
+              snapshot.acceptedEvidenceIds,
+              "WC_PART_TO_CONFIGIT_MODEL",
+              "configit",
+              "windchill",
+              sourceEntityId,
+            ))
+        : [];
+      const evidencedConfigitEdges = reverseStartingApplication === "configit"
+        ? reverseConfigitEdges
+        : forwardConfigitEdges;
+      const windchillConfigitMappings: readonly WindchillConfigitMappingEvidence[] =
+        windchillConfigitPairRequested
+          ? evidencedConfigitEdges.flatMap((edge) => {
+              const source = graphEntityById.get(edge.source.entityId);
+              const target = graphEntityById.get(edge.target.entityId);
+              if (!source || !target ||
+                  !sourceAuthoritative(source) ||
+                  !sourceAuthoritative(target) ||
+                  target.provenance.source !== "configit") {
+                return [];
+              }
+              const sourceLineage = endpointLineage(
+                edge.id, source, edge.source.attributePath, edge.source.value, projection.facts);
+              const targetLineage = endpointLineage(
+                edge.id, target, edge.target.attributePath, edge.target.value, projection.facts);
+              const evidenceIds = unique([...sourceLineage.evidenceIds, ...targetLineage.evidenceIds]);
+              const citationIds = unique([...sourceLineage.citationIds, ...targetLineage.citationIds]);
+              return [{
+                mappingId: [
+                  "WC_CONFIGIT_PART_FACT_SCOPE",
+                  encodeURIComponent(edge.source.entityId),
+                  encodeURIComponent(edge.target.entityId),
+                ].join(":"),
+                ruleId: "WC_CONFIGIT_PART_FACT_SCOPE",
+                canonicalType: "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+                sourceApplication: "windchill" as const,
+                sourceEntityId: edge.source.entityId,
+                targetApplication: "configit" as const,
+                targetEntityId: edge.target.entityId,
+                resolutionMethod: "approved-field-wiring",
+                sourceFieldPath: edge.source.attributePath,
+                targetFieldPath: edge.target.attributePath,
+                sourceValue: edge.source.value,
+                targetValue: edge.target.value,
+                sourceEvidenceIds: sourceLineage.evidenceIds,
+                targetEvidenceIds: targetLineage.evidenceIds,
+                sourceCitationIds: sourceLineage.citationIds,
+                targetCitationIds: targetLineage.citationIds,
+                evidenceIds,
+                citationIds,
+                catalogVersion: windchillConfigitRawResolution.catalogVersion,
+                resolverVersion: windchillConfigitRawResolution.resolverVersion,
+                provenance: {
+                  source: "windchill/configit",
+                  provider: "windchill-configit-relationship-resolver",
+                  nativeId: source.provenance.nativeId,
+                  nativeRevision: String(graph.snapshotRevision),
+                  artifactReference: source.id,
+                  observedAt: source.provenance.observedAt,
+                  authority: "source-authoritative",
+                },
+                investigationId,
+                snapshotRevision: graph.snapshotRevision,
+                sourceVersion: String(graph.snapshotRevision),
+                ontologyVersion: graph.ontologyVersion,
+                authorizationDecisionId: authorization.decisionId,
+                requestId: authorization.requestId,
+                traceId: authorization.traceId,
+              }];
+            })
+          : [];
       const windchillConfigitCandidateIds = new Set(
         windchillConfigitRawResolution.candidateEntityIds.filter((entityId) =>
           graphEntityIds.has(entityId) &&
           graphEntityById.get(entityId)?.provenance.source === "configit"),
       );
       const windchillConfigitRelationshipResolution: WindchillConfigitRelationshipResolutionEvidenceV1 = {
-        resolutionState: windchillConfigitPairRequested
-          ? windchillConfigitCandidateIds.size > 0 ? "assumed" : "unresolved"
-          : "not-applicable",
-        targetEntityIds: windchillConfigitPairRequested
-          ? [...windchillConfigitCandidateIds].sort()
+        resolutionState: reverseStartingApplication === "configit"
+          ? windchillConfigitMappings.length > 1
+            ? "ambiguous"
+            : windchillConfigitMappings.length === 1
+              ? "resolved"
+              : "unresolved"
+          : windchillConfigitMappings.length > 1
+            ? "ambiguous"
+            : windchillConfigitMappings.length === 1
+              ? "resolved"
+              : windchillConfigitPairRequested
+                ? windchillConfigitCandidateIds.size > 0 ? "assumed" : "unresolved"
+                : "not-applicable",
+        targetEntityIds: windchillConfigitMappings.length > 0
+          ? windchillConfigitMappings.map((mapping) => mapping.targetEntityId).sort()
+          : windchillConfigitPairRequested
+            ? [...windchillConfigitCandidateIds].sort()
           : [],
-        candidateEntityIds: windchillConfigitPairRequested
-          ? [...windchillConfigitCandidateIds].sort()
+        candidateEntityIds: windchillConfigitMappings.length > 0
+          ? windchillConfigitMappings.map((mapping) => mapping.targetEntityId).sort()
+          : windchillConfigitPairRequested
+            ? [...windchillConfigitCandidateIds].sort()
           : [],
         catalogVersion: windchillConfigitRawResolution.catalogVersion,
         resolverVersion: windchillConfigitRawResolution.resolverVersion,
@@ -1295,6 +1623,7 @@ export function createFactualEvidenceService(
         ...causalMappings,
         ...directChangeMappings,
         ...windchillCodebeamerMappings,
+        ...windchillConfigitMappings,
       ].map((mapping) => {
         const sourceEntity = graphEntityById.get(mapping.sourceEntityId);
         return {
@@ -1308,7 +1637,9 @@ export function createFactualEvidenceService(
             source: `${mapping.sourceApplication}/${mapping.targetApplication}`,
             provider: mapping.targetApplication === "codebeamer"
               ? "windchill-codebeamer-relationship-resolver"
-              : "windchill-sap-relationship-resolver",
+              : mapping.targetApplication === "configit"
+                ? "windchill-configit-relationship-resolver"
+                : "windchill-sap-relationship-resolver",
             ...(sourceEntity?.provenance.nativeId
               ? { nativeId: sourceEntity.provenance.nativeId }
               : {}),
@@ -1335,9 +1666,15 @@ export function createFactualEvidenceService(
          plan.sourceApplications.some((application) => application.toLowerCase() === "sap")) &&
         (selectedPartIds.length > 0 || changeNotices.length > 0);
       let resolutionState: WindchillSapFactScopeResolutionState =
-        relationshipSelectionRequested
-          ? rawResolution.resolutionState
-          : "not-applicable";
+        reverseStartingApplication === "sap"
+          ? acceptedMatches.length > 1
+            ? "ambiguous"
+            : acceptedMatches.length === 1
+              ? "resolved"
+              : "unresolved"
+          : relationshipSelectionRequested
+            ? rawResolution.resolutionState
+            : "not-applicable";
       if (relationshipSelectionRequested && isMovementQuery &&
           rawResolution.resolutionState !== "ambiguous") {
         resolutionState = causalMappings.length > 0 || directChangeMappings.length > 0
@@ -1356,14 +1693,28 @@ export function createFactualEvidenceService(
         resolverVersion: rawResolution.resolverVersion,
       };
       const windchillCodebeamerRelationshipResolution = {
-        resolutionState: windchillCodebeamerPairRequested
-          ? windchillCodebeamerRawResolution.resolutionState
-          : "not-applicable" as const,
-        targetEntityIds: windchillCodebeamerPairRequested
-          ? windchillCodebeamerRawResolution.targetEntityIds
+        resolutionState: reverseStartingApplication === "codebeamer"
+          ? windchillCodebeamerMappings.length > 1
+            ? "ambiguous" as const
+            : windchillCodebeamerMappings.length === 1
+              ? "resolved" as const
+              : "unresolved" as const
+          : windchillCodebeamerMappings.length > 1
+            ? "ambiguous" as const
+            : windchillCodebeamerMappings.length === 1
+              ? "resolved" as const
+              : windchillCodebeamerPairRequested
+                ? windchillCodebeamerRawResolution.resolutionState
+                : "not-applicable" as const,
+        targetEntityIds: windchillCodebeamerMappings.length > 0
+          ? windchillCodebeamerMappings.map((mapping) => mapping.targetEntityId).sort()
+          : windchillCodebeamerPairRequested
+            ? windchillCodebeamerRawResolution.targetEntityIds
           : [],
-        candidateEntityIds: windchillCodebeamerPairRequested
-          ? windchillCodebeamerRawResolution.candidateEntityIds
+        candidateEntityIds: windchillCodebeamerMappings.length > 0
+          ? windchillCodebeamerMappings.map((mapping) => mapping.targetEntityId).sort()
+          : windchillCodebeamerPairRequested
+            ? windchillCodebeamerRawResolution.candidateEntityIds
           : [],
         catalogVersion: windchillCodebeamerRawResolution.catalogVersion,
         resolverVersion: windchillCodebeamerRawResolution.resolverVersion,
@@ -1471,7 +1822,17 @@ export function createFactualEvidenceService(
         }
         noticeEntityIds.forEach((entityId) => relatedChangeEntityIds.add(entityId));
       }
+      const reverseCounterpartIds = new Set(
+        reverseTraversal
+          ? [
+              ...reverseSapEdges.map((edge) => edge.source.entityId),
+              ...reverseConfigitEdges.map((edge) => edge.source.entityId),
+              ...reverseCodebeamerEdges.map((edge) => edge.source.entityId),
+            ]
+          : [],
+      );
       if (plan.relationshipTraversal &&
+          !reverseTraversal &&
           (!plan.relationshipTraversal.resolvedTargetEntityIds ||
            plan.relationshipTraversal.resolvedTargetEntityIds.length === 0)) {
         throw new FactualEvidenceServiceError(
@@ -1479,7 +1840,7 @@ export function createFactualEvidenceService(
           "Fact retrieval requires pre-resolved relationship target IDs.",
         );
       }
-      const relationshipTraversal = plan.relationshipTraversal
+      const relationshipTraversal = plan.relationshipTraversal && !reverseTraversal
         ? resolveRelationshipTraversal(
             snapshot,
             graph,
@@ -1498,6 +1859,21 @@ export function createFactualEvidenceService(
               [plan.relationshipTraversal?.targetApplication ?? ""],
               fact.sourceApplication,
             ))
+        : reverseTraversal
+          ? projection.facts.filter((fact) =>
+              reverseCounterpartIds.size > 0 &&
+              containsIgnoreCase([
+                ...plan.fieldIds,
+                ...(plan.fieldIds.includes("windchill.part.identity")
+                  ? ["windchill.part.native-id", "windchill.part.number"]
+                  : []),
+              ], fact.fieldId) &&
+              containsIgnoreCase(
+                plan.sourceApplications,
+                fact.sourceApplication,
+              ) &&
+              (reverseCounterpartIds.has(fact.sourceEntityId) ||
+               plan.linkedEntityIds.includes(fact.sourceEntityId)))
         : projection.facts.filter((fact) => {
             const isChangeFact =
               fact.fieldId.startsWith("windchill.change-notice.") ||
@@ -1545,7 +1921,7 @@ export function createFactualEvidenceService(
           relationshipResolution,
           windchillCodebeamerRelationshipMappings: windchillCodebeamerMappings,
           windchillCodebeamerRelationshipResolution,
-          windchillConfigitRelationshipMappings: [],
+          windchillConfigitRelationshipMappings: windchillConfigitMappings,
           windchillConfigitRelationshipResolution,
           relationshipTraversals: plan.fieldIds.some((fieldId) =>
             fieldId.startsWith("windchill.change-notice.") ||

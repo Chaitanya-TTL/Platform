@@ -160,15 +160,38 @@ export type WindchillCodebeamerRelationshipMappingEvidenceV1 = {
 };
 
 export type WindchillCodebeamerRelationshipResolutionEvidenceV1 = {
-  resolutionState: "assumed" | "unresolved" | "not-applicable";
+  resolutionState: "resolved" | "ambiguous" | "assumed" | "unresolved" | "not-applicable";
   targetEntityIds: readonly string[];
   candidateEntityIds: readonly string[];
   catalogVersion: string;
   resolverVersion: string;
 };
 
+export type WindchillConfigitRelationshipMappingEvidenceV1 = {
+  mappingId: string;
+  ruleId: "WC_CONFIGIT_PART_FACT_SCOPE";
+  canonicalType: "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM";
+  sourceApplication: "windchill";
+  sourceEntityId: string;
+  targetApplication: "configit";
+  targetEntityId: string;
+  resolutionMethod: "approved-field-wiring";
+  sourceFieldPath: string;
+  targetFieldPath: string;
+  sourceValue: string;
+  targetValue: string;
+  sourceEvidenceIds: readonly string[];
+  targetEvidenceIds: readonly string[];
+  sourceCitationIds: readonly string[];
+  targetCitationIds: readonly string[];
+  evidenceIds: readonly string[];
+  citationIds: readonly string[];
+  catalogVersion: string;
+  resolverVersion: string;
+};
+
 export type WindchillConfigitRelationshipResolutionEvidenceV1 = {
-  resolutionState: "assumed" | "unresolved" | "not-applicable";
+  resolutionState: "resolved" | "ambiguous" | "assumed" | "unresolved" | "not-applicable";
   targetEntityIds: readonly string[];
   candidateEntityIds: readonly string[];
   catalogVersion: string;
