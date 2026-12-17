@@ -1,4 +1,7 @@
 using System.Net;
+using Lattice.AI.Runtime.Relationships;
+using Lattice.AI.Runtime.Contracts.FactEvidence;
+using System.Globalization;
 using System.Text.Json;
 using Lattice.AI.Runtime.Application;
 using Lattice.AI.Runtime.ApplicationContext;
@@ -89,9 +92,9 @@ public sealed class ImpactAnswerServiceTests
             CancellationToken.None);
 
         var output = Assert.Single(trace.Events, item => item.Event == "routing.decided").Output!.Value;
-        Assert.False(output.GetProperty("windchillCodebeamerPathSelected").GetBoolean());
+        Assert.True(output.GetProperty("windchillCodebeamerPathSelected").GetBoolean());
         Assert.Equal(
-            "WINDCHILL_CODEBEAMER_PATH_NOT_SELECTED",
+            "INFERRED_FROM_FIELD_IDS",
             output.GetProperty("selectionReasonCode").GetString());
         Assert.False(output.GetProperty("windchillNameExplicitlyMentioned").GetBoolean());
         Assert.False(output.GetProperty("codebeamerNameExplicitlyMentioned").GetBoolean());
@@ -505,9 +508,10 @@ public sealed class ImpactAnswerServiceTests
             RequestContext(),
             CancellationToken.None);
 
-        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("partial", result.Completeness);
         var mapPhase = Assert.Single(trace.Events, item => item.Event == "map.phase.completed");
-        Assert.Equal("failed", mapPhase.Outcome);
+        Assert.Equal("partial", mapPhase.Outcome);
         Assert.True(mapPhase.Input!.Value.GetProperty("mapWorkItemCount").GetInt32() > 0);
         Assert.Contains(
             trace.Events,
@@ -770,6 +774,26 @@ public sealed class ImpactAnswerServiceTests
         Assert.True(plan.Stages.Count > 1);
         var mappedPassages = gateway.MapRequests.SelectMany(GetCompactMapPassages).ToArray();
         Assert.Equal(stagedPassages.Length, mappedPassages.Sum(passage => passage.PassageAliases.Count));
+        Assert.All(
+            gateway.MapRequests.GroupBy(GetMapApplicationKey, StringComparer.OrdinalIgnoreCase),
+            applicationRequests => Assert.Single(applicationRequests));
+        for (var index = 0; index < applications.Length; index++)
+        {
+            var applicationRequest = Assert.Single(
+                gateway.MapRequests,
+                request => GetMapApplicationKey(request) == applications[index]);
+            var expectedPassages = stagedPassages
+                .Where(passage => string.Equals(
+                    passage.SourceApplication,
+                    applications[index],
+                    StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            Assert.Equal(
+                expectedPassages.Select(passage => passage.Text).Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal),
+                GetCompactMapPassages(applicationRequest).Select(passage => passage.Text)
+                    .Order(StringComparer.Ordinal));
+        }
         Assert.Equal(
             stagedPassages.Select(passage => passage.PassageId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
             result.SourceEvidence.Select(assertion => assertion.PassageId).Order(StringComparer.Ordinal));
@@ -867,12 +891,13 @@ public sealed class ImpactAnswerServiceTests
             CitationIds = ["SYNTH-WINDCHILL-CITATION"]
         };
         var trace = new RecordingExecutionTrace();
+        var modelConfiguration = new ModelConfiguration(
+            "model-1", "test", "test-model", "test-deployment", 256, 8192);
         var fixture = new Fixture(
             evidence: FourApplicationEvidence(),
             contextCompiler: compiler,
             sourceEvidenceRetriever: new FakeSourceEvidenceRetriever([oversizedPassage]),
-            modelConfiguration: new ModelConfiguration(
-                "model-1", "test", "test-model", "test-deployment", 256, 8192),
+            modelConfiguration: modelConfiguration,
             modelGateway: gateway,
             executionTrace: trace);
 
@@ -896,23 +921,29 @@ public sealed class ImpactAnswerServiceTests
         Assert.NotEmpty(gateway.MapRequests);
         Assert.Single(gateway.ReduceRequests);
         Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
-        Assert.True(gateway.MapCallCount > 4);
-
-        var mappedSegments = gateway.MapRequests
-            .SelectMany(GetCompactMapPassages)
-            .OrderBy(segment => segment.Index)
-            .ToArray();
-        Assert.NotEmpty(mappedSegments);
-        Assert.Equal(oversizedText, string.Concat(mappedSegments.Select(segment => segment.Text)));
-        Assert.All(mappedSegments, segment =>
-        {
-            Assert.StartsWith("sr", segment.ParentRecordAlias, StringComparison.Ordinal);
-            Assert.All(segment.PassageAliases, alias => Assert.StartsWith("pa", alias, StringComparison.Ordinal));
-            Assert.All(segment.EvidenceIds, alias => Assert.StartsWith("ev", alias, StringComparison.Ordinal));
-            Assert.All(segment.CitationIds, alias => Assert.StartsWith("ci", alias, StringComparison.Ordinal));
-            Assert.Equal(mappedSegments.Length, segment.Count);
-        });
-        Assert.Single(mappedSegments.Select(segment => segment.ParentRecordAlias).Distinct(StringComparer.Ordinal));
+        var effectiveMapBudget = Math.Min(
+            modelConfiguration.BroadAnswerMaxPromptTokens,
+            modelConfiguration.MaxInputTokens - modelConfiguration.MaxOutputTokens);
+        Assert.All(gateway.MapRequests, mapRequest =>
+            Assert.InRange(mapRequest.EstimatedInputTokens, 0, effectiveMapBudget));
+        Assert.All(
+            gateway.MapRequests.GroupBy(GetMapApplicationKey, StringComparer.OrdinalIgnoreCase),
+            applicationRequests => Assert.Single(applicationRequests));
+        var windchillMapRequest = Assert.Single(
+            gateway.MapRequests,
+            mapRequest => GetMapApplicationKey(mapRequest) == "Windchill");
+        Assert.DoesNotContain(
+            oversizedText,
+            string.Join(Environment.NewLine, windchillMapRequest.Messages.Select(message => message.Content)),
+            StringComparison.Ordinal);
+        var windchillSummary = Assert.Single(
+            result.ApplicationSummaries,
+            summary => summary.ApplicationKey == "Windchill");
+        Assert.Equal("summarized", windchillSummary.Status);
+        Assert.Equal(1, windchillSummary.OmittedCandidateCount);
+        Assert.NotNull(windchillSummary.Summary);
+        Assert.Contains("application-candidates-omitted", result.IssueCodes);
+        Assert.Equal(4, result.ApplicationSummaries.Count(summary => summary.Status == "summarized"));
 
         var deniedGateway = new MapReduceTrackingModelGateway();
         var deniedFixture = new Fixture(
@@ -994,7 +1025,7 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
-    public async Task AnswerAsync_AttachesRelationshipContextToTheMapPackAndReduceRequest()
+    public async Task AnswerAsync_AddsRelationshipGuidanceToReduceWithoutCrossApplicationMapCall()
     {
         var observedAt = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
         var facts = new[]
@@ -1047,9 +1078,9 @@ public sealed class ImpactAnswerServiceTests
             CancellationToken.None);
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        var relationshipMapRequest = Assert.Single(gateway.MapRequests, request =>
+        Assert.NotEmpty(gateway.MapRequests);
+        Assert.DoesNotContain(gateway.MapRequests, request =>
             GetMapApplicationKey(request) == ApplicationAnswerPackBuilder.CrossApplicationKey);
-        Assert.Contains("WC_SAP_PART_TO_STOCK", relationshipMapRequest.Messages[^1].Content, StringComparison.Ordinal);
         var reduceRequest = Assert.Single(gateway.ReduceRequests);
         Assert.Contains("WC_SAP_PART_TO_STOCK", reduceRequest.Messages[^1].Content, StringComparison.Ordinal);
     }
@@ -1254,34 +1285,6 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
         Assert.Contains(result.Sources, source =>
             source.CitationId == "citation-1" && source.SourceSystem == "Codebeamer");
-    }
-
-    [Fact]
-    public async Task AnswerAsync_BroadMapFailureDoesNotReturnPartialAnswer()
-    {
-        var gateway = new MapReduceTrackingModelGateway(failApplication: "Configit");
-        var fixture = new Fixture(
-            evidence: FourApplicationEvidence(),
-            modelConfiguration: new ModelConfiguration(
-                "model-1", "test", "test-model", "test-deployment", 256, 8192)
-            {
-                MaxConcurrentAnswerStages = 2
-            },
-            modelGateway: gateway);
-
-        var result = await fixture.Service.AnswerAsync(
-            new ImpactAnswerRequest(
-                "investigation-1",
-                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
-            Authorization(),
-            RequestContext(),
-            CancellationToken.None);
-
-        Assert.Equal(AnswerDisposition.Failed, result.Disposition);
-        Assert.Empty(result.Impacts);
-        Assert.Equal(4, gateway.MapCallCount);
-        Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
-        Assert.Empty(gateway.ReduceRequests);
     }
 
     [Fact]
@@ -1907,7 +1910,7 @@ public sealed class ImpactAnswerServiceTests
         {
             AuthoritativeEntityIds = ["MAT-1"],
             RelationshipMappings = [mapping],
-            RelationshipResolution = new WindchillSapRelationshipResolutionEvidence(
+            WindchillSapRelationshipResolution = new WindchillSapRelationshipResolutionEvidence(
                 "resolved",
                 ["MAT-1"],
                 [],
@@ -1967,7 +1970,9 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
         Assert.True(Assert.IsType<ContextCompilationResult>(compiler.LastResult).NarrowWorkloadSatisfied);
         Assert.Equal([mapping], compiler.LastInput!.RelationshipMappings);
-        Assert.Equal("resolved", compiler.LastInput.RelationshipResolution?.ResolutionState);
+        Assert.Equal(
+            "resolved",
+            compiler.LastInput.WindchillSapRelationshipResolution?.ResolutionState);
         var acceptedImpact = Assert.Single(result.Impacts);
         Assert.Equal(mapping.MappingId, acceptedImpact.ClaimId);
         Assert.Equal(mapping.EvidenceIds, acceptedImpact.EvidenceIds);
@@ -2409,7 +2414,11 @@ public sealed class ImpactAnswerServiceTests
             RequestContext(),
             CancellationToken.None);
 
-        Assert.Contains(modelSummary, result.Summary, StringComparison.Ordinal);
+        Assert.Contains("Supplied Codebeamer Requirement candidates:", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("RAW-FACT-VALUE-CB-1", result.Summary, StringComparison.Ordinal);
+        Assert.Contains("RAW-FACT-VALUE-CB-2", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("CRS-1190", result.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("SR-001", result.Summary, StringComparison.Ordinal);
         Assert.Contains("Part number: 0000003874", result.Summary, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Revision: A", result.Summary, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(result.Facts, fact =>
@@ -2774,7 +2783,7 @@ public sealed class ImpactAnswerServiceTests
             CancellationToken.None);
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        Assert.Contains(compiler.Results, compilation => compilation.NarrowWorkloadSatisfied);
+        Assert.DoesNotContain(compiler.Results, compilation => compilation.NarrowWorkloadSatisfied);
         var scopeValidation = Assert.Single(trace.Events, item => item.Event == "answer.scope-validation");
         Assert.True(scopeValidation.Output!.Value.GetProperty("allApplicationRequest").GetBoolean());
         var graphRetrieval = Assert.Single(
@@ -3793,28 +3802,6 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
-    public async Task AnswerAsync_BroadensToGraphAndSourceWhenExactFactRetrievalIsEmpty()
-    {
-        var fixture = new Fixture(
-            factEvidenceRetriever: new FakeFactEvidenceRetriever());
-
-        var result = await fixture.Service.AnswerAsync(
-            new ImpactAnswerRequest(
-                "investigation-1",
-                "What is the material type?",
-                "conversation-1"),
-            Authorization(),
-            RequestContext(),
-            CancellationToken.None);
-
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
-        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
-        Assert.Equal(1, fixture.EvidenceSource.InvestigationCallCount);
-        Assert.Equal(1, fixture.SourceEvidenceRetriever.CallCount);
-        Assert.Equal(1, fixture.Gateway.CallCount);
-    }
-
-    [Fact]
     public async Task AnswerAsync_UsesSourcePassageWithoutGraphOrUnrequestedEvidenceWhenPassageExists()
     {
         var trace = new RecordingExecutionTrace();
@@ -4317,7 +4304,7 @@ public sealed class ImpactAnswerServiceTests
     [InlineData("source", "failed")]
     [InlineData("fact", "failed")]
     [InlineData("application", "failed")]
-    public async Task AnswerAsync_ContinuesToModelWhenRequestedRetrieverFails(
+    public async Task AnswerAsync_HandlesRequestedRetrieverFailuresWithoutInventingAnswers(
         string retrievalKind,
         string failureKind)
     {
@@ -4357,13 +4344,22 @@ public sealed class ImpactAnswerServiceTests
             RequestContext(),
             CancellationToken.None);
 
-        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(
+            retrievalKind == "fact" ? AnswerDisposition.Abstain : AnswerDisposition.Answer,
+            result.Disposition);
+        if (retrievalKind == "fact")
+        {
+            Assert.Empty(result.Facts);
+        }
         Assert.Equal(retrievalKind == "fact" ? 2 : 1, compiler.CallCount);
-        Assert.Equal(1, fixture.Gateway.CallCount);
-        var prompt = string.Join(
-            Environment.NewLine,
-            fixture.Gateway.LastRequest!.Messages.Select(message => message.Content));
-        Assert.DoesNotContain("synthetic", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(retrievalKind == "fact" ? 0 : 1, fixture.Gateway.CallCount);
+        if (fixture.Gateway.CallCount > 0)
+        {
+            var prompt = string.Join(
+                Environment.NewLine,
+                fixture.Gateway.LastRequest!.Messages.Select(message => message.Content));
+            Assert.DoesNotContain("synthetic", prompt, StringComparison.OrdinalIgnoreCase);
+        }
 
         var expectedStage = retrievalKind switch
         {
@@ -4582,8 +4578,14 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
         Assert.Empty(result.Impacts);
         Assert.Empty(result.Sources);
-        Assert.Contains("could not be verified", result.Summary, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(result.Issues, issue => issue.Code == "unresolved-answer-evidence");
+        Assert.Contains(
+            "couldn't resolve a related SAP material",
+            result.Summary,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            result.Issues,
+            issue => issue.Code is "no-impact-evidence" or "insufficient-impact-evidence");
+        Assert.Equal(0, fixture.Gateway.CallCount);
     }
 
     [Fact]
@@ -5344,6 +5346,2373 @@ public sealed class ImpactAnswerServiceTests
         Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
     }
 
+
+    [Fact]
+    public async Task AnswerAsync_PreservesSuccessfulApplicationSummariesWhenOneApplicationTimesOut()
+    {
+        var trace = new RecordingExecutionTrace();
+        var gateway = new MapReduceTrackingModelGateway(timeoutApplication: "Configit");
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway,
+            executionTrace: trace);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Contains("application-summary-timeout", result.IssueCodes);
+        Assert.Equal(3, result.ApplicationSummaries.Count(summary => summary.Status == "summarized"));
+        var unavailable = Assert.Single(
+            result.ApplicationSummaries,
+            summary => summary.ApplicationKey == "Configit");
+        Assert.Equal("unavailable", unavailable.Status);
+        Assert.Equal(4, gateway.MapCallCount);
+        Assert.Single(gateway.ReduceRequests);
+        Assert.Contains(
+            trace.Events,
+            item => item.Event == "model.invocation.failed" &&
+                item.Outcome == "timeout" &&
+                item.Input?.GetProperty("phase").GetString() == "map");
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_ReturnsStructuredPartialAnswerWhenFinalSynthesisTimesOut()
+    {
+        var gateway = new MapReduceTrackingModelGateway(timeoutReduce: true);
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Contains("final-synthesis-unavailable", result.IssueCodes);
+        Assert.Equal(4, result.ApplicationSummaries.Count(summary => summary.Status == "summarized"));
+        Assert.Contains(result.ApplicationSummaries, summary =>
+            summary.ApplicationKey == "Codebeamer" && summary.Status == "summarized");
+        Assert.Single(gateway.ReduceRequests);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_BroadMapReducePreservesAcceptedFactsWhenModelsReturnNone()
+    {
+        var fact = StageFact(
+            "sap-unrestricted-stock-1",
+            "SAP",
+            "sap.stock.unrestricted",
+            "10",
+            EngineeringFactValueType.Quantity,
+            DateTimeOffset.UtcNow);
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [fact]));
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            factEvidenceRetriever: factRetriever,
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this investigation."),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        var assertion = Assert.Single(result.Facts);
+        Assert.Equal(fact.FactId, assertion.FactId);
+        Assert.Equal("10", assertion.ExactValue.GetRawText());
+        Assert.Equal(fact.EvidenceIds, assertion.EvidenceIds);
+        Assert.Equal(fact.CitationIds, assertion.SourceIds);
+        Assert.Contains(result.Sources, source =>
+            source.CitationId == fact.CitationIds[0] &&
+            source.SourceSystem == fact.SourceApplication);
+        Assert.NotEmpty(gateway.MapRequests);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_EmitsRelationshipResultEnvelopeTelemetry()
+    {
+        var telemetry = new RecordingTelemetry();
+        var envelope = new RelationshipResultEnvelope(
+            new RelationshipEntityReference("Windchill", "Part", "private-source-id"),
+            new RelationshipResultMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "source-to-target",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption",
+                []),
+            [new RelationshipEntityReference("SAP", "Material", "private-target-id")],
+            new RelationshipRecordResolution(
+                "exact-identity-field",
+                ["private-target-id"],
+                [],
+                1.0,
+                [
+                    new RelationshipResolutionCandidate(
+                        "private-target-id",
+                        1.0,
+                        null,
+                        [],
+                        "selected"),
+                    new RelationshipResolutionCandidate(
+                        "private-rejected-target-id",
+                        0.4,
+                        null,
+                        [],
+                        "rejected")
+                ],
+                "not-ambiguous",
+                "windchill-sap-v2"),
+            new RelationshipTraversal(
+                "WC_SAP_PART_MATERIAL",
+                [
+                    new RelationshipStructuralEdgeReference("edge-1", "material-1", "stock-1", "HAS_STOCK", []),
+                    new RelationshipStructuralEdgeReference("edge-2", "material-2", "stock-2", "HAS_STOCK", []),
+                    new RelationshipStructuralEdgeReference("edge-3", "material-3", "stock-3", "HAS_STOCK", [])
+                ],
+                ["stock-1", "stock-2", "stock-3"],
+                "investigation-1",
+                1,
+                "decision-1"),
+            [
+                new RelationshipRetrievedFactReference(
+                    "fact-1",
+                    "stock-1",
+                    "sap.stock.blocked",
+                    "private-target-id",
+                    "stock-1"),
+                new RelationshipRetrievedFactReference(
+                    "fact-2",
+                    "stock-1",
+                    "sap.stock.unrestricted",
+                    "private-target-id",
+                    "stock-1"),
+                new RelationshipRetrievedFactReference(
+                    "fact-3",
+                    "stock-2",
+                    "sap.stock.blocked",
+                    "private-target-id-2",
+                    "stock-2"),
+                new RelationshipRetrievedFactReference(
+                    "fact-4",
+                    "stock-3",
+                    "sap.stock.blocked",
+                    "private-target-id-3",
+                    "stock-3")
+            ],
+            new RelationshipResultCompleteness("partial", 1, 1, 4, 4, false, "synthetic-partial-result"),
+            12.5);
+        var factEvidence = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [])
+        {
+            RelationshipResults = [envelope]
+        };
+        var fixture = new Fixture(
+            telemetry: telemetry,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: factEvidence));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the weight of REQ-123 and what impacts are represented in Windchill?",
+                "conversation-1"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+        var tags = telemetry.StageTags
+            .Where(item => item.Stage == "relationship-result-envelope")
+            .ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal);
+        Assert.Equal("WC_SAP_PART_MATERIAL", tags["relationship.catalog_rule_id"]);
+        Assert.Equal("REPRESENTS_SAME_PRODUCT", tags["relationship.canonical_type"]);
+        Assert.Equal("exact-identity-field", tags["relationship.resolution_method"]);
+        Assert.Equal(2, tags["relationship.candidate_count"]);
+        Assert.Equal(1, tags["relationship.target_count"]);
+        Assert.Equal(3, tags["relationship.traversed_edge_count"]);
+        Assert.Equal(4, tags["relationship.retrieved_fact_count"]);
+        Assert.Equal("partial", tags["relationship.completeness_status"]);
+        Assert.Equal(12.5, tags["relationship.envelope_construction_duration_ms"]);
+        Assert.DoesNotContain(
+            telemetry.StageTags.Select(item => item.Value?.ToString()),
+            value => value?.Contains("private-", StringComparison.Ordinal) == true);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_BroadMapFailurePreservesSuccessfulSummariesAsPartialAnswer()
+    {
+        var gateway = new MapReduceTrackingModelGateway(failApplication: "Configit");
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelConfiguration: new ModelConfiguration(
+                "model-1", "test", "test-model", "test-deployment", 256, 8192)
+            {
+                MaxConcurrentAnswerStages = 2
+            },
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Equal(3, result.ApplicationSummaries.Count(summary => summary.Status == "summarized"));
+        Assert.Equal(4, gateway.MapCallCount);
+        Assert.Equal(gateway.MapCallCount, gateway.MapFinishedCount);
+        Assert.Single(gateway.ReduceRequests);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_DistinguishesCompletedNoEvidenceFromUnavailableRetrieval()
+    {
+        var evidence = FourApplicationEvidence();
+        var evidenceWithoutCodebeamer = evidence with
+        {
+            Sources = evidence.Sources
+                .Where(source => !string.Equals(source.SourceSystem, "Codebeamer", StringComparison.OrdinalIgnoreCase))
+                .ToArray()
+        };
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?");
+        var completedGateway = new MapReduceTrackingModelGateway();
+        var completedFixture = new Fixture(
+            evidence: evidenceWithoutCodebeamer,
+            modelGateway: completedGateway);
+
+        var completed = await completedFixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, completed.Disposition);
+        Assert.Equal("no-evidence-returned", Assert.Single(
+            completed.ApplicationSummaries,
+            summary => string.Equals(
+                summary.ApplicationKey,
+                "Codebeamer",
+                StringComparison.OrdinalIgnoreCase)).Status);
+        Assert.DoesNotContain(completedGateway.MapRequests, mapRequest =>
+            GetMapApplicationKey(mapRequest) == "Codebeamer");
+
+        var unavailableGateway = new MapReduceTrackingModelGateway();
+        var unavailableFixture = new Fixture(
+            evidence: evidenceWithoutCodebeamer,
+            sourceEvidenceRetriever: new FakeSourceEvidenceRetriever(
+                failure: new SourceEvidenceUnavailableException("synthetic retrieval unavailable")),
+            modelGateway: unavailableGateway);
+
+        var unavailable = await unavailableFixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(1, unavailableFixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(AnswerDisposition.Answer, unavailable.Disposition);
+        Assert.Equal("partial", unavailable.Completeness);
+        Assert.Contains("application-evidence-unavailable", unavailable.IssueCodes);
+        Assert.Equal("unavailable", Assert.Single(
+            unavailable.ApplicationSummaries,
+            summary => string.Equals(
+                summary.ApplicationKey,
+                "Codebeamer",
+                StringComparison.OrdinalIgnoreCase)).Status);
+        Assert.DoesNotContain(unavailableGateway.MapRequests, mapRequest =>
+            GetMapApplicationKey(mapRequest) == "Codebeamer");
+
+        var factUnavailableGateway = new MapReduceTrackingModelGateway();
+        var factUnavailableTrace = new RecordingExecutionTrace();
+        var factUnavailableFixture = new Fixture(
+            evidence: evidenceWithoutCodebeamer,
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(
+                new FactEvidenceUnavailableException(
+                    "synthetic fact retrieval unavailable",
+                    "INVALID_FACT_EVIDENCE_REQUEST")),
+            modelGateway: factUnavailableGateway,
+            executionTrace: factUnavailableTrace,
+            scopePlanTransform: plan => plan with
+            {
+                FactEvidencePlan = new FactEvidencePlan(
+                    true,
+                    [],
+                    ["Codebeamer"],
+                    [],
+                    [],
+                    "test-fact-retrieval")
+            });
+
+        var factUnavailable = await factUnavailableFixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, factUnavailable.Disposition);
+        Assert.Equal("partial", factUnavailable.Completeness);
+        Assert.Contains("fact-evidence-unavailable", factUnavailable.IssueCodes);
+        Assert.Equal("unavailable", Assert.Single(
+            factUnavailable.ApplicationSummaries,
+            summary => string.Equals(
+                summary.ApplicationKey,
+                "Codebeamer",
+                StringComparison.OrdinalIgnoreCase)).Status);
+        Assert.DoesNotContain(factUnavailableGateway.MapRequests, mapRequest =>
+            GetMapApplicationKey(mapRequest) == "Codebeamer");
+        var factRetrievalFailure = Assert.Single(
+            factUnavailableTrace.Events,
+            item => item.Event == "retrieval.unavailable" &&
+                item.Stage == "fact-retrieval");
+        Assert.Equal(
+            "INVALID_FACT_EVIDENCE_REQUEST",
+            factRetrievalFailure.Diagnostics?.GetProperty("reasonCode").GetString());
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotSendAuthorizationFilteredApplicationEvidenceToModel()
+    {
+        const string privateRecordId = "UNAUTHORIZED-CONFIGIT-SECRET";
+        var evidence = FourApplicationEvidence();
+        var privateSource = evidence.Sources.Single(source => source.SourceSystem == "Configit") with
+        {
+            RecordId = privateRecordId
+        };
+        var evidenceWithPrivateRecord = evidence with
+        {
+            Sources = evidence.Sources
+                .Select(source => source.SourceSystem == "Configit" ? privateSource : source)
+                .ToArray()
+        };
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: evidenceWithPrivateRecord,
+            contextCompiler: new AuthorizationFilteringContextCompiler("Configit"),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "How is Steering represented across SAP, Configit, Windchill, and Codebeamer?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Equal("unavailable", Assert.Single(
+            result.ApplicationSummaries,
+            summary => string.Equals(
+                summary.ApplicationKey,
+                "Configit",
+                StringComparison.OrdinalIgnoreCase)).Status);
+        Assert.DoesNotContain(gateway.MapRequests, mapRequest =>
+            GetMapApplicationKey(mapRequest) == "Configit");
+        Assert.DoesNotContain(privateRecordId, JsonSerializer.Serialize(gateway.MapRequests), StringComparison.Ordinal);
+    }
+
+
+    [Theory]
+    [InlineData("not-found", false)]
+    [InlineData("resolved", true)]
+    [InlineData("ambiguous", false)]
+    public async Task AnswerAsync_BoundedRelationshipTraversalDoesNotBroadenWhenFactsAreEmpty(
+        string resolutionStatus,
+        bool materialResolved)
+    {
+        var traversal = new WindchillSapRelationshipTraversalEvidence
+        {
+            RuleId = "WC_SAP_PART_MATERIAL",
+            RelationshipType = "REPRESENTS_SAME_PRODUCT",
+            RelationshipBasis = "approved-project-assumption",
+            ResolutionStatus = resolutionStatus,
+            ResolutionMethod = materialResolved ? "exact-identity-field" : "none",
+            ResolutionScore = materialResolved ? 1 : null,
+            AmbiguityStatus = "not-ambiguous",
+            SourceApplication = "windchill",
+            SourceEntityType = "part",
+            SourceEntityId = "windchill-part-17",
+            TargetApplication = "sap",
+            TargetEntityType = "material",
+            TargetEntityIds = materialResolved ? ["sap-material-43"] : [],
+            RequestedFieldIds = ["sap.stock.blocked"]
+        };
+        var retriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [])
+        {
+            RelationshipTraversals = [traversal]
+        });
+        var compiler = new TrackingContextCompiler();
+        ScopePlanningResult? capturedScope = null;
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("windchill", "Part", "windchill-part-17", "Part 0000003874"),
+                ["windchill-part-17"],
+                []),
+            contextCompiler: compiler,
+            factEvidenceRetriever: retriever,
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                resolutionStatus,
+                "sap-material-43"),
+            scopePlanTransform: plan =>
+            {
+                capturedScope = plan;
+                return plan;
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is blocked stock for the SAP Material connected to Windchill Part 0000003874?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(
+                resolutionStatus == "ambiguous"
+                    ? AnswerDisposition.Clarify
+                    : resolutionStatus == "resolved"
+                        ? AnswerDisposition.Answer
+                        : AnswerDisposition.Abstain,
+                result.Disposition);
+        Assert.Empty(result.Facts);
+        Assert.Empty(result.Impacts);
+        Assert.Equal(materialResolved ? 1 : 0, retriever.CallCount);
+        var query = retriever.LastQuery;
+        if (materialResolved)
+        {
+            Assert.NotNull(query);
+            Assert.Equal(["sap.stock.blocked", "sap.material.material-number"], query.Plan.FieldIds);
+            Assert.Equal(["sap-material-43"], query.Plan.RelationshipTraversal!.ResolvedTargetEntityIds);
+            Assert.Contains("sap-material-43", result.Summary);
+            Assert.Contains("blocked stock", result.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("not available in the accepted snapshot", result.Summary);
+            Assert.True(
+                query.Plan.RelationshipTraversal is not null,
+                $"Expected a Part-to-Material traversal for system={query.Subject?.System}, type={query.Subject?.EntityType}, workload=[{string.Join(",", capturedScope?.WorkloadPlan?.Categories ?? [])}], factFields=[{string.Join(",", query.Plan.FieldIds)}].");
+        }
+        Assert.Equal(
+            resolutionStatus,
+            compiler.LastInput?.RelationshipResolution?.Status);
+        Assert.Equal(
+            materialResolved ? ["sap-material-43"] : [],
+            compiler.LastInput?.RelationshipResolution?.Targets
+                .Select(target => target.CanonicalId)
+                .ToArray() ?? []);
+        Assert.True(
+            fixture.EvidenceSource.InvestigationCallCount == 0,
+            $"Expected a narrow relation-only request. Categories=[{string.Join(",", capturedScope?.WorkloadPlan?.Categories ?? [])}], fields=[{string.Join(",", capturedScope?.WorkloadPlan?.FieldIds ?? [])}], requestedFacts=[{string.Join(",", capturedScope?.FactEvidencePlan?.FieldIds ?? [])}].");
+        Assert.True(
+            fixture.SourceEvidenceRetriever.CallCount == 0,
+            $"Source retrieval ran with workload=[{string.Join(",", fixture.SourceEvidenceRetriever.LastQuery?.QuestionWorkloadPlan?.Categories ?? [])}], exactFactOnly={capturedScope?.WorkloadPlan?.IsExactStructuredFactOnly}, relationship={query?.Plan.RelationshipTraversal?.RuleId}, narrowSatisfied={compiler.LastResult?.NarrowWorkloadSatisfied}.");
+        Assert.True(
+            fixture.ApplicationContextRetriever.CallCount == 0,
+            $"Application-context retrieval ran with workload=[{string.Join(",", capturedScope?.WorkloadPlan?.Categories ?? [])}], requested={capturedScope?.ApplicationContextPlan?.Requested}, planReason={capturedScope?.ApplicationContextPlan?.ReasonCode}, relationship={query?.Plan.RelationshipTraversal?.RuleId}.");
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_ReturnsResolvedMaterialWithoutRelationshipCitations()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialEntityId = "sap:material:mat7893";
+        var compiler = new TrackingContextCompiler();
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            contextCompiler: compiler,
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever("resolved", materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"What SAP Material is connected to Windchill Part {partId}?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.True(
+            result.Disposition == AnswerDisposition.Answer,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}"))}");
+        var package = Assert.IsType<ContextPackage>(compiler.LastResult?.Package);
+        var relationshipResolution = Assert.IsType<RelationshipResolutionResult>(package.RelationshipResolution);
+        Assert.Equal("resolved", relationshipResolution.Status);
+        Assert.Equal([materialEntityId], relationshipResolution.Targets
+            .Select(target => target.CanonicalId)
+            .ToArray());
+        Assert.Empty(package.Sources);
+        Assert.Empty(result.Sources);
+        Assert.Empty(result.ImpactChains);
+        Assert.Equal(0, fixture.EvidenceSource.CallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(1, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(partId, fixture.RelationshipResolutionRetriever.LastQuery?.Plan.SourceEntityId);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        var summary = Assert.IsType<string>(result.Summary);
+        Assert.Contains(partId, summary);
+        Assert.Contains("MAT7893", summary);
+        var resolutionDetails = Assert.IsType<RelationshipResolutionExplanation>(
+            result.RelationshipResolutionDetails);
+        Assert.Equal("shared-subject-representative", resolutionDetails.Method);
+        Assert.Equal(2, resolutionDetails.PrecedenceLevel);
+        Assert.Equal("not-ambiguous", resolutionDetails.AmbiguityStatus);
+        Assert.Contains("precedence=2", summary);
+        Assert.DoesNotContain(materialEntityId, summary);
+    }
+
+
+    [Theory]
+    [InlineData("Summarize all engineering and supply-chain information connected to Windchill Part {partId}.")]
+    [InlineData("Provide all SAP facts associated with Windchill Part {partId}?")]
+    public async Task AnswerAsync_BroadWindchillPartQueryReusesMaterialResolutionForSapAndGraphContext(
+        string questionTemplate)
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialEntityId = "sap:material:mat7893";
+        var factRetriever = new FakeFactEvidenceRetriever();
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            evidence: FourApplicationEvidence(),
+            factEvidenceRetriever: factRetriever,
+            modelGateway: gateway,
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                "resolved",
+                materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                questionTemplate.Replace("{partId}", partId, StringComparison.Ordinal)),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal(1, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(
+            [materialEntityId],
+            factRetriever.LastQuery?.Plan.RelationshipTraversal?.ResolvedTargetEntityIds);
+        var fieldRegistry = FactualFieldRegistry.Load();
+        Assert.Equal(
+            fieldRegistry.Fields
+                .Where(field => string.Equals(
+                    field.SourceApplication,
+                    "sap",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(field => field.FieldId)
+                .Order(StringComparer.Ordinal),
+            factRetriever.LastQuery?.Plan.FieldIds.Order(StringComparer.Ordinal));
+        Assert.Equal(1, fixture.EvidenceSource.CallCount);
+        Assert.True(gateway.MapCallCount > 0);
+        Assert.Contains("MAT7893", result.Summary);
+        Assert.Equal(
+            "shared-subject-representative",
+            result.RelationshipResolutionDetails?.Method);
+    }
+
+
+    [Theory]
+    [InlineData("What supply-chain impacts exist for Windchill Part OR:wt.part.WTPart:1717121?")]
+    [InlineData("What change activity, inventory activity, and accounting activity are associated with Windchill Part OR:wt.part.WTPart:1717121?")]
+    [InlineData("What supply-chain impacts exist for OR:wt.part.WTPart:1717121?")]
+    [InlineData("What inventory impacts exist for OR:wt.part.WTPart:1717121?")]
+    [InlineData("What operational impacts exist for OR:wt.part.WTPart:1717121?")]
+    [InlineData("What engineering and supply-chain impacts exist for OR:wt.part.WTPart:1717121?")]
+    [InlineData("What change activity, inventory activity, and accounting activity are associated with OR:wt.part.WTPart:1717121?")]
+    public async Task AnswerAsync_ComposesBroadWindchillSapImpactFromDeterministicFacts(string question)
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialEntityId = "sap:material:mat7893";
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        EngineeringFactEvidence Fact(
+            string factId,
+            string application,
+            string fieldId,
+            string value,
+            EngineeringFactValueType valueType,
+            string kind,
+            string entityId,
+            string nativeId,
+            string? unit = null,
+            string? currency = null)
+        {
+            var valueJson = valueType is EngineeringFactValueType.Quantity or EngineeringFactValueType.Money
+                ? value
+                : JsonSerializer.Serialize(value);
+            var fact = StageFact(factId, application, fieldId, valueJson, valueType, observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = kind,
+                NativeRecordKind = kind,
+                SourceEntityId = entityId,
+                SourceNativeId = nativeId,
+                Unit = unit,
+                Currency = currency,
+                Provenance = fact.Provenance with { NativeId = nativeId }
+            };
+        }
+
+        var facts = new List<EngineeringFactEvidence>
+        {
+            Fact("impact-change-number", "Windchill", "windchill.change-notice.number", "00042",
+                EngineeringFactValueType.Identifier, "change-notice", "OR:wt.change2.WTChangeOrder2:1715108",
+                "OR:wt.change2.WTChangeOrder2:1715108"),
+            Fact("impact-change-status", "Windchill", "windchill.change-notice.status", "Implementation",
+                EngineeringFactValueType.Status, "change-notice", "OR:wt.change2.WTChangeOrder2:1715108",
+                "OR:wt.change2.WTChangeOrder2:1715108"),
+            Fact("impact-change-description", "Windchill", "windchill.change-notice.description", "ECN for Orch Platform",
+                EngineeringFactValueType.Text, "change-notice", "OR:wt.change2.WTChangeOrder2:1715108",
+                "OR:wt.change2.WTChangeOrder2:1715108"),
+            Fact("impact-change-task", "Windchill", "windchill.change-task.number", "1715126",
+                EngineeringFactValueType.Identifier, "change-task", "OR:wt.change2.WTChangeActivity2:1715126",
+                "OR:wt.change2.WTChangeActivity2:1715126"),
+            Fact("unrelated-change-number", "Windchill", "windchill.change-notice.number", "00999",
+                EngineeringFactValueType.Identifier, "change-notice", "OR:wt.change2.WTChangeOrder2:1799999",
+                "OR:wt.change2.WTChangeOrder2:1799999"),
+            Fact("unrelated-change-task", "Windchill", "windchill.change-task.number", "19999",
+                EngineeringFactValueType.Identifier, "change-task", "OR:wt.change2.WTChangeActivity2:1799998",
+                "OR:wt.change2.WTChangeActivity2:1799998"),
+            Fact("impact-material", "SAP", "sap.material.material-number", "MAT7893",
+                EngineeringFactValueType.Identifier, "material", materialEntityId, "MAT7893"),
+            Fact("impact-stock-unrestricted", "SAP", "sap.stock.unrestricted", "10",
+                EngineeringFactValueType.Quantity, "stock-metric", "sap:stock:mat7893:1001", "MAT7893:1001",
+                unit: "EA"),
+            Fact("impact-stock-blocked", "SAP", "sap.stock.blocked", "0",
+                EngineeringFactValueType.Quantity, "stock-metric", "sap:stock:mat7893:1001", "MAT7893:1001",
+                unit: "EA"),
+            Fact("impact-stock-value", "SAP", "sap.stock.inventory-value", "12500",
+                EngineeringFactValueType.Money, "stock-metric", "sap:stock:mat7893:1001", "MAT7893:1001",
+                currency: "INR"),
+            Fact("impact-stock-plant", "SAP", "sap.stock.plant", "1001",
+                EngineeringFactValueType.Identifier, "stock-metric", "sap:stock:mat7893:1001", "MAT7893:1001"),
+            Fact("impact-stock-unit", "SAP", "sap.stock.unit", "EA",
+                EngineeringFactValueType.Identifier, "stock-metric", "sap:stock:mat7893:1001", "MAT7893:1001")
+        };
+
+        foreach (var movement in new[]
+                 {
+                     ("4900000311", "-1", "-500"),
+                     ("4900000314", "10", "5000"),
+                     ("5000000200", "1", "500")
+                 })
+        {
+            var entityId = $"sap:movement:{movement.Item1}";
+            facts.Add(Fact($"impact-movement-doc-{movement.Item1}", "SAP",
+                "sap.material-movement.material-document", movement.Item1,
+                EngineeringFactValueType.Identifier, "material-movement", entityId, movement.Item1));
+            facts.Add(Fact($"impact-movement-quantity-{movement.Item1}", "SAP",
+                "sap.material-movement.quantity-delta", movement.Item2,
+                EngineeringFactValueType.Quantity, "material-movement", entityId, movement.Item1, unit: "EA"));
+            facts.Add(Fact($"impact-movement-value-{movement.Item1}", "SAP",
+                "sap.material-movement.inventory-value-delta", movement.Item3,
+                EngineeringFactValueType.Money, "material-movement", entityId, movement.Item1, currency: "INR"));
+        }
+
+        foreach (var document in new[] { "1000000050", "1000000052", "5000000017" })
+        {
+            var entityId = $"sap:accounting:{document}:2017:field:number";
+            facts.Add(Fact($"impact-accounting-doc-{document}", "SAP",
+                "sap.accounting-document.number", document, EngineeringFactValueType.Identifier, "sap-field",
+                entityId, entityId));
+        }
+        for (var line = 1; line <= 6; line++)
+        {
+            var document = line <= 2 ? "1000000050" : line <= 4 ? "1000000052" : "5000000017";
+            var lineNumber = line.ToString("D6", CultureInfo.InvariantCulture);
+            var entityId = $"sap:accounting:{document}:2017:line:{lineNumber}";
+            var nativeId = $"{entityId}:field:number";
+            facts.Add(Fact($"impact-accounting-line-{line}", "SAP", "sap.accounting-line.number",
+                lineNumber, EngineeringFactValueType.Identifier, "sap-field", nativeId, nativeId));
+            facts.Add(Fact($"impact-accounting-gl-{line}", "SAP", "sap.accounting-line.gl-account",
+                line <= 4 ? "700105" : "191100", EngineeringFactValueType.Identifier, "sap-field",
+                $"{entityId}:field:gl-account", $"{entityId}:field:gl-account"));
+            facts.Add(Fact($"impact-accounting-amount-{line}", "SAP", "sap.accounting-line.signed-amount",
+                line <= 2 ? (line == 1 ? "-500" : "500") :
+                line <= 4 ? (line == 3 ? "5000" : "-5000") :
+                (line == 5 ? "500" : "-500"),
+                EngineeringFactValueType.Money, "sap-field", $"{entityId}:field:signed-amount",
+                $"{entityId}:field:signed-amount", currency: "INR"));
+        }
+        facts.Add(Fact("impact-accounting-production-order", "SAP",
+            "sap.accounting-line.production-order-reference", "1000060", EngineeringFactValueType.Identifier,
+            "sap-field", "sap:accounting:1000000050:2017:line:000001:field:production-order-reference",
+            "sap:accounting:1000000050:2017:line:000001:field:production-order-reference"));
+
+        foreach (var history in new[]
+                 {
+                     ("sap.history.movement-count", "3", EngineeringFactValueType.Scalar),
+                     ("sap.history.accounting-line-count", "6", EngineeringFactValueType.Scalar),
+                     ("sap.history.net-quantity-delta", "10", EngineeringFactValueType.Quantity),
+                     ("sap.history.net-inventory-value-delta", "5000", EngineeringFactValueType.Money),
+                     ("sap.history.quantity-reconstruction", "10 EA", EngineeringFactValueType.Text),
+                     ("sap.history.value-reconstruction", "5000 INR", EngineeringFactValueType.Text),
+                     ("sap.history.quantity-reconciliation", "reconciled", EngineeringFactValueType.Text),
+                     ("sap.history.value-reconciliation", "reconciled", EngineeringFactValueType.Text),
+                     ("sap.history.reconstruction-method", "movement-and-accounting-ledger", EngineeringFactValueType.Text)
+                 })
+        {
+            facts.Add(Fact($"impact-{history.Item1}", "SAP", history.Item1, history.Item2, history.Item3,
+                "history-metric", "sap:history:MAT7893", "MAT7893:history"));
+        }
+
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts)
+        {
+            RelationshipTraversals =
+            [
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_PART_REPRESENTATION",
+                    RelationshipType = "represented-by",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = partId,
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.part.WTPart:1717121@occurrence"]
+                },
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_PART_CHANGE_NOTICE",
+                    RelationshipType = "affected-by",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.part.WTPart:1717121@occurrence",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeOrder2:1715108"]
+                },
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_CHANGE_NOTICE_TASK",
+                    RelationshipType = "implements",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.change2.WTChangeOrder2:1715108",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeActivity2:1715126"]
+                },
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_PART_CHANGE_NOTICE",
+                    RelationshipType = "affected-by",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.part.WTPart:1799997",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeOrder2:1799999"]
+                },
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_CHANGE_NOTICE_TASK",
+                    RelationshipType = "implements",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.change2.WTChangeOrder2:1799999",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeActivity2:1799998"]
+                }
+            ]
+        };
+        FactEvidenceRetrievalResult ResultForQuery(FactEvidenceQuery query)
+        {
+            var queriedFacts = query.Plan.RelationshipTraversal is not null
+                ? facts.Where(fact =>
+                    string.Equals(fact.CanonicalEntityKind, "material", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fact.CanonicalEntityKind, "stock-metric", StringComparison.OrdinalIgnoreCase))
+                : query.Plan.SourceApplications.Contains("windchill", StringComparer.OrdinalIgnoreCase)
+                    ? facts.Where(fact =>
+                        fact.FieldId.StartsWith("windchill.change-notice.", StringComparison.OrdinalIgnoreCase) ||
+                        fact.FieldId.StartsWith("windchill.change-task.", StringComparison.OrdinalIgnoreCase))
+                    : facts.Where(fact =>
+                        query.Plan.FieldIds.Contains(fact.FieldId, StringComparer.Ordinal));
+            return factResult with { Facts = queriedFacts.ToArray() };
+        }
+
+        var factRetriever = question.Contains("accounting activity", StringComparison.OrdinalIgnoreCase)
+            ? new FakeFactEvidenceRetriever(resultFactory: ResultForQuery)
+            : new FakeFactEvidenceRetriever(result: factResult);
+        var narrationTrace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            executionTrace: narrationTrace,
+            modelContent:
+                """{"schemaVersion":"answer-v2","summary":"Engineering Change Notice 00042 is in Implementation with connected task 1715126. Inventory and SAP movement/accounting activity are summarized above.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            factEvidenceRetriever: factRetriever,
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever("resolved", materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("Engineering Change", result.Summary);
+        Assert.Contains("Change Notice 00042", result.Summary);
+        Assert.DoesNotContain("00999", result.Summary);
+        Assert.DoesNotContain("19999", result.Summary);
+        Assert.DoesNotContain(result.Facts, fact =>
+            fact.FactId is "unrelated-change-number" or "unrelated-change-task");
+        Assert.Contains("SAP Material MAT7893", result.Summary);
+        Assert.Contains("Inventory Position", result.Summary);
+        Assert.Contains("12500 INR", result.Summary);
+        Assert.Contains("Plant 1001", result.Summary);
+        Assert.Contains("Movement Activity", result.Summary);
+        Assert.Contains("3 movements", result.Summary);
+        Assert.Contains("4900000311", result.Summary);
+        Assert.Contains("net quantity delta: 10 EA", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("net inventory value delta: 5000 INR", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Accounting Activity", result.Summary);
+        Assert.Contains("3 documents", result.Summary);
+        Assert.True(result.Summary.Contains("6 lines", StringComparison.OrdinalIgnoreCase),
+            $"Expected accounting line count in summary:{Environment.NewLine}{result.Summary}");
+        Assert.Contains("700105", result.Summary);
+        Assert.Contains("1000060", result.Summary);
+        if (!question.Contains("accounting activity", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains("Historical Impact", result.Summary);
+            Assert.Contains("quantity reconciliation: reconciled", result.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("value reconciliation: reconciled", result.Summary, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.True(
+            result.Summary.Contains("Impact Interpretation", StringComparison.Ordinal),
+            $"Narration was not appended. Issues: {string.Join(",", result.IssueCodes)}; " +
+            $"model calls: {fixture.Gateway.CallCount}; trace: {string.Join(" | ", narrationTrace.Events
+                .Where(item => item.Event is "prompt.assembled" or "impact.narration.unavailable")
+                .Select(item => $"{item.Event}:{item.Output?.GetRawText() ?? item.Diagnostics?.GetRawText()}"))}");
+        Assert.Contains(
+            "available relationship evidence does not directly link those records to the resolved material",
+            result.Summary,
+            StringComparison.Ordinal);
+        Assert.Contains("wc-sap-activity-link-unverified", result.IssueCodes);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Contains("Engineering Change Notice 00042", result.Summary, StringComparison.Ordinal);
+        if (!question.Contains("accounting activity", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.True(
+                result.Summary.IndexOf("Impact Interpretation", StringComparison.Ordinal) >
+                result.Summary.IndexOf("Historical Impact", StringComparison.Ordinal));
+        }
+        Assert.DoesNotContain("Posting date:", result.Summary);
+        Assert.Contains(result.Sources, source => source.CitationId == facts[0].CitationIds[0]);
+        Assert.DoesNotContain(result.Sources, source => source.CitationId == "model-fabricated-source");
+        Assert.DoesNotContain(result.Facts, fact => fact.FactId == "model-fabricated-fact");
+        var originalStockValue = Assert.Single(facts, fact => fact.FactId == "impact-stock-value");
+        var returnedStockValue = Assert.Single(result.Facts, fact => fact.FactId == "impact-stock-value");
+        Assert.Equal(originalStockValue.ExactSourceValue.GetRawText(), returnedStockValue.ExactValue.GetRawText());
+        Assert.Equal(originalStockValue.EvidenceIds, returnedStockValue.EvidenceIds);
+        Assert.Equal(originalStockValue.CitationIds, returnedStockValue.SourceIds);
+        Assert.Empty(result.ApplicationSummaries);
+        Assert.DoesNotContain("application-candidates-omitted", result.IssueCodes);
+        if (question.Contains("accounting activity", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Null(factRetriever.LastQuery?.Plan.RelationshipTraversal);
+            Assert.Contains(
+                "sap.material-movement.material-document",
+                factRetriever.LastQuery?.Plan.FieldIds ?? []);
+            Assert.Contains(
+                "sap.accounting-document.number",
+                factRetriever.LastQuery?.Plan.FieldIds ?? []);
+        }
+        Assert.Equal(
+            question.Contains("accounting activity", StringComparison.OrdinalIgnoreCase) ? 3 : 2,
+            factRetriever.CallCount);
+        Assert.Equal(1, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+        Assert.Single(fixture.Gateway.Requests);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_BroadImpactNarrationExcludesFallbackMetadata()
+    {
+        var (fixture, facts) = CreateInventoryOnlyBroadImpactFixture(
+            """{"schemaVersion":"answer-v2","summary":"MAT7893 has 10 units available and its accounting records are linked to the material.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""");
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What change activity, inventory activity, and accounting activity are associated with WTPart:1717121?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal("partial", result.Completeness);
+        Assert.Contains("Inventory Position", result.Summary);
+        var missingActivities = Assert.Single(
+            result.Issues,
+            issue => issue.Code == "wc-sap-requested-activity-evidence-missing");
+        Assert.Contains("Engineering Change", missingActivities.Message, StringComparison.Ordinal);
+        Assert.Contains("Accounting Activity", missingActivities.Message, StringComparison.Ordinal);
+
+        var narrationRequest = Assert.Single(fixture.Gateway.Requests);
+        var narrationMessage = Assert.Single(
+            narrationRequest.Messages,
+            message => string.Equals(message.Role, "user", StringComparison.Ordinal));
+        Assert.Contains("MAT7893", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("1001", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("10", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("EA", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("2026-09-02", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("approved-project-assumption", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("fallback-snapshot", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fallback active", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.data-source", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.fallback-active", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.snapshot-captured-at", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.record-kind", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("evidence-fallback-data-source", narrationMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("citation-fallback-data-source", narrationMessage.Content, StringComparison.Ordinal);
+
+        foreach (var fact in facts)
+        {
+            var returnedFact = Assert.Single(result.Facts, answerFact => answerFact.FactId == fact.FactId);
+            Assert.Equal(fact.ExactSourceValue.GetRawText(), returnedFact.ExactValue.GetRawText());
+            Assert.Equal(fact.EvidenceIds, returnedFact.EvidenceIds);
+            Assert.Equal(fact.CitationIds, returnedFact.SourceIds);
+        }
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_BroadImpactDoesNotMarkUnrequestedSectionsPartial()
+    {
+        var (fixture, _) = CreateInventoryOnlyBroadImpactFixture();
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What inventory impacts exist for WTPart:1717121?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal("complete", result.Completeness);
+        Assert.DoesNotContain("wc-sap-requested-activity-evidence-missing", result.IssueCodes);
+        Assert.Contains("Inventory Position", result.Summary);
+        Assert.Equal(1, fixture.Gateway.CallCount);
+    }
+
+    private static (Fixture Fixture, EngineeringFactEvidence[] Facts) CreateInventoryOnlyBroadImpactFixture(
+        string? modelContent = null)
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialEntityId = "sap:material:mat7893";
+        var observedAt = DateTimeOffset.Parse("2026-09-02T08:52:12.742Z");
+        EngineeringFactEvidence StockFact(
+            string factId,
+            string fieldId,
+            string label,
+            string valueJson,
+            EngineeringFactValueType valueType,
+            string? unit = null,
+            string? currency = null)
+        {
+            var fact = StageFact(factId, "SAP", fieldId, valueJson, valueType, observedAt);
+            return fact with
+            {
+                SourceEntityId = "sap:stock:mat7893:1001",
+                SourceNativeId = "MAT7893:1001",
+                CanonicalEntityKind = "stock-metric",
+                NativeRecordKind = "stock-metric",
+                SourceFieldName = fieldId,
+                DisplayLabel = label,
+                Unit = unit,
+                Currency = currency,
+                CapturedAt = observedAt,
+                Provenance = fact.Provenance with
+                {
+                    Source = "fallback-snapshot",
+                    Provider = "fallback-snapshot",
+                    NativeId = "MAT7893:1001"
+                }
+            };
+        }
+
+        var facts = new[]
+        {
+            StockFact(
+                "inventory-unrestricted",
+                "sap.stock.unrestricted",
+                "Unrestricted stock",
+                "10",
+                EngineeringFactValueType.Quantity,
+                unit: "EA"),
+            StockFact(
+                "inventory-plant",
+                "sap.stock.plant",
+                "Plant",
+                "\"1001\"",
+                EngineeringFactValueType.Identifier),
+            StockFact(
+                "inventory-unit",
+                "sap.stock.unit",
+                "Unit",
+                "\"EA\"",
+                EngineeringFactValueType.Identifier),
+            StockFact(
+                "fallback-data-source",
+                "sap.stock.data-source",
+                "Data source",
+                "\"fallback-snapshot\"",
+                EngineeringFactValueType.Text),
+            StockFact(
+                "fallback-active",
+                "sap.stock.fallback-active",
+                "Fallback active",
+                "true",
+                EngineeringFactValueType.Boolean),
+            StockFact(
+                "snapshot-captured-at",
+                "sap.stock.snapshot-captured-at",
+                "Snapshot captured at",
+                "\"2026-09-02T08:52:12.742Z\"",
+                EngineeringFactValueType.Date),
+            StockFact(
+                "stock-record-kind",
+                "sap.stock.record-kind",
+                "Record kind",
+                "\"stock-metric\"",
+                EngineeringFactValueType.Text)
+        };
+        var fixture = new Fixture(
+            modelContent: modelContent ??
+                """{"schemaVersion":"answer-v2","summary":"Inventory activity concerns SAP material MAT7893.","impacts":[],"facts":[],"applicationContexts":[],"sourceEvidence":[],"warnings":[]}""",
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+                "investigation-1",
+                1,
+                "source-v1",
+                "ontology-v1",
+                "decision-1",
+                "request-1",
+                "trace-1",
+                facts)),
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever("resolved", materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+        return (fixture, facts);
+    }
+
+
+    [Theory]
+    [InlineData("provider-failure", "narration-provider-failed")]
+    [InlineData("provider-timeout", "narration-provider-timeout")]
+    [InlineData("invalid-output", "narration-output-invalid")]
+    [InlineData("missing-context", "narration-context-unavailable")]
+    [InlineData("prompt-assembly-failure", "narration-prompt-assembly-failed")]
+    [InlineData("prompt-budget", "narration-prompt-exceeds-configured-budget")]
+    [InlineData("prompt-budget-within-narration-cap", null)]
+    [InlineData("prompt-budget-exceeds-model-input", "narration-prompt-exceeds-configured-budget")]
+    [InlineData("correlation-mismatch", "narration-response-correlation-mismatch")]
+    [InlineData("caller-cancelled", null)]
+    public async Task AnswerAsync_BroadImpactCompositionOmitsUnavailableSectionsAndHandlesNarrationFailure(
+        string narrationFailure,
+        string? expectedReasonCode)
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialEntityId = "sap:material:mat7893";
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        EngineeringFactEvidence StockFact(
+            string factId,
+            string fieldId,
+            string value,
+            EngineeringFactValueType valueType)
+        {
+            var fact = StageFact(
+                factId,
+                "SAP",
+                fieldId,
+                valueType == EngineeringFactValueType.Quantity ? value : JsonSerializer.Serialize(value),
+                valueType,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = "stock-metric",
+                NativeRecordKind = "stock-metric",
+                SourceEntityId = "sap:stock:mat7893:1001",
+                SourceNativeId = "MAT7893:1001",
+                Provenance = fact.Provenance with { NativeId = "MAT7893:1001" }
+            };
+        }
+        var facts = new[]
+        {
+            StockFact("partial-stock-blocked", "sap.stock.blocked", "0", EngineeringFactValueType.Quantity) with { Unit = "EA" },
+            StockFact("partial-stock-plant", "sap.stock.plant", "1001", EngineeringFactValueType.Identifier),
+            StockFact("partial-stock-unit", "sap.stock.unit", "EA", EngineeringFactValueType.Identifier)
+        };
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            facts));
+        using var cancellation = new CancellationTokenSource();
+        var cancellingGateway = narrationFailure == "caller-cancelled"
+            ? new CallerCancellingModelGateway(cancellation)
+            : null;
+        var mismatchedGateway = narrationFailure == "correlation-mismatch"
+            ? new MismatchedRequestContextModelGateway()
+            : null;
+        IModelGateway? testGateway = cancellingGateway is not null
+            ? cancellingGateway
+            : mismatchedGateway;
+        var isNarrationBudgetBoundaryCase = narrationFailure is
+            "prompt-budget-within-narration-cap" or "prompt-budget-exceeds-model-input";
+        var narrationBudgetConfiguration = isNarrationBudgetBoundaryCase
+            ? new ModelConfiguration(
+                "model-1",
+                "test",
+                "test-model",
+                "test-deployment",
+                narrationFailure == "prompt-budget-exceeds-model-input" ? 1024 : 256,
+                narrationFailure == "prompt-budget-exceeds-model-input" ? 30_512 : 128_000)
+            {
+                BroadAnswerMaxPromptTokens = 20_000,
+                WindchillSapNarrationMaxPromptTokens = 40_000
+            }
+            : null;
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            modelContent: narrationFailure == "invalid-output" ? "not-json" : null,
+            modelFailure: narrationFailure == "provider-failure"
+                ? new HttpRequestException(
+                    "synthetic narration failure",
+                    null,
+                    HttpStatusCode.ServiceUnavailable)
+                : narrationFailure == "provider-timeout"
+                    ? new TimeoutException("synthetic narration timeout")
+                : null,
+            contextCompiler: narrationFailure == "missing-context" ? new DeniedContextCompiler() : null,
+            promptAssembler: narrationFailure == "prompt-assembly-failure"
+                ? new ThrowingPromptAssembler()
+                : narrationFailure == "prompt-budget"
+                    ? new OverestimatingPromptAssembler()
+                    : narrationFailure == "prompt-budget-within-narration-cap"
+                        ? new OverestimatingPromptAssembler(20_001)
+                        : narrationFailure == "prompt-budget-exceeds-model-input"
+                            ? new OverestimatingPromptAssembler(30_000)
+                    : null,
+            modelConfiguration: narrationBudgetConfiguration,
+            executionTrace: trace,
+            modelGateway: testGateway,
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            factEvidenceRetriever: factRetriever,
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever("resolved", materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            $"What supply-chain impacts exist for Windchill Part {partId}?");
+        var requestContext = RequestContext();
+        if (narrationFailure == "caller-cancelled")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.AnswerAsync(
+                request,
+                Authorization(),
+                requestContext,
+                cancellation.Token));
+            Assert.Equal(1, cancellingGateway?.CallCount);
+            Assert.DoesNotContain(trace.Events, item => item.Event == "impact.narration.unavailable");
+            return;
+        }
+
+        var result = await fixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            requestContext,
+            CancellationToken.None);
+
+        if (narrationFailure == "prompt-budget-within-narration-cap")
+        {
+            Assert.Equal(1, fixture.Gateway.CallCount);
+            Assert.DoesNotContain("wc-sap-narration-unavailable", result.IssueCodes);
+            return;
+        }
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("SAP Material MAT7893", result.Summary);
+        Assert.Contains("Inventory Position", result.Summary);
+        Assert.Contains("Plant 1001", result.Summary);
+        Assert.Contains("blocked stock 0 EA", result.Summary);
+        Assert.DoesNotContain("Movement Activity", result.Summary);
+        Assert.DoesNotContain("Accounting Activity", result.Summary);
+        Assert.DoesNotContain("Engineering Change", result.Summary);
+        Assert.DoesNotContain("Historical Impact", result.Summary);
+        Assert.DoesNotContain("Impact Interpretation", result.Summary);
+        Assert.Contains("wc-sap-narration-unavailable", result.IssueCodes);
+        var narrationIssue = Assert.Single(
+            result.Issues,
+            issue => issue.Code == "wc-sap-narration-unavailable");
+        Assert.Contains(expectedReasonCode!, narrationIssue.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic narration", narrationIssue.Message, StringComparison.Ordinal);
+        Assert.Equal("partial", result.Completeness);
+        Assert.Equal(3, result.Facts.Count);
+        Assert.Equal(3, result.Sources.Count);
+        var modelShouldRun = narrationFailure != "missing-context" &&
+                             narrationFailure != "prompt-assembly-failure" &&
+                             narrationFailure != "prompt-budget" &&
+                             narrationFailure != "prompt-budget-exceeds-model-input";
+        Assert.Equal(
+            modelShouldRun ? 1 : 0,
+            mismatchedGateway?.CallCount ?? fixture.Gateway.CallCount);
+        if (fixture.Gateway.CallCount > 0)
+        {
+            Assert.Equal("wc-sap-impact-narration", Assert.Single(fixture.Gateway.Requests).PromptBundleId);
+        }
+
+        var unavailableTrace = Assert.Single(
+            trace.Events,
+            item => item.Event == "impact.narration.unavailable");
+        Assert.Equal(requestContext.RequestId, unavailableTrace.RequestId);
+        Assert.Equal(requestContext.TraceId, unavailableTrace.TraceId);
+        Assert.Equal(
+            expectedReasonCode,
+            unavailableTrace.Diagnostics?.GetProperty("reasonCode").GetString());
+        if (narrationFailure is "prompt-budget" or "prompt-budget-exceeds-model-input")
+        {
+            var budgetTrace = Assert.Single(
+                trace.Events,
+                item => item.Event == "prompt.assembled" &&
+                        item.Outcome == "not-sent" &&
+                        item.Input is { } input &&
+                        input.GetProperty("phase").GetString() == "wc-sap-impact-narration");
+            var budgetOutput = budgetTrace.Output!.Value;
+            Assert.Equal(
+                narrationFailure == "prompt-budget" ? int.MaxValue : 30_000,
+                budgetOutput.GetProperty("estimatedInputTokens").GetInt32());
+            Assert.Equal(40_000, budgetOutput.GetProperty("configuredNarrationPromptTokens").GetInt32());
+            Assert.Equal(
+                narrationFailure == "prompt-budget" ? 128_000 : 30_512,
+                budgetOutput.GetProperty("maxInputTokens").GetInt32());
+            Assert.Equal(
+                narrationFailure == "prompt-budget" ? 256 : 1024,
+                budgetOutput.GetProperty("maxOutputTokens").GetInt32());
+            Assert.Equal(
+                narrationFailure == "prompt-budget" ? 127_744 : 29_488,
+                budgetOutput.GetProperty("effectiveInputTokenBudget").GetInt32());
+        }
+        if (narrationFailure is "provider-failure" or "provider-timeout")
+        {
+            var providerTrace = Assert.Single(trace.Events, item => item.Event == "model.invocation.failed");
+            Assert.Equal(
+                narrationFailure == "provider-failure" ? "HttpRequestException" : "TimeoutException",
+                providerTrace.Diagnostics?.GetProperty("errorType").GetString());
+            if (narrationFailure == "provider-failure")
+            {
+                Assert.Equal(
+                    (int)HttpStatusCode.ServiceUnavailable,
+                    providerTrace.Diagnostics?.GetProperty("httpStatusCode").GetInt32());
+            }
+        }
+
+        if (narrationFailure == "invalid-output")
+        {
+            var parserTrace = Assert.Single(trace.Events, item => item.Event == "model.output.parse-failed");
+            Assert.Equal("JsonReaderException", parserTrace.Diagnostics?.GetProperty("errorType").GetString());
+            Assert.True(parserTrace.Diagnostics?.TryGetProperty("lineNumber", out _) ?? false);
+            Assert.True(parserTrace.Diagnostics?.TryGetProperty("bytePositionInLine", out _) ?? false);
+        }
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_BroadImpactCompositionWithNoFactsAbstainsWithoutSynthesis()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            factEvidenceRetriever: new FakeFactEvidenceRetriever(),
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                "resolved",
+                "sap:material:mat7893"));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"What supply-chain impacts exist for Windchill Part {partId}?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Contains(result.Issues, issue => issue.Code == "wc-sap-impact-evidence-unavailable");
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_ResolvesNaturalLanguageWindchillPartToItsSubjectMaterialRepresentative()
+    {
+        const string partId = "windchill:part:steering";
+        const string materialEntityId = "sap:material:mat7893";
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, "Steering Part"),
+                [partId],
+                []),
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                "resolved",
+                materialEntityId)
+            {
+                TargetNativeIds = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [materialEntityId] = "MAT7893"
+                }
+            });
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which SAP material is connected to the Windchill Steering part?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("MAT7893", result.Summary);
+        Assert.DoesNotContain("Supported relationship chains", result.Summary);
+        Assert.Equal(1, fixture.Resolver.CallCount);
+        Assert.True(fixture.Resolver.LastInterpretation?.ResolveSubjectRepresentative);
+        Assert.Equal(1, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(partId, fixture.RelationshipResolutionRetriever.LastQuery?.Plan.SourceEntityId);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Theory]
+    [InlineData("ambiguous", AnswerDisposition.Clarify)]
+    [InlineData("not-found", AnswerDisposition.Abstain)]
+    public async Task AnswerAsync_DoesNotBroadenUnresolvedNaturalLanguageRelationshipQuestions(
+        string resolutionStatus,
+        AnswerDisposition expectedDisposition)
+    {
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", "windchill:part:steering", "Steering Part"),
+                ["windchill:part:steering"],
+                []),
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                resolutionStatus));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which SAP material is connected to the Windchill Steering part?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.True(
+            result.Disposition == expectedDisposition,
+            $"Disposition: {result.Disposition}; issues: {string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}"))}");
+        Assert.Equal(1, fixture.Resolver.CallCount);
+        Assert.Equal(1, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Theory]
+    [InlineData(EntityResolutionDisposition.Ambiguous)]
+    [InlineData(EntityResolutionDisposition.Unresolved)]
+    public async Task AnswerAsync_DoesNotBroadenWhenNameOnlyWindchillPartResolutionIsAmbiguousOrMissing(
+        EntityResolutionDisposition resolutionDisposition)
+    {
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                resolutionDisposition,
+                null,
+                resolutionDisposition == EntityResolutionDisposition.Ambiguous
+                    ? ["windchill:part:steering-a", "windchill:part:steering-b"]
+                    : [],
+                ["Accepted subject did not identify one Windchill Part."]));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Which SAP material is connected to the Windchill Steering part?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Clarify, result.Disposition);
+        Assert.Equal(1, fixture.Resolver.CallCount);
+        Assert.Equal(0, fixture.RelationshipResolutionRetriever.CallCount);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_ReturnsRelationshipTargetsInDeterministicOrder()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("Windchill", "Part", partId, partId),
+                [partId],
+                []),
+            relationshipResolutionRetriever: new StubRelationshipResolutionRetriever(
+                "resolved",
+                "MAT-B",
+                "MAT-A"));
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                $"What SAP Materials are connected to Windchill Part {partId}?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains(
+            $"SAP Materials connected to Windchill Part {partId}: MAT-A, MAT-B",
+            result.Summary);
+        Assert.Contains("method=shared-subject-representative", result.Summary);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_UsesTheBoundedRelationshipForCombinedMaterialAndStockQuestion()
+    {
+        string[] requestedFields =
+        [
+            "sap.stock.blocked",
+            "sap.stock.plant",
+            "sap.stock.value",
+            "sap.stock.unit"
+        ];
+        var traversal = new WindchillSapRelationshipTraversalEvidence
+        {
+            RuleId = "WC_SAP_PART_MATERIAL",
+            RelationshipType = "REPRESENTS_SAME_PRODUCT",
+            RelationshipBasis = "approved-project-assumption",
+            ResolutionStatus = "resolved",
+            ResolutionMethod = "exact-identity-field",
+            ResolutionScore = 1,
+            AmbiguityStatus = "not-ambiguous",
+            SourceApplication = "windchill",
+            SourceEntityType = "Part",
+            SourceEntityId = "windchill-part-17",
+            TargetApplication = "sap",
+            TargetEntityType = "material",
+            TargetEntityIds = ["sap-material-43"],
+            RequestedFieldIds = requestedFields
+        };
+        var retriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            [])
+        {
+            RelationshipTraversals = [traversal]
+        });
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("windchill", "Part", "windchill-part-17", "Part"),
+                ["windchill-part-17"],
+                []),
+            factEvidenceRetriever: retriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "For Windchill Part OR:wt.part.WTPart:1717121, what SAP Material is connected to it, and for each plant what is the exact blocked stock value and unit?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var query = Assert.IsType<FactEvidenceQuery>(retriever.LastQuery);
+        Assert.Equal(requestedFields, query.Plan.FieldIds);
+        var traversalPlan = Assert.IsType<FactEvidenceRelationshipTraversalPlan>(
+            query.Plan.RelationshipTraversal);
+        Assert.Equal("WC_SAP_PART_MATERIAL", traversalPlan.RuleId);
+        Assert.Equal("windchill-part-17", traversalPlan.SourceEntityId);
+        Assert.Equal("sap", traversalPlan.TargetApplication);
+        Assert.Equal(requestedFields, traversalPlan.RequestedFieldIds);
+        Assert.Equal(["sap-material-43"], traversalPlan.ResolvedTargetEntityIds);
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("sap-material-43", result.Summary);
+        Assert.Contains("blocked stock", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not available in the accepted snapshot", result.Summary);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Theory]
+    [InlineData("source-representation")]
+    [InlineData("part-occurrence")]
+    public async Task AnswerAsync_ConfiguredTraversalMapsValidatedWindchillPartRepresentationsToCatalogKind(
+        string storageKind)
+    {
+        var trace = new RecordingExecutionTrace();
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("windchill", storageKind, "canonical-windchill-part-42", "Part"),
+                ["canonical-windchill-part-42"],
+                []),
+            executionTrace: trace);
+
+        await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is blocked stock for the SAP Material connected to Windchill Part WC-PART-42?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.True(
+            fixture.FactEvidenceRetriever.LastQuery is FactEvidenceQuery,
+            string.Join(" | ", trace.Events
+                .Where(item => item.Event == "retrieval-plan.created")
+                .Select(item => item.Output?.ToString())));
+        var query = Assert.IsType<FactEvidenceQuery>(fixture.FactEvidenceRetriever.LastQuery);
+        Assert.True(
+            query.Plan.RelationshipTraversal is FactEvidenceRelationshipTraversalPlan,
+            string.Join(" | ", trace.Events
+                .Where(item => item.Event == "retrieval-plan.created")
+                .Select(item => item.Output?.ToString())));
+        var traversal = Assert.IsType<FactEvidenceRelationshipTraversalPlan>(query.Plan.RelationshipTraversal);
+        Assert.Equal("WC_SAP_PART_MATERIAL", traversal.RuleId);
+        Assert.Equal("windchill", traversal.SourceApplication);
+        Assert.Equal("part", traversal.SourceEntityType);
+        Assert.Equal("canonical-windchill-part-42", traversal.SourceEntityId);
+        Assert.Equal("sap", traversal.TargetApplication);
+        Assert.Equal("material", traversal.TargetEntityType);
+    }
+
+
+    [Theory]
+    [InlineData("Document", "windchill")]
+    [InlineData("Part", "sap")]
+    public async Task AnswerAsync_ConfiguredTraversalDoesNotMapUnrelatedRepresentations(
+        string candidateEntityType,
+        string candidateApplication)
+    {
+        var request = new ImpactAnswerRequest(
+            "investigation-1",
+            "What is blocked stock for the SAP Material connected to Windchill Part WC-PART-42?");
+        var interpretation = new QuestionInterpreter().Interpret(request, RequestContext()) with
+        {
+            CandidateEntityType = candidateEntityType,
+            CandidateApplication = candidateApplication
+        };
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("windchill", "source-representation", "canonical-record-42", "Record"),
+                ["canonical-record-42"],
+                []),
+            questionInterpreter: new StubQuestionInterpreter(interpretation));
+
+        await fixture.Service.AnswerAsync(
+            request,
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        var query = Assert.IsType<FactEvidenceQuery>(fixture.FactEvidenceRetriever.LastQuery);
+        Assert.Null(query.Plan.RelationshipTraversal);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotBroadenWhenExactFactRetrievalIsEmpty()
+    {
+        var fixture = new Fixture(
+            factEvidenceRetriever: new FakeFactEvidenceRetriever());
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the material type?",
+                "conversation-1"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Equal(1, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_DoesNotRetrieveBroadEvidenceForSubjectQuestionWithoutRegisteredFact()
+    {
+        var fixture = new Fixture();
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "What is the display name for Windchill Part 0000003874?"),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Equal(0, fixture.Resolver.CallCount);
+        Assert.Equal(0, fixture.FactEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.EvidenceSource.InvestigationCallCount);
+        Assert.Equal(0, fixture.SourceEvidenceRetriever.CallCount);
+        Assert.Equal(0, fixture.ApplicationContextRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Fact]
+    public async Task AnswerAsync_AbstainsWhenAggregatedCandidateHasNoAcceptedEvidence()
+    {
+        const string modelContent =
+            """{"schemaVersion":"answer-v1","summary":"REQ-999 is affected.","impacts":[{"claimId":"relationship:relationship-1","explanation":"REQ-123 affects P-1.","evidenceIds":["missing-evidence"],"sourceIds":["missing-source"]}],"warnings":["unsupported"]}""";
+        var fixture = new Fixture(modelContent: modelContent);
+
+        var result = await fixture.Service.AnswerAsync(
+            Request(), Authorization(), RequestContext(), CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Abstain, result.Disposition);
+        Assert.Empty(result.Impacts);
+        Assert.Contains(result.Issues, issue => issue.Code == "unresolved-answer-evidence");
+        Assert.Equal(1, fixture.Gateway.CallCount);
+    }
+
+
+    [Theory]
+    [InlineData("What other SAP entities are connected to SAP Material MAT7893?")]
+    [InlineData("Show all entity types connected to SAP Material MAT7893.")]
+    [InlineData("What records reference SAP Material MAT7893?")]
+    [InlineData("What SAP entity types exist for MAT7893?")]
+    public async Task AnswerAsync_DeterministicallyFormatsBoundedSapEntityInventory(string question)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        EngineeringFactEvidence InventoryFact(
+            string factId,
+            string kind,
+            string fieldId,
+            string sourceEntityId,
+            string nativeId,
+            string value)
+        {
+            var fact = StageFact(
+                factId,
+                "SAP",
+                fieldId,
+                JsonSerializer.Serialize(value),
+                EngineeringFactValueType.Text,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = kind,
+                NativeRecordKind = kind,
+                SourceEntityId = sourceEntityId,
+                SourceNativeId = nativeId,
+                Provenance = fact.Provenance with { NativeId = nativeId }
+            };
+        }
+
+        var inventoryFacts = new[]
+        {
+            InventoryFact("material", "source-representation", "sap.material.material-number", "sap:material:mat7893", "MAT7893", "MAT7893"),
+        }.Concat(Enumerable.Range(1, 9).Select(index =>
+            InventoryFact($"stock-{index}", "stock-metric", "sap.stock.blocked", $"sap:stock:{index}", $"MAT7893:stock-{index}", "0")))
+         .Concat(Enumerable.Range(1, 9).Select(index =>
+            InventoryFact($"history-{index}", "history-metric", "sap.history.movement-count", $"sap:history:{index}", $"MAT7893:history-{index}", "1")))
+         .Concat(Enumerable.Range(1, 3).Select(index =>
+            InventoryFact($"movement-{index}", "material-movement", "sap.material-movement.material-document", $"sap:movement:{index}", $"490000031{index}", "4900000311")))
+         .Concat(Enumerable.Range(1, 3).Select(index =>
+            InventoryFact($"document-{index}", "accounting-document", "sap.accounting-document.number", $"sap:accounting:{index}", $"10000000{index}", "1000000050")))
+         .Concat(Enumerable.Range(1, 6).Select(index =>
+            InventoryFact($"line-{index}", "accounting-line", "sap.accounting-line.number", $"sap:accounting:line:{index}", $"line:{index}", $"{index}")))
+         .Concat(Enumerable.Range(1, 9).Select(index =>
+            InventoryFact($"product-detail-{index}", "product-detail", "sap.material.base-unit", $"sap:product-detail:{index}", $"SAP-DETAIL-{index}", "EA")))
+         .Concat(Enumerable.Range(1, 70).Select(index =>
+            InventoryFact($"field-{index}", "sap-field", "sap.accounting-document.document-type", $"sap:sap-field:{index}", $"SAP-FIELD-{index}", "WA")))
+         .ToArray();
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            inventoryFacts));
+        var fixture = new Fixture(factEvidenceRetriever: factRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("Bounded SAP entity inventory for MAT7893", result.Summary);
+        Assert.Contains("Material: 1", result.Summary);
+        Assert.Contains("Stock Metrics: 9", result.Summary);
+        Assert.Contains("History Metrics: 9", result.Summary);
+        Assert.Contains("Material Movements: 3", result.Summary);
+        Assert.Contains("Accounting Documents: 3", result.Summary);
+        Assert.Contains("Accounting Lines: 6", result.Summary);
+        Assert.Contains("SAP Product Detail Entities: 9", result.Summary);
+        Assert.Contains("SAP Field Entities: 70", result.Summary);
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        Assert.Equal("bounded-sap-entity-inventory", factRetriever.LastQuery?.Plan.ReasonCode);
+    }
+
+
+    [Theory]
+    [InlineData("What change notices are connected to Windchill Part OR:wt.part.WTPart:1717121?")]
+    [InlineData("What change activities are associated with this part?")]
+    [InlineData("Which engineering changes affected this part?")]
+    [InlineData("What change notice introduced this revision?")]
+    public async Task AnswerAsync_DeterministicallyFormatsExistingChangeNoticeAndTask(
+        string question)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        EngineeringFactEvidence ChangeFact(string factId, string kind, string fieldId, string nativeId, string value)
+        {
+            var fact = StageFact(
+                factId,
+                "Windchill",
+                fieldId,
+                $"\"{value}\"",
+                fieldId.EndsWith(".status", StringComparison.Ordinal) ||
+                fieldId.EndsWith(".number", StringComparison.Ordinal)
+                    ? EngineeringFactValueType.Identifier
+                    : EngineeringFactValueType.Text,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = kind,
+                SourceNativeId = nativeId,
+                Provenance = fact.Provenance with { NativeId = nativeId },
+                EvidenceIds = [$"evidence-{factId}"],
+                CitationIds = [$"citation-{factId}"]
+            };
+        }
+
+        var noticeFacts = new[]
+        {
+            ChangeFact("change-number", "change-notice", "windchill.change-notice.number",
+                "OR:wt.change2.WTChangeOrder2:1715108", "00042"),
+            ChangeFact("change-status", "change-notice", "windchill.change-notice.status",
+                "OR:wt.change2.WTChangeOrder2:1715108", "Implementation"),
+            ChangeFact("change-description", "change-notice", "windchill.change-notice.description",
+                "OR:wt.change2.WTChangeOrder2:1715108", "ECN for Orch Platform")
+        };
+        var taskFact = ChangeFact("task-native-id", "change-task", "windchill.change-task.number",
+            "OR:wt.change2.WTChangeActivity2:1715126", "1715126");
+        var factResult = new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            noticeFacts.Concat([taskFact]).ToArray())
+        {
+            RelationshipTraversals =
+            [
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_PART_CHANGE_NOTICE",
+                    RelationshipType = "affected-by",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.part.WTPart:1717121",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeOrder2:1715108"],
+                    TraversalPath =
+                    [
+                        new WindchillSapRelationshipTraversalStep
+                        {
+                            Application = "Windchill",
+                            EntityType = "part",
+                            EntityId = "OR:wt.part.WTPart:1717121"
+                        },
+                        new WindchillSapRelationshipTraversalStep
+                        {
+                            Application = "Windchill",
+                            EntityType = "change-notice",
+                            EntityId = "OR:wt.change2.WTChangeOrder2:1715108"
+                        },
+                        new WindchillSapRelationshipTraversalStep
+                        {
+                            Application = "Windchill",
+                            EntityType = "change-task",
+                            EntityId = "OR:wt.change2.WTChangeActivity2:1715126"
+                        }
+                    ]
+                },
+                new WindchillSapRelationshipTraversalEvidence
+                {
+                    RuleId = "WC_CHANGE_NOTICE_TASK",
+                    RelationshipType = "implements",
+                    ResolutionStatus = "resolved",
+                    SourceApplication = "Windchill",
+                    SourceEntityId = "OR:wt.change2.WTChangeOrder2:1715108",
+                    TargetApplication = "Windchill",
+                    TargetEntityIds = ["OR:wt.change2.WTChangeActivity2:1715126"],
+                    TraversalPath =
+                    [
+                        new WindchillSapRelationshipTraversalStep
+                        {
+                            Application = "Windchill",
+                            EntityType = "change-notice",
+                            EntityId = "OR:wt.change2.WTChangeOrder2:1715108"
+                        },
+                        new WindchillSapRelationshipTraversalStep
+                        {
+                            Application = "Windchill",
+                            EntityType = "change-task",
+                            EntityId = "OR:wt.change2.WTChangeActivity2:1715126"
+                        }
+                    ]
+                }
+            ]
+        };
+        var retriever = new FakeFactEvidenceRetriever(result: factResult);
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity(
+                    "Windchill",
+                    "Part",
+                    "OR:wt.part.WTPart:1717121",
+                    "OR:wt.part.WTPart:1717121"),
+                ["OR:wt.part.WTPart:1717121"],
+                []),
+            factEvidenceRetriever: retriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("00042", result.Summary);
+        Assert.Contains("OR:wt.change2.WTChangeOrder2:1715108", result.Summary);
+        Assert.Contains("Implementation", result.Summary);
+        Assert.Contains("ECN for Orch Platform", result.Summary);
+        Assert.Contains("OR:wt.change2.WTChangeActivity2:1715126", result.Summary);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+    }
+
+
+    [Theory]
+    [InlineData("What material movements are associated with SAP Material MAT7893?")]
+    [InlineData("What inventory movements occurred?")]
+    [InlineData("What movement history exists?")]
+    [InlineData("What movement records are connected to this part through MAT7893?")]
+    public async Task AnswerAsync_DeterministicallyFormatsExistingMaterialMovementFacts(
+        string question)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        var movementFacts = new[]
+        {
+            ("4900000311", "261", "2016-08-25", "-1", "-500", "EA", "INR"),
+            ("4900000314", "561", "2016-08-25", "10", "5000", "EA", "INR"),
+            ("5000000200", "101", "2016-08-24", "1", "500", "EA", "INR")
+        }.SelectMany(movement => new[]
+        {
+            ("sap.material-movement.material-document", movement.Item1, EngineeringFactValueType.Identifier),
+            ("sap.material-movement.movement-type", movement.Item2, EngineeringFactValueType.Identifier),
+            ("sap.material-movement.posting-date", movement.Item3, EngineeringFactValueType.Date),
+            ("sap.material-movement.quantity-delta", movement.Item4, EngineeringFactValueType.Quantity),
+            ("sap.material-movement.inventory-value-delta", movement.Item5, EngineeringFactValueType.Money),
+            ("sap.material-movement.unit", movement.Item6, EngineeringFactValueType.Identifier),
+            ("sap.material-movement.currency", movement.Item7, EngineeringFactValueType.Identifier)
+        }.Select((field, index) =>
+        {
+            var fieldId = field.Item1;
+            var fact = StageFact(
+                $"movement-{movement.Item1}-{index}",
+                "SAP",
+                fieldId,
+                field.Item3 is EngineeringFactValueType.Quantity or EngineeringFactValueType.Money
+                    ? field.Item2
+                    : JsonSerializer.Serialize(field.Item2),
+                field.Item3,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = "material-movement",
+                NativeRecordKind = "material-movement",
+                SourceEntityId = $"sap:movement:{movement.Item1}",
+                SourceNativeId = movement.Item1,
+                Unit = fieldId.EndsWith(".quantity-delta", StringComparison.Ordinal) ? "EA" : null,
+                Currency = fieldId.EndsWith(".inventory-value-delta", StringComparison.Ordinal) ? "INR" : null,
+                Provenance = fact.Provenance with { NativeId = movement.Item1 }
+            };
+        })).ToArray();
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            movementFacts));
+        var fixture = new Fixture(factEvidenceRetriever: factRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("SAP material movements (3 documents)", result.Summary);
+        Assert.Contains("4900000311", result.Summary);
+        Assert.Contains("261", result.Summary);
+        Assert.Contains("2016-08-25", result.Summary);
+        Assert.Contains("Quantity change: -1 EA", result.Summary);
+        Assert.Contains("-500 INR", result.Summary);
+        Assert.Contains("4900000314", result.Summary);
+        Assert.Contains("561", result.Summary);
+        Assert.Contains("Quantity change: 10 EA", result.Summary);
+        Assert.Contains("5000 INR", result.Summary);
+        Assert.Contains("5000000200", result.Summary);
+        Assert.Contains("101", result.Summary);
+        Assert.Contains("2016-08-24", result.Summary);
+        Assert.Contains("Quantity change: 1 EA", result.Summary);
+        Assert.Contains("500 INR", result.Summary);
+        Assert.All(movementFacts, fact =>
+            Assert.Contains(fact.CitationIds[0], result.Summary, StringComparison.Ordinal));
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        Assert.Equal(
+            [
+                "sap.material-movement.currency",
+                "sap.material-movement.inventory-value-delta",
+                "sap.material-movement.material-document",
+                "sap.material-movement.movement-type",
+                "sap.material-movement.posting-date",
+                "sap.material-movement.quantity-delta",
+                "sap.material-movement.unit"
+            ],
+            factRetriever.LastQuery?.Plan.FieldIds.Order(StringComparer.Ordinal).ToArray());
+    }
+
+
+    [Theory]
+    [InlineData("What accounting records are associated with SAP Material MAT7893?")]
+    [InlineData("What financial records are connected to this material?")]
+    [InlineData("What accounting impacts exist?")]
+    public async Task AnswerAsync_DeterministicallyFormatsExistingAccountingDocumentsAndLines(
+        string question)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        var documents = new[]
+        {
+            ("1000000050", "WA", "2017", "0L", "2016-08-25", "4900000311"),
+            ("1000000052", "WA", "2017", "0L", "2016-08-25", "4900000314"),
+            ("5000000017", "WE", "2017", "0L", "2016-08-24", "5000000200")
+        };
+        var lines = new[]
+        {
+            ("1000000050", "000007", "700105", "1111010", "P010", "INR", "-1", "-500", "H", "EA", (string?)null),
+            ("1000000050", "000008", "895500", "1111010", "P010", "INR", "1", "500", "S", "EA", "1000060"),
+            ("1000000052", "000001", "700105", "1111010", "P010", "INR", "10", "5000", "S", "EA", (string?)null),
+            ("1000000052", "000002", "791112", "1111010", "P010", "INR", "-10", "-5000", "H", "EA", (string?)null),
+            ("5000000017", "000001", "700105", "1111010", "P010", "INR", "1", "500", "S", "EA", (string?)null),
+            ("5000000017", "000002", "191100", "1111010", "P010", "INR", "-1", "-500", "H", "EA", (string?)null)
+        };
+
+        EngineeringFactEvidence AccountingFact(
+            string kind,
+            string entityId,
+            string nativeId,
+            string fieldId,
+            string value,
+            EngineeringFactValueType valueType)
+        {
+            var factId = $"{nativeId}-{fieldId}";
+            var fact = StageFact(
+                factId,
+                "SAP",
+                fieldId,
+                JsonSerializer.Serialize(value),
+                valueType,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = kind,
+                NativeRecordKind = kind,
+                SourceEntityId = entityId,
+                SourceNativeId = nativeId,
+                Provenance = fact.Provenance with { NativeId = nativeId }
+            };
+        }
+
+        var accountingFacts = documents.SelectMany(document =>
+        {
+            var entityId = $"sap:accounting:{document.Item1}:2017";
+            var fields = new[]
+            {
+                ("sap.accounting-document.number", document.Item1),
+                ("sap.accounting-document.document-type", document.Item2),
+                ("sap.accounting-document.fiscal-year", document.Item3),
+                ("sap.accounting-document.ledger", document.Item4),
+                ("sap.accounting-document.posting-date", document.Item5),
+                ("sap.accounting-document.related-material-movement", document.Item6)
+            };
+            return fields.Select(field => AccountingFact(
+                "sap-field",
+                $"{entityId}:field:{field.Item1[(field.Item1.LastIndexOf('.') + 1)..]}",
+                $"{entityId}:field:{field.Item1[(field.Item1.LastIndexOf('.') + 1)..]}",
+                field.Item1,
+                field.Item2,
+                EngineeringFactValueType.Text));
+        }).Concat(lines.SelectMany(line =>
+        {
+            var entityId = $"sap:accounting:{line.Item1}:2017:line:{line.Item2}";
+            var fields = new List<(string FieldId, string Value, EngineeringFactValueType Type)>
+            {
+                ("sap.accounting-line.number", line.Item2, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.gl-account", line.Item3, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.profit-center", line.Item4, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.business-area", line.Item5, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.currency", line.Item6, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.quantity", line.Item7, EngineeringFactValueType.Quantity),
+                ("sap.accounting-line.signed-amount", line.Item8, EngineeringFactValueType.Money),
+                ("sap.accounting-line.debit-credit-indicator", line.Item9, EngineeringFactValueType.Identifier),
+                ("sap.accounting-line.unit", line.Item10, EngineeringFactValueType.Identifier)
+            };
+            if (line.Item11 is not null)
+            {
+                fields.Add((
+                    "sap.accounting-line.production-order-reference",
+                    line.Item11,
+                    EngineeringFactValueType.Identifier));
+            }
+            return fields.Select(field =>
+            {
+                var fieldEntityId =
+                    $"{entityId}:field:{field.FieldId[(field.FieldId.LastIndexOf('.') + 1)..]}";
+                return AccountingFact(
+                    "sap-field",
+                    fieldEntityId,
+                    fieldEntityId,
+                    field.FieldId,
+                    field.Value,
+                    field.Type);
+            });
+        })).ToArray();
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            accountingFacts));
+        var fixture = new Fixture(factEvidenceRetriever: factRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("Accounting documents (3)", result.Summary);
+        Assert.Contains("Accounting lines (6)", result.Summary);
+        Assert.All(documents, document =>
+        {
+            Assert.Contains(document.Item1, result.Summary);
+            Assert.Contains(document.Item2, result.Summary);
+            Assert.Contains(document.Item3, result.Summary);
+            Assert.Contains(document.Item4, result.Summary);
+            Assert.Contains(document.Item5, result.Summary);
+            Assert.Contains(document.Item6, result.Summary);
+        });
+        Assert.All(lines, line =>
+        {
+            Assert.Contains($"{line.Item1}:{line.Item2}", result.Summary);
+            Assert.Contains(line.Item3, result.Summary);
+            Assert.Contains(line.Item4, result.Summary);
+            Assert.Contains(line.Item5, result.Summary);
+            Assert.Contains(line.Item6, result.Summary);
+            Assert.Contains(line.Item7, result.Summary);
+            Assert.Contains(line.Item8, result.Summary);
+            Assert.Contains(line.Item9, result.Summary);
+            Assert.Contains(line.Item10, result.Summary);
+            if (line.Item11 is not null)
+            {
+                Assert.Contains(line.Item11, result.Summary);
+            }
+        });
+        Assert.Equal(
+            1,
+            result.Summary.Split("Production-order reference:", StringSplitOptions.None).Length - 1);
+        Assert.All(accountingFacts, fact =>
+        {
+            Assert.Contains(fact.EvidenceIds[0], result.Summary, StringComparison.Ordinal);
+            Assert.Contains(fact.CitationIds[0], result.Summary, StringComparison.Ordinal);
+            Assert.Contains(result.Sources, source =>
+                source.EvidenceId == fact.EvidenceIds[0] &&
+                source.CitationId == fact.CitationIds[0]);
+        });
+        Assert.Equal(accountingFacts.Length, result.Facts.Count);
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        Assert.Equal(
+            [
+                "sap.accounting-document.document-type",
+                "sap.accounting-document.fiscal-year",
+                "sap.accounting-document.ledger",
+                "sap.accounting-document.number",
+                "sap.accounting-document.posting-date",
+                "sap.accounting-document.related-material-movement",
+                "sap.accounting-line.business-area",
+                "sap.accounting-line.currency",
+                "sap.accounting-line.debit-credit-indicator",
+                "sap.accounting-line.gl-account",
+                "sap.accounting-line.number",
+                "sap.accounting-line.production-order-reference",
+                "sap.accounting-line.profit-center",
+                "sap.accounting-line.quantity",
+                "sap.accounting-line.signed-amount",
+                "sap.accounting-line.unit"
+            ],
+            factRetriever.LastQuery?.Plan.FieldIds.Order(StringComparer.Ordinal).ToArray());
+    }
+
+
+    [Theory]
+    [InlineData("What historical inventory activity exists for MAT7893?")]
+    [InlineData("What inventory reconciliation exists?")]
+    [InlineData("What valuation history exists?")]
+    [InlineData("What historical impacts exist for this material?")]
+    public async Task AnswerAsync_DeterministicallyFormatsExistingSapHistoryFacts(
+        string question)
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-02T00:00:00Z");
+        var historyValues = new[]
+        {
+            ("sap.history.accounting-line-count", "6", EngineeringFactValueType.Scalar),
+            ("sap.history.reconstruction-method", "\"running reconstruction from all accessible MATDOC rows\"", EngineeringFactValueType.Text),
+            ("sap.history.movement-count", "3", EngineeringFactValueType.Scalar),
+            ("sap.history.net-inventory-value-delta", "5000", EngineeringFactValueType.Scalar),
+            ("sap.history.net-quantity-delta", "10", EngineeringFactValueType.Scalar),
+            ("sap.history.quantity-reconciliation", "\"Yes\"", EngineeringFactValueType.Text),
+            ("sap.history.quantity-reconstruction", "\"+1 -1 +10 = 10\"", EngineeringFactValueType.Text),
+            ("sap.history.value-reconciliation", "\"Yes\"", EngineeringFactValueType.Text),
+            ("sap.history.value-reconstruction", "\"+500 -500 +5000 = 5000\"", EngineeringFactValueType.Text)
+        };
+        var historyFacts = historyValues.Select((field, index) =>
+        {
+            var fact = StageFact(
+                $"history-{index}",
+                "SAP",
+                field.Item1,
+                field.Item2,
+                field.Item3,
+                observedAt);
+            return fact with
+            {
+                CanonicalEntityKind = "history-metric",
+                NativeRecordKind = "history-metric",
+                SourceEntityId = "sap:history:MAT7893",
+                SourceNativeId = $"MAT7893:{field.Item1[(field.Item1.LastIndexOf('.') + 1)..]}",
+                Provenance = fact.Provenance with { NativeId = "MAT7893" }
+            };
+        }).ToArray();
+        var factRetriever = new FakeFactEvidenceRetriever(result: new FactEvidenceRetrievalResult(
+            "investigation-1",
+            1,
+            "source-v1",
+            "ontology-v1",
+            "decision-1",
+            "request-1",
+            "trace-1",
+            historyFacts));
+        var fixture = new Fixture(factEvidenceRetriever: factRetriever);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", question),
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Contains("Movement count: 3", result.Summary);
+        Assert.Contains("Accounting-line count: 6", result.Summary);
+        Assert.Contains("Net quantity delta: 10", result.Summary);
+        Assert.Contains("Net inventory-value delta: 5000", result.Summary);
+        Assert.Contains("Quantity reconstruction: +1 -1 +10 = 10", result.Summary);
+        Assert.Contains("Value reconstruction: +500 -500 +5000 = 5000", result.Summary);
+        Assert.Contains("Quantity reconciliation: Yes", result.Summary);
+        Assert.Contains("Value reconciliation: Yes", result.Summary);
+        Assert.Contains(
+            "Historical reconstruction method: running reconstruction from all accessible MATDOC rows",
+            result.Summary);
+        Assert.All(historyFacts, fact =>
+        {
+            Assert.Contains(fact.EvidenceIds[0], result.Summary, StringComparison.Ordinal);
+            Assert.Contains(fact.CitationIds[0], result.Summary, StringComparison.Ordinal);
+            Assert.Contains(result.Sources, source =>
+                source.EvidenceId == fact.EvidenceIds[0] &&
+                source.CitationId == fact.CitationIds[0]);
+        });
+        Assert.Equal(historyFacts.Length, result.Facts.Count);
+        Assert.Equal(1, factRetriever.CallCount);
+        Assert.Equal(0, fixture.Gateway.CallCount);
+        Assert.Equal(
+            [
+                "sap.history.accounting-line-count",
+                "sap.history.movement-count",
+                "sap.history.net-inventory-value-delta",
+                "sap.history.net-quantity-delta",
+                "sap.history.quantity-reconciliation",
+                "sap.history.quantity-reconstruction",
+                "sap.history.reconstruction-method",
+                "sap.history.value-reconciliation",
+                "sap.history.value-reconstruction"
+            ],
+            factRetriever.LastQuery?.Plan.FieldIds.Order(StringComparer.Ordinal).ToArray());
+    }
+
     private static ImpactAnswerRequest Request() =>
         new("investigation-1", "What impacts if REQ-123 changes?", "conversation-1");
 
@@ -5596,13 +7965,17 @@ public sealed class ImpactAnswerServiceTests
             IConversationTurnInterpreter? conversationTurnInterpreter = null,
             Func<ScopePlanningResult, ScopePlanningResult>? scopePlanTransform = null,
             Exception? evidenceFailure = null,
-            Exception? requestBriefFailure = null)
+            Exception? requestBriefFailure = null,
+            IQuestionInterpreter? questionInterpreter = null,
+            StubRelationshipResolutionRetriever? relationshipResolutionRetriever = null)
         {
             Resolver = new StubEntityResolver(resolution);
             ScopePlanner = new TrackingScopePlanner(scopePlanTransform);
             EvidenceSource = new StubEvidenceSource(evidence ?? Evidence(), evidenceFailure);
             SourceEvidenceRetriever = sourceEvidenceRetriever ?? new FakeSourceEvidenceRetriever();
             FactEvidenceRetriever = factEvidenceRetriever ?? new FakeFactEvidenceRetriever();
+            RelationshipResolutionRetriever = relationshipResolutionRetriever ??
+                new StubRelationshipResolutionRetriever();
             ApplicationContextRetriever = applicationContextRetriever ?? new FakeApplicationContextRetriever();
             Gateway = new StubModelGateway(
                 modelContent ?? ValidModelContent,
@@ -5613,7 +7986,7 @@ public sealed class ImpactAnswerServiceTests
             ContextCompiler = contextCompiler ?? new TrackingContextCompiler();
             Telemetry = telemetry ?? new RecordingTelemetry();
             Service = new ImpactAnswerService(
-                new QuestionInterpreter(),
+                questionInterpreter ?? new QuestionInterpreter(),
                 conversationTurnInterpreter ?? new ConversationTurnInterpreter(),
                 Resolver,
                 ScopePlanner,
@@ -5632,7 +8005,8 @@ public sealed class ImpactAnswerServiceTests
                 conversationStateRetention: conversationStateLifetime is { } lifetime
                     ? new ConversationStateRetentionOptions { LifetimeSeconds = (int)lifetime.TotalSeconds }
                     : null,
-                executionTrace: executionTrace);
+                executionTrace: executionTrace,
+                relationshipResolutionRetriever: RelationshipResolutionRetriever);
         }
 
         public StubEntityResolver Resolver { get; }
@@ -5640,12 +8014,15 @@ public sealed class ImpactAnswerServiceTests
         public StubEvidenceSource EvidenceSource { get; }
         public FakeSourceEvidenceRetriever SourceEvidenceRetriever { get; }
         public FakeFactEvidenceRetriever FactEvidenceRetriever { get; }
+        public StubRelationshipResolutionRetriever RelationshipResolutionRetriever { get; }
         public FakeApplicationContextRetriever ApplicationContextRetriever { get; }
         public StubModelGateway Gateway { get; }
         public IContextCompiler ContextCompiler { get; }
         public RecordingTelemetry Telemetry { get; }
         public ImpactAnswerService Service { get; }
     }
+
+
 
     private sealed class RecordingExecutionTrace : ICopilotExecutionTrace
     {
@@ -5697,6 +8074,7 @@ public sealed class ImpactAnswerServiceTests
         public List<(int OmissionCount, bool BudgetExhausted)> ContextQuality { get; } = [];
         public List<int> SourceEvidenceOmissionCounts { get; } = [];
         public List<(string Stage, string Failure)> StageFailures { get; } = [];
+        public List<(string Stage, string Name, object? Value)> StageTags { get; } = [];
 
         public IRuntimeTelemetryStage StartStage(
             string stage,
@@ -5745,9 +8123,8 @@ public sealed class ImpactAnswerServiceTests
             public void SetFailure(string category) =>
                 _failure = category;
 
-            public void SetTag(string name, object? value)
-            {
-            }
+            public void SetTag(string name, object? value) =>
+                owner.StageTags.Add((stage, name, value));
 
             public void Dispose()
             {
@@ -5881,6 +8258,13 @@ public sealed class ImpactAnswerServiceTests
             IReadOnlyList<FewShotPromptExample>? examples = null) =>
             throw new ArgumentException("private assembler detail");
 
+        public ModelRequest AssembleNarration(
+            ImpactAnswerRequest request,
+            ContextPackage context,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            throw new ArgumentException("private assembler detail");
+
         public ModelRequest AssembleMap(
             ImpactAnswerRequest request,
             ApplicationAnswerPack pack,
@@ -5899,12 +8283,15 @@ public sealed class ImpactAnswerServiceTests
             ImpactAnswerRequest request,
             ContextPackage ledger,
             IReadOnlyList<AnswerCandidate> mapResults,
+            RelationshipAnswerCoverage relationshipCoverage,
             PromptBundle prompt,
             ModelConfiguration configuration) =>
             throw new ArgumentException("private assembler detail");
     }
 
-    private sealed class OverestimatingPromptAssembler : IPromptAssembler
+
+
+    private sealed class OverestimatingPromptAssembler(int estimatedInputTokens = int.MaxValue) : IPromptAssembler
     {
         private readonly PromptAssembler _inner = new();
 
@@ -5930,7 +8317,17 @@ public sealed class ImpactAnswerServiceTests
             IReadOnlyList<FewShotPromptExample>? examples = null) =>
             _inner.Assemble(request, context, prompt, configuration, requestBrief, examples) with
             {
-                EstimatedInputTokens = int.MaxValue
+                EstimatedInputTokens = estimatedInputTokens
+            };
+
+        public ModelRequest AssembleNarration(
+            ImpactAnswerRequest request,
+            ContextPackage context,
+            PromptBundle prompt,
+            ModelConfiguration configuration) =>
+            _inner.AssembleNarration(request, context, prompt, configuration) with
+            {
+                EstimatedInputTokens = estimatedInputTokens
             };
 
         public ModelRequest AssembleMap(
@@ -5940,7 +8337,7 @@ public sealed class ImpactAnswerServiceTests
             ModelConfiguration configuration) =>
             _inner.AssembleMap(request, pack, prompt, configuration) with
             {
-                EstimatedInputTokens = int.MaxValue
+                EstimatedInputTokens = estimatedInputTokens
             };
 
         public ModelRequest AssembleMap(
@@ -5950,20 +8347,23 @@ public sealed class ImpactAnswerServiceTests
             ModelConfiguration configuration) =>
             _inner.AssembleMap(request, pack, prompt, configuration) with
             {
-                EstimatedInputTokens = int.MaxValue
+                EstimatedInputTokens = estimatedInputTokens
             };
 
         public ModelRequest AssembleReduce(
             ImpactAnswerRequest request,
             ContextPackage ledger,
             IReadOnlyList<AnswerCandidate> mapResults,
+            RelationshipAnswerCoverage relationshipCoverage,
             PromptBundle prompt,
             ModelConfiguration configuration) =>
-            _inner.AssembleReduce(request, ledger, mapResults, prompt, configuration) with
+            _inner.AssembleReduce(request, ledger, mapResults, relationshipCoverage, prompt, configuration) with
             {
-                EstimatedInputTokens = int.MaxValue
+                EstimatedInputTokens = estimatedInputTokens
             };
     }
+
+
 
     private sealed class TrackingScopePlanner(
         Func<ScopePlanningResult, ScopePlanningResult>? transform = null) : IScopePlanner
@@ -6558,6 +8958,184 @@ public sealed class ImpactAnswerServiceTests
         }
     }
 
+    private sealed class CallerCancellingModelGateway(CancellationTokenSource cancellation) : IModelGateway
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ModelResponse> GenerateAsync(
+            ModelRequest request,
+            CancellationToken cancellationToken)
+        {
+            CallCount++;
+            cancellation.Cancel();
+            return Task.FromCanceled<ModelResponse>(cancellation.Token);
+        }
+    }
+
+    private sealed class MismatchedRequestContextModelGateway : IModelGateway
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ModelResponse> GenerateAsync(
+            ModelRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            return Task.FromResult(new ModelResponse(
+                request.RequestContext with { RequestId = "mismatched-request" },
+                "{}",
+                "test",
+                "test-model",
+                null,
+                1,
+                1,
+                TimeSpan.FromMilliseconds(1)));
+        }
+    }
+
+    private sealed class StubRelationshipResolutionRetriever(
+        string status = "resolved",
+        params string[] targetEntityIds) : IRelationshipResolutionRetriever
+    {
+        private readonly Lattice.AI.Runtime.Contracts.Relationships.WindchillSapRelationshipCatalog _catalog =
+            WindchillSapRelationshipCatalogProvider.GetRequired();
+
+        public int CallCount { get; private set; }
+        public RelationshipResolutionQuery? LastQuery { get; private set; }
+        public IReadOnlyDictionary<string, string> TargetNativeIds { get; init; } =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        public Task<RelationshipResolutionResult> ResolveAsync(
+            RelationshipResolutionQuery query,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(query);
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            LastQuery = query;
+
+            var rule = _catalog.Rules.Single(candidate =>
+                string.Equals(candidate.RuleId, query.Plan.RuleId, StringComparison.Ordinal));
+            var relationshipBasis = Assert.IsType<string>(rule.RelationshipBasis);
+            var selectedTargetIds = status == "resolved"
+                ? (targetEntityIds.Length == 0 ? ["sap-material-43"] : targetEntityIds)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray()
+                : [];
+            var candidates = selectedTargetIds
+                .Select(targetId => new RelationshipResolutionCandidate(
+                    targetId,
+                    null,
+                    null,
+                    [],
+                    "selected"))
+                .ToArray();
+            var recordResolution = new RelationshipRecordResolution(
+                "shared-subject-representative",
+                selectedTargetIds,
+                [],
+                null,
+                candidates,
+                status == "ambiguous" ? "ambiguous" : "not-ambiguous",
+                _catalog.Version)
+            {
+                Status = status
+            };
+            return Task.FromResult(new RelationshipResolutionResult(
+                "1.0",
+                status,
+                new RelationshipEntityReference(
+                    query.Plan.SourceApplication,
+                    query.Plan.SourceEntityType,
+                    query.Plan.SourceEntityId),
+                new RelationshipResolutionMetadata(
+                    rule.RelationshipKind,
+                    rule.Direction,
+                    rule.RuleId,
+                    _catalog.Version,
+                    relationshipBasis),
+                selectedTargetIds
+                    .Select(targetId => new RelationshipEntityReference(
+                        query.Plan.TargetApplication,
+                        query.Plan.TargetEntityType,
+                        targetId,
+                        TargetNativeIds.TryGetValue(targetId, out var nativeId) ? nativeId : null))
+                    .ToArray(),
+                recordResolution,
+                new RelationshipResolutionBinding(
+                    query.InvestigationId,
+                    1,
+                    query.SourceVersion ?? "source-v1",
+                    query.OntologyVersion ?? "ontology-v1",
+                    query.Authorization.Scope.DecisionId,
+                    query.RequestContext.RequestId,
+                    query.RequestContext.TraceId)));
+        }
+    }
+
+    private sealed class StubQuestionInterpreter(QuestionInterpretation interpretation) : IQuestionInterpreter
+    {
+        public QuestionInterpretation Interpret(
+            ImpactAnswerRequest request,
+            RuntimeRequestContext requestContext) => interpretation;
+    }
+
+    private sealed class AuthorizationFilteringContextCompiler(string applicationKey) : IContextCompiler
+    {
+        private readonly ContextCompiler _inner = new();
+
+        public ContextCompilationResult Compile(ContextCompilationInput input)
+        {
+            var result = _inner.Compile(input);
+            if (result.Package is not { } package)
+                return result;
+
+            var filteredEvidenceIds = package.Sources
+                .Where(source => string.Equals(
+                    source.SourceSystem,
+                    applicationKey,
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(source => source.EvidenceId)
+                .ToHashSet(StringComparer.Ordinal);
+            var filteredPackage = package with
+            {
+                Claims = package.Claims
+                    .Where(claim => !claim.EvidenceIds.Any(filteredEvidenceIds.Contains))
+                    .ToArray(),
+                Sources = package.Sources
+                    .Where(source => !filteredEvidenceIds.Contains(source.EvidenceId))
+                    .ToArray(),
+                EngineeringFacts = package.EngineeringFacts
+                    .Where(fact =>
+                        !string.Equals(fact.SourceApplication, applicationKey, StringComparison.OrdinalIgnoreCase) &&
+                        !fact.EvidenceIds.Any(filteredEvidenceIds.Contains))
+                    .ToArray(),
+                ApplicationParticipation = package.ApplicationParticipation
+                    .Where(participation =>
+                        !string.Equals(
+                            participation.SourceApplication,
+                            applicationKey,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !participation.EvidenceIds.Any(filteredEvidenceIds.Contains))
+                    .ToArray(),
+                SourceEvidencePassages = package.SourceEvidencePassages
+                    .Where(passage =>
+                        !string.Equals(
+                            passage.SourceApplication,
+                            applicationKey,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !passage.EvidenceIds.Any(filteredEvidenceIds.Contains))
+                    .ToArray(),
+                RelationshipMappings = [],
+                RelationshipTraversals = [],
+                RelationshipResults = [],
+                RelationshipContext = null
+            };
+            return result with { Package = filteredPackage };
+        }
+    }
+
     private sealed class StubModelGateway(
         string content,
         Exception? failure,
@@ -6662,7 +9240,9 @@ public sealed class ImpactAnswerServiceTests
         string? failApplication = null,
         string? reduceContent = null,
         Func<IReadOnlyList<ModelRequest>, string>? reduceContentFactory = null,
-        Func<ModelRequest, string>? mapContentFactory = null) : IModelGateway
+        Func<ModelRequest, string>? mapContentFactory = null,
+        string? timeoutApplication = null,
+        bool timeoutReduce = false) : IModelGateway
     {
         private readonly object _sync = new();
         private readonly List<ModelRequest> _mapRequests = [];
@@ -6721,6 +9301,10 @@ public sealed class ImpactAnswerServiceTests
                 {
                     var delay = delayForApplication?.Invoke(application) ?? TimeSpan.FromMilliseconds(10);
                     await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    if (string.Equals(application, timeoutApplication, StringComparison.Ordinal))
+                    {
+                        throw new OperationCanceledException("synthetic map timeout");
+                    }
                     if (string.Equals(application, failApplication, StringComparison.Ordinal))
                     {
                         throw new InvalidOperationException("synthetic map failure");
@@ -6751,6 +9335,10 @@ public sealed class ImpactAnswerServiceTests
                 {
                     _reduceRequests.Add(request);
                     MapCallsFinishedWhenReducerStarted = MapFinishedCount;
+                }
+                if (timeoutReduce)
+                {
+                    throw new OperationCanceledException("synthetic reduce timeout");
                 }
                 return new ModelResponse(
                     request.RequestContext,

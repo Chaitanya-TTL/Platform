@@ -1,5 +1,23 @@
 export const WINDCHILL_SAP_RELATIONSHIP_CATALOG_VERSION = "windchill-sap-v2";
 
+export type WindchillSapIdentityFieldPair = {
+  readonly sourceProperty: string;
+  readonly targetProperty: string;
+};
+
+export type WindchillSapSourceCanonicalKind = "part" | "part-occurrence";
+export type WindchillSapTargetCanonicalKind = "material" | "source-representation";
+
+export type WindchillSapRecordResolutionConfiguration = {
+  readonly sourceCanonicalKinds: readonly WindchillSapSourceCanonicalKind[];
+  readonly targetCanonicalKinds: readonly WindchillSapTargetCanonicalKind[];
+  readonly exactIdentityFieldPairs: readonly WindchillSapIdentityFieldPair[];
+  readonly preferredProductIdProperty: string;
+  readonly fuzzyIdentityFieldPairs: readonly WindchillSapIdentityFieldPair[];
+  readonly minimumFuzzyScore: number;
+  readonly ambiguityScoreDelta: number;
+};
+
 export type WindchillSapStableRuleId =
   | "WC_SAP_PART_MATERIAL"
   | "WC_SAP_PREFERRED_PRODUCT_CONTEXT"
@@ -10,6 +28,7 @@ export type WindchillSapStableRuleId =
 export type WindchillSapRelationshipRule = {
   readonly ruleId: WindchillSapStableRuleId;
   readonly relationshipKind: string;
+  readonly relationshipBasis?: string;
   readonly sourceApplication: "windchill";
   readonly targetApplication: "sap";
   readonly sourceKinds: readonly string[];
@@ -23,6 +42,8 @@ export type WindchillSapRelationshipRule = {
   readonly limitations: readonly string[];
   readonly joinEligible: boolean;
   readonly joinStrategy: string;
+  readonly resolutionOrder?: readonly string[];
+  readonly resolution?: WindchillSapRecordResolutionConfiguration;
   readonly taxonomyMappingRequired?: boolean;
   readonly provenance: {
     readonly title: "SAP-Windchill Relationship Mapping";

@@ -4,6 +4,18 @@ public sealed record WindchillSapRelationshipProvenance(
     string Title,
     string Revision);
 
+public sealed record WindchillSapIdentityFieldPair(
+    string SourceProperty,
+    string TargetProperty);
+
+public sealed record WindchillSapRecordResolutionConfiguration(
+    IReadOnlyList<WindchillSapIdentityFieldPair> ExactIdentityFieldPairs,
+    string PreferredProductIdProperty,
+    IReadOnlyList<WindchillSapIdentityFieldPair> FuzzyIdentityFieldPairs,
+    double MinimumFuzzyScore,
+    double AmbiguityScoreDelta,
+    IReadOnlyList<string> TargetCanonicalKinds);
+
 public sealed record WindchillSapRelationshipRule(
     string RuleId,
     string RelationshipKind,
@@ -21,7 +33,10 @@ public sealed record WindchillSapRelationshipRule(
     bool JoinEligible,
     string JoinStrategy,
     bool? TaxonomyMappingRequired,
-    WindchillSapRelationshipProvenance Provenance);
+    WindchillSapRelationshipProvenance Provenance,
+    string? RelationshipBasis = null,
+    IReadOnlyList<string>? ResolutionOrder = null,
+    WindchillSapRecordResolutionConfiguration? Resolution = null);
 
 public sealed record WindchillSapRelationshipCatalog(
     string Version,

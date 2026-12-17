@@ -11,7 +11,11 @@ public static class PlmBrainServiceContract
     public const string ImpactEvidenceGrant = "investigation:read-impact-evidence";
 }
 
-public sealed record PlmBrainResolveEntityRequest(string CandidateEntityId);
+public sealed record PlmBrainResolveEntityRequest(string CandidateEntityId)
+{
+    public string? RequestedApplication { get; init; }
+    public string? RequestedEntityType { get; init; }
+}
 
 public sealed record PlmBrainEntityResolutionResponse(
     string ContractVersion,
@@ -41,6 +45,15 @@ public sealed record PlmBrainFactEvidenceRequest(
 public sealed record PlmBrainFactEvidenceResponse(
     string ContractVersion,
     FactEvidenceRetrievalResult Evidence);
+
+public sealed record PlmBrainRelationshipResolutionRequest(
+    FactEvidenceRelationshipTraversalPlan Plan,
+    string? SourceVersion,
+    string? OntologyVersion);
+
+public sealed record PlmBrainRelationshipResolutionResponse(
+    string ContractVersion,
+    RelationshipResolutionResult Result);
 
 public sealed record PlmBrainApplicationContextRequest(
     ApplicationContextPlan Plan,

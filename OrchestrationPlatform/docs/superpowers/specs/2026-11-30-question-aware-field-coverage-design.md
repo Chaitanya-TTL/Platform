@@ -1,5 +1,10 @@
 # Question-Aware Field Coverage Design
 
+> Historical design snapshot: the “Current State” below records the repository
+> as inspected when this design was written, not the current implementation.
+> See [the Windchill-SAP relationship guide](../../windchill-sap-relationship-guide.md)
+> for current implementation and replay status.
+
 ## Intent
 
 Correct a separate Copilot facts-and-coverage defect before resuming the latency workstream. The planner must resolve facts from the actual application fields present in the Steering investigation, including SAP, and choose a retrieval workload that matches the request without suppressing relevant evidence.

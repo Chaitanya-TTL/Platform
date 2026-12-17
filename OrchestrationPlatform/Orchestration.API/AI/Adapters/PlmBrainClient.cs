@@ -1,7 +1,9 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Evidence;
@@ -15,6 +17,8 @@ public interface IPlmBrainClient
     Task<PlmBrainEntityResolutionResponse> ResolveEntityAsync(
         string investigationId,
         string candidateEntityId,
+        string? requestedApplication,
+        string? requestedEntityType,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken);
@@ -42,6 +46,15 @@ public interface IPlmBrainClient
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken);
 
+    Task<PlmBrainRelationshipResolutionResponse> ResolveRelationshipAsync(
+        string investigationId,
+        FactEvidenceRelationshipTraversalPlan plan,
+        string? sourceVersion,
+        string? ontologyVersion,
+        AuthorizationContext authorization,
+        RuntimeRequestContext requestContext,
+        CancellationToken cancellationToken);
+
     Task<PlmBrainApplicationContextResponse> RetrieveApplicationContextAsync(
         string investigationId,
         ApplicationContextPlan plan,
@@ -59,6 +72,16 @@ public interface IPlmBrainClient
         CancellationToken cancellationToken);
 }
 
+public sealed class PlmBrainServiceException(
+    HttpStatusCode statusCode,
+    string reasonCode) : HttpRequestException(
+        $"PLM Brain returned a service error ({reasonCode}).",
+        null,
+        statusCode)
+{
+    public string ReasonCode { get; } = reasonCode;
+}
+
 public sealed class PlmBrainClient(
     HttpClient httpClient,
     PlmBrainWorkloadTokenProvider workloadTokenProvider,
@@ -68,16 +91,25 @@ public sealed class PlmBrainClient(
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower) }
     };
+    private static readonly Regex SanitizedReasonCode = new(
+        "^[A-Z][A-Z0-9_]{0,63}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public Task<PlmBrainEntityResolutionResponse> ResolveEntityAsync(
         string investigationId,
         string candidateEntityId,
+        string? requestedApplication,
+        string? requestedEntityType,
         AuthorizationContext authorization,
         RuntimeRequestContext requestContext,
         CancellationToken cancellationToken) =>
         PostAsync<PlmBrainResolveEntityRequest, PlmBrainEntityResolutionResponse>(
             $"/api/internal/v1/investigations/{Uri.EscapeDataString(investigationId)}/entity-resolution",
-            new PlmBrainResolveEntityRequest(candidateEntityId),
+            new PlmBrainResolveEntityRequest(candidateEntityId)
+            {
+                RequestedApplication = requestedApplication,
+                RequestedEntityType = requestedEntityType
+            },
             authorization,
             requestContext,
             cancellationToken);
@@ -119,6 +151,21 @@ public sealed class PlmBrainClient(
         PostAsync<PlmBrainFactEvidenceRequest, PlmBrainFactEvidenceResponse>(
             $"/api/internal/v1/investigations/{Uri.EscapeDataString(investigationId)}/fact-evidence",
             new PlmBrainFactEvidenceRequest(plan, sourceVersion, ontologyVersion),
+            authorization,
+            requestContext,
+            cancellationToken);
+
+    public Task<PlmBrainRelationshipResolutionResponse> ResolveRelationshipAsync(
+        string investigationId,
+        FactEvidenceRelationshipTraversalPlan plan,
+        string? sourceVersion,
+        string? ontologyVersion,
+        AuthorizationContext authorization,
+        RuntimeRequestContext requestContext,
+        CancellationToken cancellationToken) =>
+        PostAsync<PlmBrainRelationshipResolutionRequest, PlmBrainRelationshipResolutionResponse>(
+            $"/api/internal/v1/investigations/{Uri.EscapeDataString(investigationId)}/relationship-resolution",
+            new PlmBrainRelationshipResolutionRequest(plan, sourceVersion, ontologyVersion),
             authorization,
             requestContext,
             cancellationToken);
@@ -200,10 +247,40 @@ public sealed class PlmBrainClient(
         using (request)
         using (var response = await httpClient.SendAsync(request, cancellationToken))
         {
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+            {
+                var reasonCode = await ReadReasonCodeAsync(response.Content, cancellationToken);
+                throw new PlmBrainServiceException(response.StatusCode, reasonCode);
+            }
             return await response.Content.ReadFromJsonAsync<TResponse>(ServiceJsonOptions, cancellationToken)
                 ?? throw new InvalidOperationException("PLM Brain returned an empty response.");
         }
+    }
+
+    private static async Task<string> ReadReasonCodeAsync(
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        var body = await content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("code", out var codeElement) &&
+                codeElement.ValueKind == JsonValueKind.String)
+            {
+                var reasonCode = codeElement.GetString();
+                if (reasonCode is not null && SanitizedReasonCode.IsMatch(reasonCode))
+                {
+                    return reasonCode;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return "PLM_BRAIN_REQUEST_FAILED";
     }
 
     private static bool IsW3CTraceId(string traceId) =>

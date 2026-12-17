@@ -414,6 +414,46 @@ describe("SAP factual adapter", () => {
     expect(factsByFieldId.has("sap.stock.record-kind")).toBe(true);
   });
 
+  it("projects plant and unit from fields on the same stock record when value metadata lacks dimensions", () => {
+    const stock = sourceEntity("sap-blocked-stock-42", "stock-metric", "Blocked stock", [{
+      sourceFieldName: "value",
+      sourceValue: 0,
+    }, {
+      sourceFieldName: "plant",
+      sourceValue: "1001",
+    }, {
+      sourceFieldName: "unit",
+      sourceValue: "EA",
+    }]);
+
+    const result = sapFactSourceAdapterV1.map({
+      investigation: investigation([stock]),
+    });
+    const blockedStock = result.facts.find((fact) =>
+      fact.fieldId === "sap.stock.blocked");
+
+    expect(blockedStock).toMatchObject({
+      sourceEntityId: "sap-blocked-stock-42",
+      exactSourceValue: 0,
+      dimensions: [
+        { dimensionId: "plant", exactValue: "1001" },
+        { dimensionId: "unit", exactValue: "EA" },
+      ],
+      citationIds: expect.arrayContaining([
+        "sap-blocked-stock-42-evidence-0",
+        "sap-blocked-stock-42-evidence-1",
+        "sap-blocked-stock-42-evidence-2",
+      ]),
+    });
+    expect(blockedStock && "evidence" in blockedStock.provenance
+      ? blockedStock.provenance.evidence.map((item) => item.id)
+      : []).toEqual(expect.arrayContaining([
+      "sap-blocked-stock-42-evidence-0",
+      "sap-blocked-stock-42-evidence-1",
+      "sap-blocked-stock-42-evidence-2",
+    ]));
+  });
+
   it("maps SAP field nodes through their owning movement and accounting records", () => {
     const movement = sourceEntity("sap-movement-42", "material-movement", "Manufacturing Change 1", []);
     const quantity = sourceEntity("sap-movement-42-quantity", "sap-field", "Quantity Change", [{

@@ -283,6 +283,8 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
         public Task<PlmBrainEntityResolutionResponse> ResolveEntityAsync(
             string investigationId,
             string candidateEntityId,
+            string? requestedApplication,
+            string? requestedEntityType,
             AuthorizationContext authorization,
             RuntimeRequestContext requestContext,
             CancellationToken cancellationToken) =>
@@ -307,6 +309,16 @@ public sealed class PlmBrainSourceEvidenceRetrieverTests
         public Task<PlmBrainFactEvidenceResponse> RetrieveFactEvidenceAsync(
             string investigationId,
             FactEvidencePlan plan,
+            string? sourceVersion,
+            string? ontologyVersion,
+            AuthorizationContext authorization,
+            RuntimeRequestContext requestContext,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<PlmBrainRelationshipResolutionResponse> ResolveRelationshipAsync(
+            string investigationId,
+            FactEvidenceRelationshipTraversalPlan plan,
             string? sourceVersion,
             string? ontologyVersion,
             AuthorizationContext authorization,

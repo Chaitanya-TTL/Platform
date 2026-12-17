@@ -16,7 +16,7 @@
 
 - Preserve exact source field names, labels, values, units, currencies, dimensions, temporal metadata, provenance, evidence IDs, and citation IDs.
 - Keep current canonical field IDs for supported Codebeamer, Configit, and Windchill fields; add SAP fields with `sap.*` IDs.
-- Unknown or ambiguous workload planning broadens retrieval; it does not reject a question or create a new answer-blocking gate.
+- Unknown or ambiguous generic workload planning broadens retrieval; the bounded Windchill-to-SAP relationship path is an explicit exception and does not broaden when its target record is ambiguous or unresolved.
 - Do not add top-k retrieval, ranking cutoffs, generic context limits, evidence caps, answer caps, or retrieval limits.
 - Do not change authorization, request/snapshot binding, provenance, citation requirements, concurrency, request briefs, prompt packaging, or stage count.
 - Source passages cannot create canonical facts, exact values, or graph relationships.
@@ -327,3 +327,54 @@ Run `git diff --check` and inspect the final diff to ensure only this workstream
 git add docs/lattice-intelligence/Lattice_Full_Handover_For_New_Luna.md frontend/features/lattice-next/copilot/factual-retrieval/sap-fact-adapter.test.ts Lattice.AI.Runtime.Tests/QuestionUnderstanding/QuestionPlanningTests.cs
 git commit -m "test: validate question-aware field coverage"
 ```
+
+---
+
+## Follow-on: Bounded Windchill Part-to-SAP Material Retrieval
+
+This follow-on implements the Part-to-Material query-time expansion without
+changing the generic broad-workload policy above.
+
+**Status:** Runtime and focused automated-test implementation complete. A
+canonical TypeScript snapshot fixture and seven-scenario .NET HTTP route
+fixture pass; authorized real linked-request replay remains blocked by
+available snapshot evidence.
+
+- The relationship is accepted as `REPRESENTS_SAME_PRODUCT` under
+  `approved-project-assumption`; Part and Material identifiers remain distinct.
+- SAP target resolution follows accepted relationship evidence, exact supported
+  identity fields, exact shared `preferredProductId`, then high-confidence
+  fuzzy identity fields. The versioned `windchill-sap-v2` catalog configures a
+  `0.92` fuzzy threshold and `0.03` ambiguity delta.
+- Resolved SAP Material canonical IDs and requested registered field IDs scope
+  retrieval. Stock-metric facts require an authorized same-snapshot structural
+  edge. Plant, unit, currency, citations and source values are preserved.
+- Ambiguous and unresolved target resolution do not retrieve broad graph,
+  application-digest or source-passage evidence. Relationship evidence and the
+  target facts travel together into synthesis.
+- Focused validation: .NET build succeeded; 154 focused .NET tests and 48
+  focused TypeScript tests passed.
+- The canonical TypeScript snapshot fixture passed 26 tests. The .NET
+  `WebApplicationFactory` test passed seven scenarios through
+  `/api/engineering/impact-answer`; its resolver, fact retriever and model are
+  deterministic fakes. Fixture results are not production replay evidence.
+- The fixture's blocked and unrestricted examples returned 12 EA and 42 EA at
+  plant 1000. “Show the stock by plant” requested only `sap.stock.plant` and
+  returned plant IDs 1000 and 2000, not quantities. The no-requested-fact
+  scenario triggered broad retrieval; the ambiguous scenario abstained with
+  HTTP 422 and no broad retrieval or synthesis.
+- Full-suite validation is not clean: .NET runtime tests reported 515 passed
+  and 5 failed; frontend Vitest reported 534 passed, 27 failed, and 2 skipped.
+  `npx tsc --noEmit` reports errors in unchanged application-inventory,
+  factual-router/response-composer, and retrieval-test files. The focused
+  Windchill-SAP tests pass; see
+  `docs/windchill-sap-relationship-guide.md` for exact fixture logs and
+  failure details.
+- No authorized real question replay was completed. No suitable accepted
+  snapshot with supported Part-to-Material identity, a structural
+  Material-to-stock-metric association, and citation-eligible SAP evidence was
+  found. Production stage timings and the under-20-second target are not
+  verified.
+- The bounded traversal can inform future cross-impact work but is not yet a
+  verified cross-impact engine; real linked SAP facts, citations and
+  dimensions must be demonstrated first.

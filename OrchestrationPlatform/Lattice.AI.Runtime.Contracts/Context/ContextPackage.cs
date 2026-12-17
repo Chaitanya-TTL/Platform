@@ -26,7 +26,12 @@ public sealed record ContextPackage(
         Array.Empty<ApplicationParticipationEvidence>();
     public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
         Array.Empty<WindchillSapRelationshipMappingEvidence>();
-    public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
+    public IReadOnlyList<WindchillSapRelationshipTraversalEvidence> RelationshipTraversals { get; init; } =
+        Array.Empty<WindchillSapRelationshipTraversalEvidence>();
+    public IReadOnlyList<RelationshipResultEnvelope> RelationshipResults { get; init; } =
+        Array.Empty<RelationshipResultEnvelope>();
+    public RelationshipResolutionResult? RelationshipResolution { get; init; }
+    public WindchillSapRelationshipResolutionEvidence? WindchillSapRelationshipResolution { get; init; }
     public WindchillSapRelationshipContextBlock? RelationshipContext { get; init; }
     public IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> WindchillCodebeamerRelationshipMappings { get; init; } =
         Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();

@@ -256,12 +256,59 @@ public sealed class ContextCompiler : IContextCompiler
             selectedEvidenceIds.UnionWith(claim.EvidenceIds);
         }
 
+        if (input.WorkloadPlan is
+                { Categories.Count: 1, FieldIds.Count: 0, SourceApplications.Count: 2 } relationshipWorkload &&
+            relationshipWorkload.Categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) &&
+            relationshipWorkload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
+            relationshipWorkload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase) &&
+            input.FactEvidence is { } relationshipEvidence &&
+            GetFactEvidenceResultBindingFailureReason(relationshipEvidence, input) is null)
+        {
+            var relationshipEvidenceIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var traversal in relationshipEvidence.RelationshipTraversals ??
+                         Array.Empty<WindchillSapRelationshipTraversalEvidence>())
+            {
+                if (traversal is not null)
+                    relationshipEvidenceIds.UnionWith(traversal.SourceEvidenceIds ?? Array.Empty<string>());
+            }
+
+            foreach (var result in relationshipEvidence.RelationshipResults ??
+                         Array.Empty<RelationshipResultEnvelope>())
+            {
+                if (result is null)
+                    continue;
+
+                relationshipEvidenceIds.UnionWith(
+                    result.Relationship?.PolicyEvidenceIds ?? Array.Empty<string>());
+                relationshipEvidenceIds.UnionWith(
+                    (result.RecordResolution?.Candidates ?? Array.Empty<RelationshipResolutionCandidate>())
+                    .Where(candidate => candidate is not null && candidate.Disposition == "selected")
+                    .SelectMany(candidate => candidate!.SupportingEvidenceIds ?? Array.Empty<string>()));
+                relationshipEvidenceIds.UnionWith(
+                    (result.Traversal?.StructuralEdgeReferences ?? Array.Empty<RelationshipStructuralEdgeReference>())
+                    .Where(edge => edge is not null)
+                    .SelectMany(edge => edge!.EvidenceIds ?? Array.Empty<string>()));
+            }
+
+            foreach (var evidenceId in relationshipEvidenceIds)
+            {
+                if (!string.IsNullOrWhiteSpace(evidenceId) &&
+                    usableSources.TryGetValue(evidenceId, out var source) &&
+                    IsSourceInScope(source, input.Scope))
+                {
+                    selectedEvidenceIds.Add(evidenceId);
+                }
+            }
+        }
+
         var packageSources = selectedEvidenceIds
             .Order(StringComparer.Ordinal)
             .Select(id => usableSources[id])
             .ToArray();
         var omittedFacts = new Dictionary<string, string>(StringComparer.Ordinal);
         var acceptedFacts = new List<EngineeringFactEvidence>();
+        var boundRelationshipTraversals = new List<WindchillSapRelationshipTraversalEvidence>();
+        var boundRelationshipResults = new List<RelationshipResultEnvelope>();
         if (input.FactEvidence is { } factEvidence)
         {
             var resultBindingFailure = GetFactEvidenceResultBindingFailureReason(factEvidence, input);
@@ -368,6 +415,29 @@ public sealed class ContextCompiler : IContextCompiler
 
                     acceptedFacts.Add(fact);
                 }
+
+                boundRelationshipTraversals.AddRange(
+                    (factEvidence.RelationshipTraversals ?? Array.Empty<WindchillSapRelationshipTraversalEvidence>())
+                    .Where(traversal => traversal is not null)
+                    .Select(traversal => traversal! with
+                    {
+                        SnapshotRevision = factEvidence.SnapshotRevision,
+                        AuthorizationDecisionId = factEvidence.AuthorizationDecisionId
+                    }));
+                boundRelationshipResults.AddRange(
+                    (factEvidence.RelationshipResults ?? Array.Empty<RelationshipResultEnvelope>())
+                    .Where(result =>
+                        result is not null &&
+                        result.Traversal is not null &&
+                        string.Equals(
+                            result.Traversal.InvestigationId,
+                            factEvidence.InvestigationId,
+                            StringComparison.Ordinal) &&
+                        result.Traversal.SnapshotRevision == factEvidence.SnapshotRevision &&
+                        string.Equals(
+                            result.Traversal.AuthorizationDecisionId,
+                            factEvidence.AuthorizationDecisionId,
+                            StringComparison.Ordinal)));
             }
         }
 
@@ -669,7 +739,7 @@ public sealed class ContextCompiler : IContextCompiler
             .GroupBy(mapping => mapping.MappingId, StringComparer.Ordinal)
             .Select(group => group.First())
             .ToArray();
-        var relationshipResolution = GetBoundFactRelationshipResolution(input);
+        var sapRelationshipResolution = GetBoundFactRelationshipResolution(input);
         var boundCodebeamerRelationshipResolution = GetBoundFactCodebeamerRelationshipResolution(input);
         var boundConfigitRelationshipResolution = GetBoundFactConfigitRelationshipResolution(input);
         var boundCodebeamerRelationshipMappings = GetBoundFactCodebeamerRelationshipMappings(input);
@@ -688,10 +758,12 @@ public sealed class ContextCompiler : IContextCompiler
                 acceptedPassages,
                 sourceEvidenceDiagnostics,
                 relationshipMappings,
-                relationshipResolution,
+                sapRelationshipResolution,
                 boundCodebeamerRelationshipMappings,
                 boundCodebeamerRelationshipResolution,
-                boundConfigitRelationshipResolution),
+                boundConfigitRelationshipResolution,
+                boundRelationshipTraversals,
+                boundRelationshipResults),
             SchemaVersion,
             CompilerVersion,
             input.Authorization.DecisionId,
@@ -706,11 +778,14 @@ public sealed class ContextCompiler : IContextCompiler
             EngineeringFacts = Array.AsReadOnly(acceptedFacts.ToArray()),
             ApplicationParticipation = Array.AsReadOnly(acceptedParticipation.ToArray()),
             RelationshipMappings = Array.AsReadOnly(relationshipMappings),
-            RelationshipResolution = relationshipResolution,
+            WindchillSapRelationshipResolution = sapRelationshipResolution,
             WindchillCodebeamerRelationshipMappings =
                 Array.AsReadOnly(boundCodebeamerRelationshipMappings.ToArray()),
             WindchillCodebeamerRelationshipResolution = boundCodebeamerRelationshipResolution,
             WindchillConfigitRelationshipResolution = boundConfigitRelationshipResolution,
+            RelationshipTraversals = Array.AsReadOnly(boundRelationshipTraversals.ToArray()),
+            RelationshipResults = Array.AsReadOnly(boundRelationshipResults.ToArray()),
+            RelationshipResolution = input.RelationshipResolution,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics
         };
 
@@ -718,7 +793,44 @@ public sealed class ContextCompiler : IContextCompiler
             .Build(input.WorkloadPlan, package);
         if (relationshipContext is not null)
         {
-            package = package with { RelationshipContext = relationshipContext };
+            package = package with
+            {
+                RelationshipContext = relationshipContext,
+                RelationshipTraversals = relationshipContext.RelationshipTraversals,
+                RelationshipResults = relationshipContext.RelationshipResults,
+                RelationshipResolution = relationshipContext.RelationshipResolution
+            };
+            if (relationshipContext.RelationshipTraversals.Count > 0 ||
+                relationshipContext.RelationshipResults.Count > 0 ||
+                relationshipContext.RelationshipResolution is not null)
+            {
+                package = package with
+                {
+                    PackageId = CreatePackageId(
+                        input,
+                        acceptedClaims,
+                        packageSources,
+                        acceptedFacts,
+                        acceptedParticipation,
+                        acceptedPassages,
+                        sourceEvidenceDiagnostics,
+                        relationshipMappings,
+                        sapRelationshipResolution,
+                        boundCodebeamerRelationshipMappings,
+                        boundCodebeamerRelationshipResolution,
+                        boundConfigitRelationshipResolution,
+                        relationshipContext.RelationshipTraversals,
+                        relationshipContext.RelationshipResults)
+                };
+            }
+        }
+        else
+        {
+            package = package with
+            {
+                RelationshipTraversals = Array.Empty<WindchillSapRelationshipTraversalEvidence>(),
+                RelationshipResults = Array.Empty<RelationshipResultEnvelope>()
+            };
         }
 
         var codebeamerRelationshipContext = new WindchillCodebeamerRelationshipContextBuilder()
@@ -744,14 +856,17 @@ public sealed class ContextCompiler : IContextCompiler
         var plan = CreateApprovedPlan(
             package,
             input.Budget.MaxEstimatedContextTokens,
-            input.Budget.TokenizerModelName);
+            input.Budget.TokenizerModelName,
+            input.WorkloadPlan);
         package = plan.Ledger;
         var disposition = plan.OversizedCandidateIds.Count > 0
             ? CompilationDisposition.ContextWindowExceeded
             : acceptedClaims.Count > 0 ||
               acceptedFacts.Count > 0 ||
               acceptedParticipation.Count > 0 ||
-              acceptedPassages.Count > 0
+              acceptedPassages.Count > 0 ||
+              package.RelationshipTraversals.Count > 0 ||
+              package.RelationshipResolution is not null
             ? CompilationDisposition.Ready
             : candidates.Count == 0 && omissions.Length == 0
                 ? CompilationDisposition.Empty
@@ -802,7 +917,8 @@ public sealed class ContextCompiler : IContextCompiler
         if (categories.Any(category =>
                 category is not (QuestionWorkloadCategory.ExactStructuredFact or
                     QuestionWorkloadCategory.ApplicationInventory or
-                    QuestionWorkloadCategory.SourcePassage)))
+                    QuestionWorkloadCategory.SourcePassage or
+                    QuestionWorkloadCategory.RelationshipExplanation)))
         {
             return null;
         }
@@ -819,7 +935,9 @@ public sealed class ContextCompiler : IContextCompiler
             (workload.FieldIds.Count == 0 ||
              (input.FactEvidence?.Facts.Count is not > 0 &&
               !unresolvedCodebeamerRelationship &&
-              !unresolvedConfigitRelationship)))
+              !unresolvedConfigitRelationship &&
+              !(workload.RequiresRelationshipTraversal &&
+                input.FactEvidence?.RelationshipResults is { Count: > 0 }))))
         {
             return null;
         }
@@ -854,6 +972,7 @@ public sealed class ContextCompiler : IContextCompiler
                 ? input.SourceEvidence
                 : null,
             FactEvidence = categories.Contains(QuestionWorkloadCategory.ExactStructuredFact) ||
+                categories.Contains(QuestionWorkloadCategory.RelationshipExplanation) ||
                 workload.ExplicitOnePerApplication
                 ? input.FactEvidence
                 : null,
@@ -880,18 +999,40 @@ public sealed class ContextCompiler : IContextCompiler
 
         var requestedFieldIds = workload.FieldIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var requestedApplications = workload.SourceApplications.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unresolvedConfigitRelationship =
+            package.WindchillConfigitRelationshipContext is { } configitContext &&
+            workload.SourceApplications.Contains("windchill", StringComparer.OrdinalIgnoreCase) &&
+            workload.SourceApplications.Contains("configit", StringComparer.OrdinalIgnoreCase) &&
+            workload.FieldIds.Intersect(configitContext.RequestedFactFieldIds, StringComparer.Ordinal).Any() &&
+            configitContext.Facts.Count == 0 &&
+            configitContext.Resolution.ResolutionState is "unresolved" or "not-applicable";
+        var requiresSelectedMaterialTarget =
+            workload.RequiresRelationshipTraversal &&
+            requestedApplications.Contains("Windchill") &&
+            requestedApplications.Contains("SAP");
+        var hasResolvedRelationship = requiresSelectedMaterialTarget
+            ? GetSelectedMaterialIds(package).Count > 0
+            : package.RelationshipTraversals.Any(traversal =>
+                  string.Equals(traversal.ResolutionStatus, "resolved", StringComparison.OrdinalIgnoreCase)) ||
+              GetSelectedMaterialIds(package).Count > 0;
         var categoriesSatisfied = workload.Categories.All(category => category switch
         {
-            QuestionWorkloadCategory.ExactStructuredFact =>
-                package.EngineeringFacts.Any(fact =>
-                    requestedFieldIds.Contains(fact.FieldId) &&
-                    (requestedApplications.Count == 0 || requestedApplications.Contains(fact.SourceApplication))) ||
-                unresolvedCodebeamerRelationship,
+            QuestionWorkloadCategory.ExactStructuredFact => requestedFieldIds.Count > 0 &&
+                (requestedFieldIds.All(fieldId => IsRequestedFieldSatisfied(
+                     package,
+                     fieldId,
+                     requestedFieldIds,
+                     requestedApplications,
+                     workload.RequiresRelationshipTraversal)) ||
+                 unresolvedCodebeamerRelationship ||
+                 unresolvedConfigitRelationship),
             QuestionWorkloadCategory.SourcePassage => package.SourceEvidencePassages.Count > 0,
             QuestionWorkloadCategory.ApplicationInventory => package.ApplicationParticipation.Count > 0,
+            QuestionWorkloadCategory.RelationshipExplanation => hasResolvedRelationship,
             _ => false
         });
-        if (!categoriesSatisfied)
+        if (!categoriesSatisfied ||
+            workload.RequiresRelationshipTraversal && !hasResolvedRelationship)
         {
             return false;
         }
@@ -937,6 +1078,205 @@ public sealed class ContextCompiler : IContextCompiler
 
         return relationshipContext.Resolution.ResolutionState is "unresolved" or "not-applicable";
     }
+
+    private static bool IsRequestedFieldSatisfied(
+        ContextPackage package,
+        string fieldId,
+        IReadOnlySet<string> requestedFieldIds,
+        IReadOnlySet<string> requestedApplications,
+        bool requiresRelationshipTraversal)
+    {
+        if (requiresRelationshipTraversal && string.Equals(
+                fieldId,
+                "sap.material.material-number",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return GetSelectedMaterialIds(package).Count > 0;
+        }
+
+        if (requiresRelationshipTraversal && IsStockDimensionField(fieldId))
+        {
+            var stockFacts = GetSelectedMaterialStockFacts(package, requestedFieldIds);
+            return stockFacts.Any(fact => HasRequestedStockDimension(fact, fieldId));
+        }
+
+        if (requiresRelationshipTraversal &&
+            string.Equals(fieldId, "sap.stock.value", StringComparison.OrdinalIgnoreCase))
+        {
+            return GetSelectedMaterialStockFacts(package, requestedFieldIds)
+                .Any(HasExactSourceValue);
+        }
+
+        var facts = requiresRelationshipTraversal &&
+                    string.Equals(fieldId, "sap.stock.blocked", StringComparison.OrdinalIgnoreCase)
+            ? GetSelectedMaterialStockFacts(package, requestedFieldIds)
+            : package.EngineeringFacts;
+        return facts.Any(fact =>
+            string.Equals(fact.FieldId, fieldId, StringComparison.OrdinalIgnoreCase) &&
+            (requestedApplications.Count == 0 ||
+             requestedApplications.Contains(fact.SourceApplication)) &&
+            (!requiresRelationshipTraversal ||
+             !string.Equals(fieldId, "sap.stock.blocked", StringComparison.OrdinalIgnoreCase) ||
+             HasExactSourceValue(fact)));
+    }
+
+    private static IReadOnlyList<string> GetSelectedMaterialIds(ContextPackage package)
+    {
+        if (string.IsNullOrWhiteSpace(package.Subject?.CanonicalId))
+        {
+            return [];
+        }
+
+        if (package.RelationshipResolution is { Status: "resolved" } resolution &&
+            string.Equals(resolution.Source.Application, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(resolution.Source.CanonicalKind, "part", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(resolution.Source.CanonicalId, package.Subject.CanonicalId, StringComparison.Ordinal) &&
+            string.Equals(resolution.Relationship.CanonicalType, "REPRESENTS_SAME_PRODUCT", StringComparison.Ordinal) &&
+            string.Equals(resolution.Relationship.Basis, "approved-project-assumption", StringComparison.Ordinal))
+        {
+            return resolution.Targets
+                .Where(target =>
+                    string.Equals(target.Application, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(target.CanonicalKind, "material", StringComparison.OrdinalIgnoreCase))
+                .Select(target => target.CanonicalId)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        var sourceResults = package.RelationshipResults
+            .Where(result =>
+                string.Equals(result.Source.Application, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(result.Source.CanonicalKind, "part", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(result.Relationship.CanonicalType, "REPRESENTS_SAME_PRODUCT", StringComparison.Ordinal) &&
+                string.Equals(result.Relationship.Basis, "approved-project-assumption", StringComparison.Ordinal) &&
+                string.Equals(result.Source.CanonicalId, package.Subject.CanonicalId, StringComparison.Ordinal))
+            .ToArray();
+        if (sourceResults.Any(result =>
+                string.Equals(result.RecordResolution.AmbiguityStatus, "ambiguous", StringComparison.Ordinal) ||
+                result.Completeness.Status is "ambiguous" or "unresolved" or "partial"))
+        {
+            return [];
+        }
+
+        var selectedIds = sourceResults
+            .Where(result =>
+                result.Relationship.PolicyEvidenceIds.Count > 0 &&
+                result.Completeness.Status is "complete" or "no-fact" &&
+                string.Equals(result.RecordResolution.AmbiguityStatus, "not-ambiguous", StringComparison.Ordinal) &&
+                result.RecordResolution.SelectedTargetIds.Count == 1 &&
+                result.Targets.Count == 1 &&
+                string.Equals(result.Targets[0].Application, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(result.Targets[0].CanonicalKind, "material", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    result.Targets[0].CanonicalId,
+                    result.RecordResolution.SelectedTargetIds[0],
+                    StringComparison.Ordinal))
+            .Select(result => result.RecordResolution.SelectedTargetIds[0])
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        return selectedIds;
+    }
+
+    private static IReadOnlyList<EngineeringFactEvidence> GetSelectedMaterialStockFacts(
+        ContextPackage package,
+        IReadOnlySet<string> requestedFieldIds)
+    {
+        var materialIds = GetSelectedMaterialIds(package).ToHashSet(StringComparer.Ordinal);
+        if (materialIds.Count == 0)
+        {
+            return [];
+        }
+
+        var metricFieldIds = requestedFieldIds
+            .Where(fieldId =>
+                fieldId.StartsWith("sap.stock.", StringComparison.OrdinalIgnoreCase) &&
+                !IsStockDimensionField(fieldId) &&
+                !string.Equals(fieldId, "sap.stock.value", StringComparison.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (metricFieldIds.Count == 0)
+        {
+            return [];
+        }
+
+        var resolutionFacts = package.EngineeringFacts
+            .Where(fact =>
+                string.Equals(fact.SourceApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                metricFieldIds.Contains(fact.FieldId) &&
+                (materialIds.Contains(fact.SourceEntityId) ||
+                 fact.SubjectId is not null && materialIds.Contains(fact.SubjectId)))
+            .ToArray();
+        var factsById = package.EngineeringFacts
+            .Where(fact => !string.IsNullOrWhiteSpace(fact.FactId))
+            .GroupBy(fact => fact.FactId, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
+
+        var referencedStockFacts = package.RelationshipResults
+            .Where(result =>
+                string.Equals(result.Relationship.CanonicalType, "REPRESENTS_SAME_PRODUCT", StringComparison.Ordinal) &&
+                string.Equals(result.Relationship.Basis, "approved-project-assumption", StringComparison.Ordinal) &&
+                string.Equals(result.Source.CanonicalId, package.Subject?.CanonicalId, StringComparison.Ordinal) &&
+                result.Relationship.PolicyEvidenceIds.Count > 0 &&
+                result.Completeness.Status == "complete" &&
+                string.Equals(result.RecordResolution.AmbiguityStatus, "not-ambiguous", StringComparison.Ordinal) &&
+                result.RecordResolution.SelectedTargetIds.Any(materialIds.Contains))
+            .SelectMany(result => result.RetrievedFactIds)
+            .Where(reference =>
+                materialIds.Contains(reference.MaterialEntityId) &&
+                !string.IsNullOrWhiteSpace(reference.StockMetricEntityId) &&
+                string.Equals(reference.OwnerEntityId, reference.StockMetricEntityId, StringComparison.Ordinal) &&
+                metricFieldIds.Contains(reference.FieldId) &&
+                factsById.TryGetValue(reference.FactId, out var fact) &&
+                string.Equals(fact.SourceEntityId, reference.OwnerEntityId, StringComparison.Ordinal) &&
+                string.Equals(fact.FieldId, reference.FieldId, StringComparison.Ordinal) &&
+                string.Equals(fact.SourceApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(fact.CanonicalEntityKind, "stock-metric", StringComparison.OrdinalIgnoreCase))
+            .Select(reference => factsById[reference.FactId])
+            .DistinctBy(fact => fact.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var fallbackStockFacts = package.RelationshipResolution is { } relationshipResolution
+            ? package.EngineeringFacts
+                .Where(fact =>
+                    metricFieldIds.Contains(fact.FieldId) &&
+                    IsFallbackStockFactBoundToResolvedMaterial(
+                        fact,
+                        relationshipResolution,
+                        package.Subject?.CanonicalId))
+                .ToArray()
+            : [];
+        return resolutionFacts
+            .Concat(referencedStockFacts)
+            .Concat(fallbackStockFacts)
+            .DistinctBy(fact => fact.FactId, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static bool HasRequestedStockDimension(EngineeringFactEvidence fact, string fieldId)
+    {
+        var dimensionId = string.Equals(fieldId, "sap.stock.plant", StringComparison.OrdinalIgnoreCase)
+            ? "plant"
+            : "unit";
+        return fact.Dimensions.Any(dimension =>
+            string.Equals(dimension.DimensionId, dimensionId, StringComparison.OrdinalIgnoreCase) &&
+            HasExactDimensionValue(dimension.ExactValue));
+    }
+
+    private static bool HasExactSourceValue(EngineeringFactEvidence fact) =>
+        fact.ExactSourceValue.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+
+    private static bool HasExactDimensionValue(JsonElement value) =>
+        value.ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.Null => false,
+            JsonValueKind.String => !string.IsNullOrWhiteSpace(value.GetString()),
+            _ => true
+        };
+
+    private static bool IsStockDimensionField(string fieldId) =>
+        string.Equals(fieldId, "sap.stock.plant", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(fieldId, "sap.stock.unit", StringComparison.OrdinalIgnoreCase);
 
     private static ContextCompilationResult Denied(
         ContextCompilationInput input,
@@ -1252,7 +1592,7 @@ public sealed class ContextCompiler : IContextCompiler
         input.WorkloadPlan is { } workload &&
         workload.SourceApplications.Contains("Windchill", StringComparer.OrdinalIgnoreCase) &&
         workload.SourceApplications.Contains("SAP", StringComparer.OrdinalIgnoreCase) &&
-        input.RelationshipResolution?.ResolutionState is "resolved" or "unresolved" or "ambiguous" &&
+        input.WindchillSapRelationshipResolution?.ResolutionState is "resolved" or "unresolved" or "ambiguous" &&
         workload.FieldIds.Any(fieldId =>
             fieldId.StartsWith("sap.stock.", StringComparison.Ordinal) ||
             fieldId.StartsWith("sap.material-movement.", StringComparison.Ordinal) ||
@@ -1387,8 +1727,8 @@ public sealed class ContextCompiler : IContextCompiler
     {
         if (input.FactEvidence is not { } result ||
             GetFactEvidenceResultBindingFailureReason(result, input) is not null ||
-            result.RelationshipResolution is not { } retrievalResolution ||
-            input.RelationshipResolution is not { } resolution ||
+            result.WindchillSapRelationshipResolution is not { } retrievalResolution ||
+            input.WindchillSapRelationshipResolution is not { } resolution ||
             !string.Equals(
                 resolution.ResolutionState,
                 retrievalResolution.ResolutionState,
@@ -1665,17 +2005,95 @@ public sealed class ContextCompiler : IContextCompiler
             return "exact source value is missing";
         if (!string.Equals(fact.AuthorizationDecisionId, input.Authorization.DecisionId, StringComparison.Ordinal))
             return "authorization decision does not match the active decision";
-        if (fact.EvidenceIds is not { Count: > 0 } ||
-            fact.EvidenceIds.Any(string.IsNullOrWhiteSpace))
+        var trustedSnapshotStockFact = IsTrustedSnapshotStockFact(fact, result, input);
+        if (!trustedSnapshotStockFact &&
+            (fact.EvidenceIds is not { Count: > 0 } ||
+             fact.EvidenceIds.Any(string.IsNullOrWhiteSpace)))
             return "evidence IDs are missing or invalid";
-        if (!fact.CitationEligible)
+        if (!fact.CitationEligible && !trustedSnapshotStockFact)
             return "citation eligibility is false";
-        if (fact.CitationIds is not { Count: > 0 } ||
-            fact.CitationIds.Any(string.IsNullOrWhiteSpace))
+        if (!trustedSnapshotStockFact &&
+            (fact.CitationIds is not { Count: > 0 } ||
+             fact.CitationIds.Any(string.IsNullOrWhiteSpace)))
             return "citation IDs are missing or invalid";
         if (!HasCompleteFactProvenance(fact))
             return "source provenance is missing or inconsistent with the fact";
         return null;
+    }
+
+    private static bool IsTrustedSnapshotStockFact(
+        EngineeringFactEvidence fact,
+        FactEvidenceRetrievalResult result,
+        ContextCompilationInput input)
+    {
+        var resolution = input.RelationshipResolution;
+        var sourceNativeId = fact.SourceNativeId;
+        if (resolution is null ||
+            resolution.Source is null ||
+            resolution.Relationship is null ||
+            resolution.RecordResolution is null ||
+            resolution.Binding is null ||
+            resolution.Targets is null ||
+            fact.Provenance is null ||
+            !IsFallbackStockFactBoundToResolvedMaterial(fact, resolution, input.Subject?.CanonicalId) ||
+            !string.Equals(resolution.ContractVersion, "1.0", StringComparison.Ordinal) ||
+            !string.Equals(resolution.Status, "resolved", StringComparison.Ordinal) ||
+            !string.Equals(resolution.RecordResolution.Status, "resolved", StringComparison.Ordinal) ||
+            !string.Equals(resolution.Relationship.CatalogRuleId, "WC_SAP_PART_MATERIAL", StringComparison.Ordinal) ||
+            !string.Equals(resolution.Source.Application, "Windchill", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(resolution.Source.CanonicalKind, "part", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(resolution.Source.CanonicalId, input.Subject?.CanonicalId, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Binding.InvestigationId, input.InvestigationId, StringComparison.Ordinal) ||
+            resolution.Binding.SnapshotRevision != result.SnapshotRevision ||
+            !string.Equals(resolution.Binding.SourceVersion, result.SourceVersion, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Binding.OntologyVersion, result.OntologyVersion, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Binding.AuthorizationDecisionId, input.Authorization.DecisionId, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Binding.RequestId, input.RequestContext.RequestId, StringComparison.Ordinal) ||
+            !string.Equals(resolution.Binding.TraceId, input.RequestContext.TraceId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsFallbackStockFactBoundToResolvedMaterial(
+        EngineeringFactEvidence fact,
+        RelationshipResolutionResult resolution,
+        string? subjectCanonicalId)
+    {
+        var sourceNativeId = fact.SourceNativeId;
+        return string.Equals(fact.SourceApplication, "SAP", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(fact.NativeRecordKind, "stock-metric", StringComparison.OrdinalIgnoreCase) &&
+               fact.FieldId.StartsWith("sap.stock.", StringComparison.Ordinal) &&
+               fact.Freshness == EngineeringFactFreshness.Current &&
+               fact.DerivationStatus == EngineeringFactDerivationStatus.Fallback &&
+               fact.SourceAuthority == EngineeringFactAuthority.SourceAuthoritative &&
+               !fact.CitationEligible &&
+               fact.EvidenceIds is not { Count: > 0 } &&
+               fact.CitationIds is not { Count: > 0 } &&
+               !string.IsNullOrWhiteSpace(sourceNativeId) &&
+               fact.Provenance is not null &&
+               string.Equals(sourceNativeId, fact.Provenance.NativeId, StringComparison.Ordinal) &&
+               string.Equals(resolution.ContractVersion, "1.0", StringComparison.Ordinal) &&
+               resolution.Source is not null &&
+               resolution.Relationship is not null &&
+               resolution.RecordResolution is not null &&
+               resolution.RecordResolution.SelectedTargetIds is not null &&
+               resolution.Targets is not null &&
+               resolution.Targets.Any(target =>
+                   target is not null &&
+                   string.Equals(target.Application, "SAP", StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(target.CanonicalKind, "material", StringComparison.OrdinalIgnoreCase) &&
+                   resolution.RecordResolution.SelectedTargetIds.Contains(target.CanonicalId, StringComparer.Ordinal) &&
+                   !string.IsNullOrWhiteSpace(target.NativeId) &&
+                   sourceNativeId.StartsWith($"{target.NativeId}:", StringComparison.Ordinal)) &&
+               string.Equals(resolution.Source.Application, "Windchill", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(resolution.Source.CanonicalKind, "part", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(resolution.Source.CanonicalId, subjectCanonicalId, StringComparison.Ordinal) &&
+               string.Equals(resolution.Relationship.CatalogRuleId, "WC_SAP_PART_MATERIAL", StringComparison.Ordinal) &&
+               string.Equals(resolution.Status, "resolved", StringComparison.Ordinal) &&
+               string.Equals(resolution.RecordResolution.Status, "resolved", StringComparison.Ordinal);
     }
 
     private static bool HasCompleteFactProvenance(EngineeringFactEvidence fact) =>
@@ -1782,7 +2200,8 @@ public sealed class ContextCompiler : IContextCompiler
     private static ApprovedContextPlan CreateApprovedPlan(
         ContextPackage ledger,
         int maxEstimatedContextTokens,
-        string? tokenizerModelName)
+        string? tokenizerModelName,
+        QuestionWorkloadPlan? workload)
     {
         var candidates = ledger.Claims
             .OrderBy(claim => claim.ClaimId, StringComparer.Ordinal)
@@ -1804,14 +2223,15 @@ public sealed class ContextCompiler : IContextCompiler
         {
             if (candidate.Passage is { } passage &&
                 EstimateContextPackage(
-                    CreateStagePackage(ledger, [candidate], 1),
+                    CreateStagePackage(ledger, [candidate], 1, workload),
                     tokenizerModelName) > maxEstimatedContextTokens)
             {
                 items.AddRange(SplitOversizedPassage(
                     passage,
                     ledger,
                     maxEstimatedContextTokens,
-                    tokenizerModelName));
+                    tokenizerModelName,
+                    workload));
             }
             else
             {
@@ -1832,7 +2252,7 @@ public sealed class ContextCompiler : IContextCompiler
             {
                 var middle = low + (high - low) / 2;
                 var candidateItems = items.GetRange(nextItemIndex, middle - nextItemIndex);
-                var candidatePackage = CreateStagePackage(ledger, candidateItems, sequence);
+                var candidatePackage = CreateStagePackage(ledger, candidateItems, sequence, workload);
                 if (EstimateContextPackage(candidatePackage, tokenizerModelName) <= maxEstimatedContextTokens)
                 {
                     bestEnd = middle;
@@ -1870,7 +2290,7 @@ public sealed class ContextCompiler : IContextCompiler
         void AddStage(IReadOnlyList<StageItem> stageItems)
         {
             var sequence = stages.Count + 1;
-            var stagePackage = CreateStagePackage(ledger, stageItems, sequence);
+            var stagePackage = CreateStagePackage(ledger, stageItems, sequence, workload);
             stages.Add(new ContextStage(
                 sequence,
                 Array.AsReadOnly(stageItems.Select(stageItem => stageItem.CandidateId).ToArray()),
@@ -1882,13 +2302,14 @@ public sealed class ContextCompiler : IContextCompiler
     private static ContextPackage CreateStagePackage(
         ContextPackage ledger,
         IReadOnlyList<StageItem> items,
-        int sequence)
+        int sequence,
+        QuestionWorkloadPlan? workload)
     {
         var evidenceIds = items
             .SelectMany(item => item.Claim?.EvidenceIds ?? item.Fact?.EvidenceIds ??
                 item.Participation?.EvidenceIds ?? item.Passage?.EvidenceIds ?? Array.Empty<string>())
             .ToHashSet(StringComparer.Ordinal);
-        return ledger with
+        var stagePackage = ledger with
         {
             PackageId = $"{ledger.PackageId}:stage:{sequence}",
             Claims = Array.AsReadOnly(items.Where(item => item.Claim is not null).Select(item => item.Claim!).ToArray()),
@@ -1906,13 +2327,28 @@ public sealed class ContextCompiler : IContextCompiler
                 .Select(item => item.Passage!)
                 .ToArray())
         };
+        var relationshipContext = new WindchillSapRelationshipContextBuilder()
+            .Build(workload, stagePackage);
+        var codebeamerRelationshipContext = new WindchillCodebeamerRelationshipContextBuilder()
+            .Build(workload, stagePackage);
+        var configitRelationshipContext = new WindchillConfigitRelationshipContextBuilder()
+            .Build(workload, stagePackage);
+        return stagePackage with
+        {
+            RelationshipContext = relationshipContext,
+            RelationshipTraversals = relationshipContext?.RelationshipTraversals ?? [],
+            RelationshipResults = relationshipContext?.RelationshipResults ?? [],
+            WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext,
+            WindchillConfigitRelationshipContext = configitRelationshipContext
+        };
     }
 
     private static IReadOnlyList<StageItem> SplitOversizedPassage(
         SourceEvidencePassage passage,
         ContextPackage ledger,
         int maxEstimatedContextTokens,
-        string? tokenizerModelName)
+        string? tokenizerModelName,
+        QuestionWorkloadPlan? workload)
     {
         var pending = new Stack<string>();
         var chunks = new List<string>();
@@ -1929,7 +2365,7 @@ public sealed class ContextCompiler : IContextCompiler
             };
             var candidate = new StageItem($"passage:{candidatePassage.PassageId}", Passage: candidatePassage);
             if (EstimateContextPackage(
-                    CreateStagePackage(ledger, [candidate], 1),
+                    CreateStagePackage(ledger, [candidate], 1, workload),
                     tokenizerModelName) <= maxEstimatedContextTokens)
             {
                 chunks.Add(text);
@@ -2154,10 +2590,12 @@ public sealed class ContextCompiler : IContextCompiler
         IReadOnlyList<SourceEvidencePassage> sourceEvidencePassages,
         SourceEvidenceRetrievalDiagnostics? sourceEvidenceDiagnostics,
         IReadOnlyList<WindchillSapRelationshipMappingEvidence> relationshipMappings,
-        WindchillSapRelationshipResolutionEvidence? relationshipResolution,
+        WindchillSapRelationshipResolutionEvidence? sapRelationshipResolution,
         IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> codebeamerRelationshipMappings,
         WindchillCodebeamerRelationshipResolutionEvidence? codebeamerRelationshipResolution,
-        WindchillConfigitRelationshipResolutionEvidence? configitRelationshipResolution)
+        WindchillConfigitRelationshipResolutionEvidence? configitRelationshipResolution,
+        IReadOnlyList<WindchillSapRelationshipTraversalEvidence> relationshipTraversals,
+        IReadOnlyList<RelationshipResultEnvelope>? relationshipResults = null)
     {
         var metadata = new
         {
@@ -2176,10 +2614,13 @@ public sealed class ContextCompiler : IContextCompiler
             SourceEvidencePassages = sourceEvidencePassages,
             SourceEvidenceDiagnostics = sourceEvidenceDiagnostics,
             RelationshipMappings = relationshipMappings,
-            RelationshipResolution = relationshipResolution,
+            WindchillSapRelationshipResolution = sapRelationshipResolution,
             WindchillCodebeamerRelationshipMappings = codebeamerRelationshipMappings,
             WindchillCodebeamerRelationshipResolution = codebeamerRelationshipResolution,
-            WindchillConfigitRelationshipResolution = configitRelationshipResolution
+            WindchillConfigitRelationshipResolution = configitRelationshipResolution,
+            RelationshipResolution = input.RelationshipResolution,
+            RelationshipTraversals = relationshipTraversals,
+            RelationshipResults = relationshipResults ?? Array.Empty<RelationshipResultEnvelope>()
         };
         var material = JsonSerializer.SerializeToUtf8Bytes(metadata);
         var digest = SHA256.HashData(material);

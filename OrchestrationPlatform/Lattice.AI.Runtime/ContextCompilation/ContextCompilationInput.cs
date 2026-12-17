@@ -19,9 +19,10 @@ public sealed record ContextCompilationInput(
     ApplicationContextRetrievalResult? ApplicationContext = null)
 {
     public QuestionWorkloadPlan? WorkloadPlan { get; init; }
+    public RelationshipResolutionResult? RelationshipResolution { get; init; }
     public IReadOnlyList<WindchillSapRelationshipMappingEvidence> RelationshipMappings { get; init; } =
         Array.Empty<WindchillSapRelationshipMappingEvidence>();
-    public WindchillSapRelationshipResolutionEvidence? RelationshipResolution { get; init; }
+    public WindchillSapRelationshipResolutionEvidence? WindchillSapRelationshipResolution { get; init; }
     public IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> WindchillCodebeamerRelationshipMappings { get; init; } =
         Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
     public WindchillCodebeamerRelationshipResolutionEvidence? WindchillCodebeamerRelationshipResolution { get; init; }

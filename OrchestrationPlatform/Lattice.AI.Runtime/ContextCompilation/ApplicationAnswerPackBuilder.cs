@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Lattice.AI.Runtime.Contracts.Context;
 using Lattice.AI.Runtime.Contracts.Evidence;
 
@@ -8,7 +9,21 @@ namespace Lattice.AI.Runtime.ContextCompilation;
 public sealed record ApplicationAnswerPack(
     string ApplicationKey,
     ContextPackage Package,
-    IReadOnlyList<string> CandidateIds);
+    IReadOnlyList<string> CandidateIds)
+{
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> FactIdAliases { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> PassageIdAliases { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+}
+
+public sealed record BoundedApplicationAnswerPack(
+    ApplicationAnswerPack Pack,
+    int OmittedCandidateCount);
+
+public sealed record BoundedApplicationAnswerManifest(
+    IReadOnlyList<BoundedApplicationAnswerPack> Applications,
+    int CrossApplicationCandidateCount);
 
 public sealed class ApplicationAnswerPackBuilder
 {
@@ -24,6 +39,20 @@ public sealed class ApplicationAnswerPackBuilder
         {
             var key = ResolvedApplicationKey(fact.SourceApplication);
             var bucket = GetBucket(key);
+            var duplicateIndex = bucket.Facts.FindIndex(existing =>
+                string.Equals(FactSemanticKey(existing), FactSemanticKey(fact), StringComparison.Ordinal));
+            if (duplicateIndex >= 0)
+            {
+                var canonicalFactId = bucket.Facts[duplicateIndex].FactId;
+                if (!bucket.FactIdAliases.TryGetValue(canonicalFactId, out var aliases))
+                {
+                    aliases = new HashSet<string>(StringComparer.Ordinal);
+                    bucket.FactIdAliases.Add(canonicalFactId, aliases);
+                }
+                aliases.Add(fact.FactId);
+                bucket.Facts[duplicateIndex] = MergeFactReferences(bucket.Facts[duplicateIndex], fact);
+                continue;
+            }
             bucket.CandidateIds.Add($"fact:{fact.FactId}");
             bucket.Facts.Add(fact);
         }
@@ -32,6 +61,17 @@ public sealed class ApplicationAnswerPackBuilder
         {
             var key = ResolvedApplicationKey(participation.SourceApplication);
             var bucket = GetBucket(key);
+            var duplicateIndex = bucket.Participations.FindIndex(existing =>
+                string.Equals(
+                    ParticipationSemanticKey(existing),
+                    ParticipationSemanticKey(participation),
+                    StringComparison.Ordinal));
+            if (duplicateIndex >= 0)
+            {
+                bucket.Participations[duplicateIndex] =
+                    MergeParticipationReferences(bucket.Participations[duplicateIndex], participation);
+                continue;
+            }
             bucket.CandidateIds.Add($"application:{participation.CandidateId}");
             bucket.Participations.Add(participation);
         }
@@ -40,6 +80,20 @@ public sealed class ApplicationAnswerPackBuilder
         {
             var key = ResolvedApplicationKey(passage.SourceApplication);
             var bucket = GetBucket(key);
+            var duplicateIndex = bucket.Passages.FindIndex(existing =>
+                string.Equals(PassageSemanticKey(existing), PassageSemanticKey(passage), StringComparison.Ordinal));
+            if (duplicateIndex >= 0)
+            {
+                var canonicalPassageId = bucket.Passages[duplicateIndex].PassageId;
+                if (!bucket.PassageIdAliases.TryGetValue(canonicalPassageId, out var aliases))
+                {
+                    aliases = new HashSet<string>(StringComparer.Ordinal);
+                    bucket.PassageIdAliases.Add(canonicalPassageId, aliases);
+                }
+                aliases.Add(passage.PassageId);
+                bucket.Passages[duplicateIndex] = MergePassageReferences(bucket.Passages[duplicateIndex], passage);
+                continue;
+            }
             bucket.CandidateIds.Add($"passage:{passage.PassageId}");
             bucket.Passages.Add(passage);
         }
@@ -67,6 +121,13 @@ public sealed class ApplicationAnswerPackBuilder
                 ? ResolvedApplicationKey(sourceApplications[0])
                 : CrossApplicationKey;
             var bucket = GetBucket(key);
+            var duplicateIndex = bucket.Claims.FindIndex(existing =>
+                string.Equals(ClaimSemanticKey(existing), ClaimSemanticKey(claim), StringComparison.Ordinal));
+            if (duplicateIndex >= 0)
+            {
+                bucket.Claims[duplicateIndex] = MergeClaimReferences(bucket.Claims[duplicateIndex], claim);
+                continue;
+            }
             bucket.CandidateIds.Add($"claim:{claim.ClaimId}");
             bucket.Claims.Add(claim);
 
@@ -308,7 +369,17 @@ public sealed class ApplicationAnswerPackBuilder
                         .OrderBy(passage => passage.PassageId, StringComparer.Ordinal)
                         .ToArray()
                 };
-                return new ApplicationAnswerPack(key, package, candidateIds);
+                return new ApplicationAnswerPack(key, package, candidateIds)
+                {
+                    FactIdAliases = bucket.FactIdAliases.ToDictionary(
+                        pair => pair.Key,
+                        pair => (IReadOnlyList<string>)pair.Value.Order(StringComparer.Ordinal).ToArray(),
+                        StringComparer.Ordinal),
+                    PassageIdAliases = bucket.PassageIdAliases.ToDictionary(
+                        pair => pair.Key,
+                        pair => (IReadOnlyList<string>)pair.Value.Order(StringComparer.Ordinal).ToArray(),
+                        StringComparer.Ordinal)
+                };
             })
             .ToArray();
 
@@ -321,6 +392,66 @@ public sealed class ApplicationAnswerPackBuilder
             }
             return bucket;
         }
+    }
+
+    public BoundedApplicationAnswerManifest BuildBounded(
+        ContextPackage ledger,
+        Func<ApplicationAnswerPack, int> estimateInputTokens,
+        int maxInputTokens)
+    {
+        ArgumentNullException.ThrowIfNull(ledger);
+        ArgumentNullException.ThrowIfNull(estimateInputTokens);
+        if (maxInputTokens < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxInputTokens));
+
+        var boundedApplications = new List<BoundedApplicationAnswerPack>();
+        var crossApplicationCandidateCount = 0;
+
+        foreach (var pack in Build(ledger))
+        {
+            var orderedCandidates = pack.CandidateIds
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(candidateId => CandidatePriority(pack, candidateId))
+                .ThenBy(candidateId => candidateId, StringComparer.Ordinal)
+                .ToArray();
+
+            if (string.Equals(pack.ApplicationKey, CrossApplicationKey, StringComparison.Ordinal))
+            {
+                crossApplicationCandidateCount += orderedCandidates.Length;
+                continue;
+            }
+
+            var emptyPack = CreatePartition(pack, [], partitionIndex: 0);
+            if (estimateInputTokens(emptyPack) > maxInputTokens)
+                continue;
+
+            var selectedCandidates = new List<string>();
+            var omittedCandidateCount = 0;
+            foreach (var candidateId in orderedCandidates)
+            {
+                var candidatePack = CreatePartition(
+                    pack,
+                    selectedCandidates.Append(candidateId).ToArray(),
+                    partitionIndex: 0);
+                if (estimateInputTokens(candidatePack) <= maxInputTokens)
+                {
+                    selectedCandidates.Add(candidateId);
+                }
+                else
+                {
+                    omittedCandidateCount++;
+                }
+            }
+
+            var boundedPack = CreatePartition(pack, selectedCandidates, partitionIndex: 0);
+            boundedApplications.Add(new BoundedApplicationAnswerPack(
+                boundedPack,
+                omittedCandidateCount));
+        }
+
+        return new BoundedApplicationAnswerManifest(
+            boundedApplications,
+            crossApplicationCandidateCount);
     }
 
     public IReadOnlyList<ApplicationAnswerPack> Partition(
@@ -497,6 +628,259 @@ public sealed class ApplicationAnswerPackBuilder
         return application.Trim();
     }
 
+    private static int CandidatePriority(ApplicationAnswerPack pack, string candidateId)
+    {
+        var subjectId = pack.Package.Subject?.CanonicalId;
+        var selectedTargetIds = SelectedRelationshipTargetIds(pack.Package);
+        var referencedFactEvidenceIds = pack.Package.EngineeringFacts
+            .Where(IsPriorityEngineeringFact)
+            .SelectMany(fact => fact.EvidenceIds)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (TryGetFact(pack.Package, candidateId, out var fact))
+        {
+            if (fact.FactRole == EngineeringFactRole.EntityIdentity ||
+                string.Equals(fact.SourceEntityId, subjectId, StringComparison.Ordinal) ||
+                string.Equals(fact.SubjectId, subjectId, StringComparison.Ordinal))
+            {
+                return 0;
+            }
+            if (selectedTargetIds.Contains(fact.SourceEntityId) ||
+                fact.SubjectId is not null && selectedTargetIds.Contains(fact.SubjectId))
+            {
+                return 1;
+            }
+            return IsPriorityEngineeringFact(fact) ? 2 : IsProcessFact(fact) ? 6 : 4;
+        }
+
+        if (TryGetClaim(pack.Package, candidateId, out var claim))
+        {
+            return claim.EntityIds.Contains(subjectId ?? string.Empty, StringComparer.Ordinal) ||
+                claim.EntityIds.Any(selectedTargetIds.Contains)
+                ? 1
+                : 4;
+        }
+
+        if (TryGetPassage(pack.Package, candidateId, out var passage))
+        {
+            if (passage.CanonicalEntityIds.Contains(subjectId ?? string.Empty, StringComparer.Ordinal))
+                return 0;
+            if (passage.CanonicalEntityIds.Any(selectedTargetIds.Contains))
+                return 1;
+            return passage.EvidenceIds.Any(referencedFactEvidenceIds.Contains) ? 3 : 4;
+        }
+
+        if (candidateId.StartsWith("application:", StringComparison.Ordinal))
+            return 6;
+
+        return 5;
+    }
+
+    private static HashSet<string> SelectedRelationshipTargetIds(ContextPackage package) =>
+        package.RelationshipResults
+            .Concat(package.RelationshipContext?.RelationshipResults ?? Array.Empty<RelationshipResultEnvelope>())
+            .SelectMany(envelope => envelope.RecordResolution.SelectedTargetIds)
+            .Concat(package.RelationshipResolution is { Status: "resolved" } resolution
+                ? resolution.Targets.Select(target => target.CanonicalId)
+                : Array.Empty<string>())
+            .Concat(package.RelationshipMappings.Select(mapping => mapping.TargetEntityId))
+            .ToHashSet(StringComparer.Ordinal);
+
+    private static bool IsPriorityEngineeringFact(EngineeringFactEvidence fact)
+    {
+        var field = $"{fact.FieldId} {fact.SourceFieldName} {fact.DisplayLabel}".ToLowerInvariant();
+        if (field.Contains("accounting-unit", StringComparison.Ordinal) ||
+            field.Contains("gather-intelligence", StringComparison.Ordinal) ||
+            field.Contains("structure-resolution", StringComparison.Ordinal) ||
+            field.Contains("resolve-structure", StringComparison.Ordinal) ||
+            field.Contains("gather intelligence", StringComparison.Ordinal) ||
+            field.Contains("runtime-process", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return field.Contains("part.state", StringComparison.Ordinal) ||
+            field.Contains("part.revision", StringComparison.Ordinal) ||
+            field.Contains("part.change", StringComparison.Ordinal) ||
+            field.Contains("change", StringComparison.Ordinal) ||
+            field.Contains("requirement", StringComparison.Ordinal) ||
+            field.Contains("work-item", StringComparison.Ordinal) ||
+            field.Contains("material", StringComparison.Ordinal) ||
+            field.Contains("blocked-stock", StringComparison.Ordinal) ||
+            field.Contains("unrestricted-stock", StringComparison.Ordinal) ||
+            field.Contains("stock.blocked", StringComparison.Ordinal) ||
+            field.Contains("stock.unrestricted", StringComparison.Ordinal) ||
+            field.Contains("stock.plant", StringComparison.Ordinal) ||
+            field.Contains("stock.unit", StringComparison.Ordinal) ||
+            field.Contains("configuration", StringComparison.Ordinal) ||
+            field.Contains("feature", StringComparison.Ordinal) ||
+            field.Contains("option", StringComparison.Ordinal) ||
+            field.Contains("product-family", StringComparison.Ordinal) ||
+            field.Contains("product-model", StringComparison.Ordinal);
+    }
+
+    private static bool IsProcessFact(EngineeringFactEvidence fact)
+    {
+        var field = $"{fact.FieldId} {fact.SourceFieldName} {fact.DisplayLabel}".ToLowerInvariant();
+        return field.Contains("participation", StringComparison.Ordinal) ||
+            field.Contains("gather intelligence", StringComparison.Ordinal) ||
+            field.Contains("gather-intelligence", StringComparison.Ordinal) ||
+            field.Contains("resolve structure", StringComparison.Ordinal) ||
+            field.Contains("resolve-structure", StringComparison.Ordinal) ||
+            field.Contains("structure-resolution", StringComparison.Ordinal) ||
+            field.Contains("runtime process", StringComparison.Ordinal);
+    }
+
+    private static bool TryGetFact(
+        ContextPackage package,
+        string candidateId,
+        out EngineeringFactEvidence fact)
+    {
+        fact = package.EngineeringFacts.FirstOrDefault(item =>
+            string.Equals(candidateId, $"fact:{item.FactId}", StringComparison.Ordinal))!;
+        return fact is not null;
+    }
+
+    private static bool TryGetClaim(ContextPackage package, string candidateId, out ImpactClaim claim)
+    {
+        claim = package.Claims.FirstOrDefault(item =>
+            string.Equals(candidateId, $"claim:{item.ClaimId}", StringComparison.Ordinal))!;
+        return claim is not null;
+    }
+
+    private static bool TryGetPassage(
+        ContextPackage package,
+        string candidateId,
+        out SourceEvidencePassage passage)
+    {
+        passage = package.SourceEvidencePassages.FirstOrDefault(item =>
+            string.Equals(candidateId, $"passage:{item.PassageId}", StringComparison.Ordinal))!;
+        return passage is not null;
+    }
+
+    private static string FactSemanticKey(EngineeringFactEvidence fact) =>
+        JsonSerializer.Serialize(new
+        {
+            application = fact.SourceApplication.ToLowerInvariant(),
+            fact.SourceEntityId,
+            kind = fact.CanonicalEntityKind.ToLowerInvariant(),
+            fact.FieldId,
+            fact.FactRole,
+            exactValue = CanonicalJson(fact.ExactSourceValue),
+            fact.SourceValueType,
+            normalizedValue = fact.NormalizedValue is { } normalizedValue
+                ? CanonicalJson(normalizedValue)
+                : null,
+            fact.ValueType,
+            fact.Unit,
+            fact.Currency,
+            dimensions = fact.Dimensions
+                .Select(dimension => new
+                {
+                    dimension.DimensionId,
+                    value = CanonicalJson(dimension.ExactValue),
+                    dimension.Unit
+                })
+                .OrderBy(dimension => dimension.DimensionId, StringComparer.Ordinal)
+                .ToArray(),
+            fact.Freshness,
+            fact.Completeness,
+            fact.ObservedAt,
+            fact.EffectiveAt,
+            fact.ValidFrom,
+            fact.ValidTo,
+            fact.SourceAuthority,
+            fact.Provenance,
+            fact.SourceNativeId,
+            fact.NativeRecordKind,
+            fact.InvestigationRevision
+        });
+
+    private static string ParticipationSemanticKey(ApplicationParticipationEvidence participation) =>
+        JsonSerializer.Serialize(new
+        {
+            application = participation.SourceApplication.ToLowerInvariant(),
+            entityIds = participation.CanonicalEntityIds.Order(StringComparer.Ordinal).ToArray(),
+            operation = NormalizeSemanticText(participation.SourceOperation),
+            participation.SourceOperationStatus,
+            participation.Completeness,
+            participation.SourceAuthority
+        });
+
+    private static string PassageSemanticKey(SourceEvidencePassage passage) =>
+        JsonSerializer.Serialize(new
+        {
+            application = passage.SourceApplication.ToLowerInvariant(),
+            text = NormalizeSemanticText(passage.Text),
+            canonicalEntityIds = passage.CanonicalEntityIds.Order(StringComparer.Ordinal).ToArray(),
+            passage.Freshness,
+            passage.RetrievalMethod,
+            passage.SourceRevision,
+            extractionStatuses = passage.SourceExtractionStatuses.Order(StringComparer.Ordinal).ToArray()
+        });
+
+    private static string ClaimSemanticKey(ImpactClaim claim) =>
+        JsonSerializer.Serialize(new
+        {
+            statement = NormalizeSemanticText(claim.Statement),
+            entityIds = claim.EntityIds.Order(StringComparer.Ordinal).ToArray(),
+            relationshipIds = claim.RelationshipIds.Order(StringComparer.Ordinal).ToArray(),
+            rationale = NormalizeSemanticText(claim.Rationale ?? string.Empty),
+            claim.Confidence
+        });
+
+    private static string CanonicalJson(JsonElement value) =>
+        value.ValueKind switch
+        {
+            JsonValueKind.Object => "{" + string.Join(
+                ",",
+                value.EnumerateObject()
+                    .OrderBy(property => property.Name, StringComparer.Ordinal)
+                    .Select(property =>
+                        JsonSerializer.Serialize(property.Name) + ":" + CanonicalJson(property.Value))) + "}",
+            JsonValueKind.Array => "[" + string.Join(",", value.EnumerateArray().Select(CanonicalJson)) + "]",
+            _ => value.GetRawText()
+        };
+
+    private static string NormalizeSemanticText(string value) =>
+        string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .ToLowerInvariant();
+
+    private static EngineeringFactEvidence MergeFactReferences(
+        EngineeringFactEvidence existing,
+        EngineeringFactEvidence duplicate) =>
+        existing with
+        {
+            EvidenceIds = SortedUnion(existing.EvidenceIds, duplicate.EvidenceIds),
+            CitationIds = SortedUnion(existing.CitationIds, duplicate.CitationIds)
+        };
+
+    private static ApplicationParticipationEvidence MergeParticipationReferences(
+        ApplicationParticipationEvidence existing,
+        ApplicationParticipationEvidence duplicate) =>
+        existing with
+        {
+            EvidenceIds = SortedUnion(existing.EvidenceIds, duplicate.EvidenceIds),
+            CitationIds = SortedUnion(existing.CitationIds, duplicate.CitationIds)
+        };
+
+    private static SourceEvidencePassage MergePassageReferences(
+        SourceEvidencePassage existing,
+        SourceEvidencePassage duplicate) =>
+        existing with
+        {
+            EvidenceIds = SortedUnion(existing.EvidenceIds, duplicate.EvidenceIds),
+            CitationIds = SortedUnion(existing.CitationIds, duplicate.CitationIds)
+        };
+
+    private static ImpactClaim MergeClaimReferences(ImpactClaim existing, ImpactClaim duplicate) =>
+        existing with { EvidenceIds = SortedUnion(existing.EvidenceIds, duplicate.EvidenceIds) };
+
+    private static IReadOnlyList<string> SortedUnion(
+        IEnumerable<string> left,
+        IEnumerable<string> right) =>
+        left.Concat(right).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
     private static string CreatePackPackageId(string packageId, string applicationKey)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(applicationKey));
@@ -632,7 +1016,15 @@ public sealed class ApplicationAnswerPackBuilder
         return new ApplicationAnswerPack(
             pack.ApplicationKey,
             package,
-            Array.AsReadOnly(candidateIds.ToArray()));
+            Array.AsReadOnly(candidateIds.ToArray()))
+        {
+            FactIdAliases = pack.FactIdAliases
+                .Where(pair => candidateSet.Contains($"fact:{pair.Key}"))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+            PassageIdAliases = pack.PassageIdAliases
+                .Where(pair => candidateSet.Contains($"passage:{pair.Key}"))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+        };
     }
 
     private sealed class Bucket
@@ -642,6 +1034,8 @@ public sealed class ApplicationAnswerPackBuilder
         public HashSet<string> RelationshipCitationIds { get; } = new(StringComparer.Ordinal);
         public List<ImpactClaim> Claims { get; } = [];
         public List<EngineeringFactEvidence> Facts { get; } = [];
+        public Dictionary<string, HashSet<string>> FactIdAliases { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, HashSet<string>> PassageIdAliases { get; } = new(StringComparer.Ordinal);
         public List<ApplicationParticipationEvidence> Participations { get; } = [];
         public List<SourceEvidencePassage> Passages { get; } = [];
     }

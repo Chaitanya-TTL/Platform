@@ -61,6 +61,17 @@ public sealed class ExtractorOptions
 
         return "python";
     }
+    public string ResolveWindchillPythonExecutable()
+    {
+        if (!string.IsNullOrWhiteSpace(PythonExecutable)) return Path.GetFullPath(PythonExecutable);
+
+        var scriptDirectory = Path.GetDirectoryName(ResolveWindchillPath())!;
+        var executableName = OperatingSystem.IsWindows()
+            ? Path.Combine(".venv", "Scripts", "python.exe")
+            : Path.Combine(".venv", "bin", "python");
+        var windchillPython = Path.Combine(scriptDirectory, executableName);
+        return File.Exists(windchillPython) ? windchillPython : ResolvePythonExecutable();
+    }
     public string ResolveTeamcenterPath() => string.IsNullOrWhiteSpace(TeamcenterPipelinePath)
         ? Path.Combine(ResolveWorkspaceRoot(), "TeamCenter-to-Configit-soa_client", "backend", "samples", "run-teamcenter.bat")
         : Path.GetFullPath(TeamcenterPipelinePath);

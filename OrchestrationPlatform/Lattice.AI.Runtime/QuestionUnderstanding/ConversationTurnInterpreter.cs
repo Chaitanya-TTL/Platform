@@ -8,9 +8,8 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
     : IConversationTurnInterpreter
 {
     private static readonly Regex ExplicitIdentifier = new(
-        @"(?<![A-Z0-9_-])(?:(?:REQ|R)-\d+|OR:wt\.part\.WTPart:\d+)(?![A-Z0-9_-])",
+        @"(?<![A-Z0-9_-])(?:(?:REQ|R)-\d+|OR:wt\.part\.WTPart:[A-Z0-9._:-]+)(?![A-Z0-9._:-])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
     private static readonly Regex ExplicitWindchillPartNumber = new(
         @"\bWindchill\s+Part\s+number\s+`?\d+\b`?",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -196,6 +195,7 @@ public sealed class ConversationTurnInterpreter(TimeProvider? timeProvider = nul
         if (ClarificationResponseIntent.IsMatch(question)) return ConversationTurnType.ClarificationResponse;
         if (FactFieldNeedResolver.IsWindchillConfigitRelationshipQuestion(question))
             return ConversationTurnType.NewImpactQuestion;
+        if (identifiers.Count > 0) return ConversationTurnType.NewImpactQuestion;
         if (OwnershipIntent.IsMatch(question)) return ConversationTurnType.FollowUpOwnershipQuestion;
         if (ComparisonIntent.IsMatch(question))
         {

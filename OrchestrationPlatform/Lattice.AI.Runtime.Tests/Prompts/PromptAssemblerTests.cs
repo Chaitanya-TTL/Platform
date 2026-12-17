@@ -91,6 +91,228 @@ public sealed class PromptAssemblerTests
     }
 
     [Fact]
+    public void Assemble_TransportsRelationshipTraversalAndGuidanceThroughNormalMapAndReducePrompts()
+    {
+        var targetFact = Fact() with
+        {
+            SourceApplication = "SAP",
+            SourceEntityId = "STOCK-1",
+            EvidenceIds = ["sap-evidence"],
+            CitationIds = ["sap-citation"],
+            Provenance = Fact().Provenance with
+            {
+                Source = "SAP",
+                NativeId = "STOCK-1"
+            }
+        };
+        var traversal = new WindchillSapRelationshipTraversalEvidence
+        {
+            RuleId = "WC_SAP_PART_TO_STOCK",
+            RelationshipType = "part-to-stock",
+            RelationshipBasis = "The accepted part relationship links its SAP stock records.",
+            ResolutionStatus = "ambiguous",
+            ResolutionMethod = "material-number",
+            ResolutionScore = 0.62,
+            ResolutionDurationMs = 137,
+            AmbiguityStatus = "multiple-candidates",
+            CandidatesConsidered =
+            [
+                new WindchillSapRelationshipTraversalCandidate
+                {
+                    EntityId = "MAT-1",
+                    Score = 0.62,
+                    MatchedFieldPair = "part.number=material.number"
+                }
+            ],
+            SourceApplication = "Windchill",
+            SourceEntityType = "part",
+            SourceEntityId = "part-1",
+            TargetApplication = "SAP",
+            TargetEntityType = "material",
+            TargetEntityIds = ["MAT-1"],
+            TraversalPath =
+            [
+                new WindchillSapRelationshipTraversalStep
+                {
+                    Application = "Windchill",
+                    EntityType = "part",
+                    EntityId = "part-1"
+                }
+            ],
+            SourceEvidenceIds = ["sap-evidence"],
+            RequestedFieldIds = ["sap.stock.blocked"],
+            SnapshotRevision = 7,
+            AuthorizationDecisionId = "decision-1",
+            TargetFacts =
+            [
+                new WindchillSapRelationshipTargetFacts
+                {
+                    EntityId = "MAT-1",
+                    RelatedFactEntityIds = ["STOCK-1"],
+                    Facts = [targetFact]
+                }
+            ]
+        };
+        var relationshipResult = new RelationshipResultEnvelope(
+            new RelationshipEntityReference("Windchill", "part", "part-1", "WT-PART-1"),
+            new RelationshipResultMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "windchill-to-sap",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption",
+                ["policy-evidence"]),
+            [new RelationshipEntityReference("SAP", "material", "MAT-1", "MATERIAL-NATIVE-1")],
+            new RelationshipRecordResolution(
+                "exact-identity-field",
+                ["MAT-1"],
+                [new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber")],
+                0.96,
+                [
+                    new RelationshipResolutionCandidate(
+                        "MAT-1",
+                        0.96,
+                        new RelationshipIdentityFieldPair("esiMaterialNumber", "materialNumber"),
+                        ["sap-evidence"],
+                        "selected")
+                ],
+                "not-ambiguous",
+                "windchill-sap-v2"),
+            new RelationshipTraversal(
+                "part-material-stock-v1",
+                [],
+                ["STOCK-1"],
+                "investigation-1",
+                7,
+                "decision-1"),
+            [new RelationshipRetrievedFactReference(
+                "fact-1",
+                "STOCK-1",
+                "sap.stock.blocked",
+                "MAT-1",
+                "STOCK-1")],
+            new RelationshipResultCompleteness("complete", 1, 1, 1, 1, false),
+            1.5);
+        var context = ContextPackage() with
+        {
+            EngineeringFacts = [targetFact],
+            RelationshipTraversals = [traversal],
+            RelationshipContext = new WindchillSapRelationshipContextBlock("windchill-sap-v2", [])
+            {
+                RelationshipTraversals = [traversal],
+                RelationshipResults = [relationshipResult]
+            }
+        };
+        var request = new ImpactAnswerRequest("investigation-1", "What SAP stock is related?");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+        var assembler = new PromptAssembler();
+        var normalRequest = assembler.Assemble(request, context, PromptBundle(), configuration);
+        var mapPrompt = new PromptBundle(
+            "engineering-impact-map",
+            "test-v1",
+            "answer-v1",
+            "Map policy.",
+            "Map domain guidance.",
+            "Map requested application evidence.");
+        var mapRequest = assembler.AssembleMap(
+            request,
+            new ApplicationAnswerPack("SAP", context, ["fact:fact-1"]),
+            mapPrompt,
+            configuration);
+        var reducePrompt = new PromptBundle(
+            "engineering-impact-reduce",
+            "test-v1",
+            "answer-v1",
+            "Reduce policy.",
+            "Reduce domain guidance.",
+            "Synthesize map results.");
+        var relationshipCoverage = new RelationshipAnswerCoverage(
+            [
+                new AnswerImpactChain(
+                    "partial",
+                    [
+                        new AnswerImpactChainEdge(
+                            "Windchill",
+                            "part-1",
+                            "SAP",
+                            "MAT-1",
+                            "REPRESENTS_SAME_PRODUCT",
+                            "approved-project-assumption",
+                            "partial",
+                            ["sap-evidence"],
+                            ["sap-citation"])
+                    ])
+            ],
+            []);
+        var reduceRequest = assembler.AssembleReduce(
+            request,
+            context,
+            [],
+            relationshipCoverage,
+            reducePrompt,
+            configuration);
+
+        foreach (var modelRequest in new[] { normalRequest, mapRequest })
+        {
+            var system = Assert.Single(modelRequest.Messages, message => message.Role == "system");
+            var user = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+            using var json = JsonDocument.Parse(user.Content);
+            var contextPackageJson = json.RootElement.TryGetProperty("contextPackage", out var contextPackage)
+                ? contextPackage
+                : json.RootElement;
+            var traversalJson = contextPackageJson
+                .GetProperty("relationshipContext")
+                .GetProperty("relationshipTraversals")[0];
+            var relationshipResultJson = contextPackageJson
+                .GetProperty("relationshipContext")
+                .GetProperty("relationshipResults")[0];
+
+            Assert.Contains("resolutionScore describes only confidence in selecting records", system.Content, StringComparison.Ordinal);
+            Assert.Contains("do not assert that a candidate target record was selected", system.Content, StringComparison.Ordinal);
+            Assert.Contains("no requested SAP fact is available", system.Content, StringComparison.Ordinal);
+            Assert.Equal(
+                "The accepted part relationship links its SAP stock records.",
+                traversalJson.GetProperty("relationshipBasis").GetString());
+            Assert.Equal(0.62, traversalJson.GetProperty("resolutionScore").GetDouble());
+            Assert.Equal(137, traversalJson.GetProperty("resolutionDurationMs").GetInt64());
+            Assert.Equal(7, traversalJson.GetProperty("snapshotRevision").GetInt32());
+            Assert.Equal(
+                "decision-1",
+                traversalJson.GetProperty("authorizationDecisionId").GetString());
+            Assert.Equal(
+                "sap-citation",
+                traversalJson.GetProperty("targetFacts")[0].GetProperty("facts")[0]
+                    .GetProperty("citationIds")[0].GetString());
+            Assert.Equal("WT-PART-1", relationshipResultJson.GetProperty("source").GetProperty("nativeId").GetString());
+            Assert.Equal("MAT-1", relationshipResultJson.GetProperty("targets")[0].GetProperty("canonicalId").GetString());
+            Assert.Equal(
+                "approved-project-assumption",
+                relationshipResultJson.GetProperty("relationship").GetProperty("basis").GetString());
+            Assert.Equal(
+                "policy-evidence",
+                relationshipResultJson.GetProperty("relationship").GetProperty("policyEvidenceIds")[0].GetString());
+            Assert.Equal(
+                "sap-evidence",
+                relationshipResultJson.GetProperty("recordResolution").GetProperty("candidates")[0]
+                    .GetProperty("supportingEvidenceIds")[0].GetString());
+            Assert.Equal(
+                "STOCK-1",
+                relationshipResultJson.GetProperty("retrievedFactIds")[0].GetProperty("stockMetricEntityId").GetString());
+        }
+
+        var reduceUserMessage = Assert.Single(reduceRequest.Messages, message => message.Role == "user");
+        using var reduceJson = JsonDocument.Parse(reduceUserMessage.Content);
+        var reduceCoverage = reduceJson.RootElement.GetProperty("relationshipCoverage");
+        Assert.Equal(
+            "MAT-1",
+            reduceCoverage.GetProperty("impactChains")[0]
+                .GetProperty("edges")[0]
+                .GetProperty("targetRecordId")
+                .GetString());
+        Assert.False(reduceJson.RootElement.TryGetProperty("relationshipContext", out _));
+    }
+
+    [Fact]
     public void Assemble_EstimatesUtf8TokensForSystemAndUserMessagesIncludingFraming()
     {
         const string question = "Does Änderung β affect the cooling pump?";
@@ -240,6 +462,7 @@ public sealed class PromptAssemblerTests
             request,
             ledger,
             [],
+            new RelationshipAnswerCoverage([], []),
             prompt,
             configuration);
         var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
@@ -251,6 +474,45 @@ public sealed class PromptAssemblerTests
             userJson.RootElement.GetProperty("relationshipContext")
                 .GetProperty("rules")[0].GetProperty("rule").GetProperty("ruleId").GetString());
         Assert.Contains("not proof of a record-level link", systemMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Relationship evidence policy", systemMessage.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AssembleReduce_OmitsTraversalOnlyRelationshipContextAndGuidance()
+    {
+        var relationshipContext = new WindchillSapRelationshipContextBlock("windchill-sap-v2", [])
+        {
+            RelationshipTraversals = [new WindchillSapRelationshipTraversalEvidence
+            {
+                RuleId = "WC_SAP_PART_TO_STOCK",
+                RelationshipBasis = "Traversal-only context must not activate reduce guidance."
+            }]
+        };
+        var ledger = ContextPackage() with { RelationshipContext = relationshipContext };
+        var prompt = new PromptBundle(
+            "engineering-impact-reduce",
+            "v1",
+            "answer-v2",
+            "Reduce policy.",
+            "Reduce domain guidance.",
+            "Reduce task.");
+        var request = new ImpactAnswerRequest("investigation-1", "Summarize across Windchill and SAP.");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384);
+
+        var modelRequest = new PromptAssembler().AssembleReduce(
+            request,
+            ledger,
+            [],
+            new RelationshipAnswerCoverage([], []),
+            prompt,
+            configuration);
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        var systemMessage = Assert.Single(modelRequest.Messages, message => message.Role == "system");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+
+        Assert.False(userJson.RootElement.TryGetProperty("relationshipContext", out _));
+        Assert.DoesNotContain("Windchill-SAP relationship guidance", systemMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Relationship evidence policy", systemMessage.Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1093,6 +1355,7 @@ public sealed class PromptAssemblerTests
             request,
             ledger,
             [firstResult, secondResult],
+            new RelationshipAnswerCoverage([], []),
             prompt,
             configuration);
 
@@ -1128,6 +1391,169 @@ public sealed class PromptAssemblerTests
         Assert.Equal(
             ModelInputTokenBudget.EstimateInputTokens(modelRequest.Messages, configuration.TokenizerModelName),
             modelRequest.EstimatedInputTokens);
+        Assert.True(modelRequest.EstimatedInputTokens > 0);
+    }
+
+    [Fact]
+    public void AssembleNarration_ProjectsBusinessFactsWithoutInternalMetadata()
+    {
+        const string partId = "OR:wt.part.WTPart:1717121";
+        const string materialId = "MAT7893";
+        var observedAt = DateTimeOffset.Parse("2026-09-02T08:52:12.742Z");
+        var stockFact = Fact() with
+        {
+            FactId = "private-fact-id",
+            SourceApplication = "SAP",
+            SourceEntityId = "sap:stock:mat7893:1001",
+            SourceNativeId = "MAT7893:1001",
+            CanonicalEntityKind = "stock-metric",
+            FieldId = "sap.stock.unrestricted",
+            SourceFieldName = "unrestrictedStock",
+            DisplayLabel = "Unrestricted stock",
+            FactRole = EngineeringFactRole.SnapshotBalance,
+            ExactSourceValue = JsonDocument.Parse("10").RootElement.Clone(),
+            SourceValueType = EngineeringFactValueType.Quantity,
+            ValueType = EngineeringFactValueType.Quantity,
+            Unit = "EA",
+            Currency = null,
+            Dimensions =
+            [
+                new EngineeringFactDimension(
+                    "private-dimension-id",
+                    "Plant",
+                    JsonDocument.Parse("\"1001\"").RootElement.Clone(),
+                    EngineeringFactValueType.Identifier,
+                    null)
+            ],
+            ObservedAt = observedAt,
+            CapturedAt = observedAt,
+            TransformationTrace =
+            [
+                new EngineeringFactTransformation(
+                    "private-transformation-rule",
+                    "v1",
+                    "normalize",
+                    "source",
+                    "target",
+                    true)
+            ],
+            EvidenceIds = ["private-evidence-id"],
+            CitationIds = ["private-citation-id"],
+            Provenance = Fact().Provenance with
+            {
+                Provider = "private-provider",
+                Source = "private-source",
+                NativeId = "private-provenance-native-id"
+            },
+            AuthorizationDecisionId = "decision-private"
+        };
+        EngineeringFactEvidence StockMetadata(
+            string factId,
+            string fieldId,
+            string label,
+            string valueJson) =>
+            stockFact with
+            {
+                FactId = factId,
+                FieldId = fieldId,
+                SourceFieldName = fieldId,
+                DisplayLabel = label,
+                ExactSourceValue = JsonDocument.Parse(valueJson).RootElement.Clone(),
+                SourceValueType = EngineeringFactValueType.Text,
+                ValueType = EngineeringFactValueType.Text,
+                Dimensions = [],
+                TransformationTrace = [],
+                EvidenceIds = [$"private-evidence-{factId}"],
+                CitationIds = [$"private-citation-{factId}"]
+            };
+        var relationship = new RelationshipResolutionResult(
+            "1.0",
+            "resolved",
+            new RelationshipEntityReference("Windchill", "part", partId, partId),
+            new RelationshipResolutionMetadata(
+                "REPRESENTS_SAME_PRODUCT",
+                "windchill-to-sap",
+                "WC_SAP_PART_MATERIAL",
+                "windchill-sap-v2",
+                "approved-project-assumption"),
+            [new RelationshipEntityReference("SAP", "material", "sap:material:mat7893", materialId)],
+            new RelationshipRecordResolution(
+                "shared-subject-representative",
+                ["sap:material:mat7893"],
+                [],
+                null,
+                [
+                    new RelationshipResolutionCandidate(
+                        "sap:material:mat7893",
+                        null,
+                        null,
+                        ["private-relationship-evidence-id"],
+                        "selected")
+                ],
+                "not-ambiguous",
+                "windchill-sap-v2"),
+            new RelationshipResolutionBinding(
+                "investigation-1",
+                1,
+                "source-private",
+                "ontology-private",
+                "decision-private",
+                "request-private",
+                "trace-private"));
+        var context = ContextPackage() with
+        {
+            EngineeringFacts =
+            [
+                stockFact,
+                StockMetadata("data-source-id", "sap.stock.data-source", "Data source", "\"fallback-snapshot\""),
+                StockMetadata("fallback-active-id", "sap.stock.fallback-active", "Fallback active", "true"),
+                StockMetadata(
+                    "snapshot-captured-at-id",
+                    "sap.stock.snapshot-captured-at",
+                    "Snapshot captured at",
+                    "\"2026-09-02T08:52:12.742Z\""),
+                StockMetadata("record-kind-id", "sap.stock.record-kind", "Record kind", "\"stock-metric\"")
+            ],
+            RelationshipResolution = relationship
+        };
+        var request = new ImpactAnswerRequest("investigation-1", "What inventory activity is associated with WTPart:1717121?");
+        var prompt = new PromptBundle(
+            "wc-sap-impact-narration",
+            "v1",
+            "answer-v2",
+            "Narration system policy.",
+            "Narration domain guidance.",
+            "Narrate only supported impact activity.");
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 4096);
+
+        var modelRequest = new PromptAssembler().AssembleNarration(request, context, prompt, configuration);
+
+        var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+        using var userJson = JsonDocument.Parse(userMessage.Content);
+        var root = userJson.RootElement;
+        var projectedFact = Assert.Single(root.GetProperty("facts").EnumerateArray());
+        var projectedDimension = Assert.Single(projectedFact.GetProperty("dimensions").EnumerateArray());
+        var relationshipContext = root.GetProperty("relationshipContext");
+
+        Assert.Equal("answer-v2", modelRequest.OutputSchemaVersion);
+        Assert.Equal(request.Question, root.GetProperty("question").GetString());
+        Assert.Equal("10", projectedFact.GetProperty("exactValue").GetRawText());
+        Assert.Equal("EA", projectedFact.GetProperty("unit").GetString());
+        Assert.Equal("Plant", projectedDimension.GetProperty("label").GetString());
+        Assert.Equal("\"1001\"", projectedDimension.GetProperty("exactValue").GetRawText());
+        Assert.Equal("2026-09-02T08:52:12.742+00:00", projectedFact.GetProperty("observedAt").GetString());
+        Assert.Equal("resolved", relationshipContext.GetProperty("status").GetString());
+        Assert.Equal("approved-project-assumption", relationshipContext.GetProperty("basis").GetString());
+        Assert.Equal(partId, relationshipContext.GetProperty("source").GetProperty("businessId").GetString());
+        Assert.Equal(materialId, relationshipContext.GetProperty("targets")[0].GetProperty("businessId").GetString());
+        Assert.True(relationshipContext.GetProperty("supportingEvidenceAvailable").GetBoolean());
+        Assert.DoesNotContain("private", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("fallback-snapshot", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fallback active", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.data-source", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.fallback-active", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.snapshot-captured-at", userMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("sap.stock.record-kind", userMessage.Content, StringComparison.Ordinal);
         Assert.True(modelRequest.EstimatedInputTokens > 0);
     }
 

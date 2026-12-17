@@ -237,7 +237,15 @@ public sealed class EngineeringImpactController(
                 output: new
                 {
                     result.Disposition,
-                    issueCodes = result.Issues.Select(issue => issue.Code).ToArray(),
+                    result.Completeness,
+                    issueCodes = result.IssueCodes
+                        .Concat(result.Issues.Select(issue => issue.Code))
+                        .Distinct(StringComparer.Ordinal)
+                        .Order(StringComparer.Ordinal)
+                        .ToArray(),
+                    applicationSummaryCount = result.ApplicationSummaries.Count,
+                    impactChainCount = result.ImpactChains.Count,
+                    unresolvedRelationshipGapCount = result.UnresolvedRelationshipGaps.Count,
                     result.ContextPackageId
                 },
                 fullPayload: result);

@@ -25,9 +25,9 @@ public sealed class WindchillSapRelationshipCatalogTests
         Assert.Equal(
             [
                 "project-assumption",
-                "project-assumption",
+                "unverified-context",
                 "source-authoritative",
-                "causal-inference",
+                "non-causal",
                 "mapping-required",
             ],
             catalog.Rules.Select(rule => rule.EvidenceStatus).ToArray());
@@ -78,7 +78,7 @@ public sealed class WindchillSapRelationshipCatalogTests
     }
 
     [Fact]
-    public void Parse_AcceptsExactThenAllFuzzyCandidatesStrategy()
+    public void Parse_RejectsUnboundedAllCandidatesStrategy()
     {
         var valid = WindchillSapRelationshipCatalogProvider.GetRequired();
         var rules = valid.Rules.ToArray();
@@ -90,16 +90,13 @@ public sealed class WindchillSapRelationshipCatalogTests
         var json = SerializeCatalog(valid with { Rules = rules });
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
 
-        var catalog = WindchillSapRelationshipCatalogProvider.Parse(stream);
-
-        Assert.Equal(
-            "cross-application-product-identity-exact-then-fuzzy-all-candidates",
-            catalog.Rules[0].JoinStrategy);
+        Assert.Throws<InvalidDataException>(
+            () => WindchillSapRelationshipCatalogProvider.Parse(stream));
     }
 
     [Theory]
     [InlineData("WC_SAP_PART_MATERIAL", "wrong-status")]
-    [InlineData("WC_SAP_PREFERRED_PRODUCT_CONTEXT", "unverified-context")]
+    [InlineData("WC_SAP_PREFERRED_PRODUCT_CONTEXT", "project-assumption")]
     [InlineData("WC_SAP_PART_TO_STOCK", "non-causal")]
     [InlineData("WC_CHANGE_TO_SAP_MOVEMENT", "source-authoritative")]
     [InlineData("WC_SAP_MATERIAL_TYPE_TAXONOMY", "project-assumption")]
@@ -150,12 +147,12 @@ public sealed class WindchillSapRelationshipCatalogTests
             rule.RuleId == "WC_SAP_MATERIAL_TYPE_TAXONOMY");
 
         Assert.Equal(
-            "cross-application-product-identity-exact-then-fuzzy-all-candidates",
+            "bounded-target-record-resolution",
             partMaterial.JoinStrategy);
         Assert.True(preferred.JoinEligible);
         Assert.Equal("preferred-product-id-equality", preferred.JoinStrategy);
         Assert.Equal(
-            "change-notice-number-to-material-document-or-affected-part-path",
+            "bounded-target-record-resolution-after-affected-part-selection",
             changeMovement.JoinStrategy);
         Assert.Contains("windchill.change-notice.number", changeMovement.FactualFieldIds);
         Assert.Contains(
@@ -164,6 +161,36 @@ public sealed class WindchillSapRelationshipCatalogTests
         Assert.False(taxonomy.JoinEligible);
         Assert.True(taxonomy.TaxonomyMappingRequired);
         Assert.Equal("governed-taxonomy-mapping", taxonomy.JoinStrategy);
+    }
+
+    [Fact]
+    public void GetRequired_SeparatesAcceptedBusinessRelationshipFromConfiguredRecordResolution()
+    {
+        var rule = WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+            .Single(candidate => candidate.RuleId == "WC_SAP_PART_MATERIAL");
+
+        Assert.Equal("REPRESENTS_SAME_PRODUCT", rule.RelationshipKind);
+        Assert.Equal("approved-project-assumption", rule.RelationshipBasis);
+        Assert.Equal(
+            [
+                "accepted-relationship-evidence",
+                "shared-subject-representative",
+                "exact-supported-identity-fields",
+                "exact-shared-preferred-product-id",
+                "high-confidence-fuzzy-product-identity",
+            ],
+            rule.ResolutionOrder);
+        Assert.Equal(0.92, rule.Resolution?.MinimumFuzzyScore);
+        Assert.Equal(0.03, rule.Resolution?.AmbiguityScoreDelta);
+        Assert.Equal(
+            ["material", "source-representation"],
+            rule.Resolution?.TargetCanonicalKinds);
+        Assert.Contains(
+            rule.Resolution!.ExactIdentityFieldPairs,
+            pair => pair.SourceProperty == "esiMaterialNumber" && pair.TargetProperty == "materialNumber");
+        Assert.DoesNotContain(
+            rule.Resolution.ExactIdentityFieldPairs,
+            pair => pair.SourceProperty == "provenance.nativeId" || pair.TargetProperty == "provenance.nativeId");
     }
 
     private static string SerializeCatalog(WindchillSapRelationshipCatalog catalog)

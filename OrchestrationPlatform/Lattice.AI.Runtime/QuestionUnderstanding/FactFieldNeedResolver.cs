@@ -19,6 +19,10 @@ internal static class FactFieldNeedResolver
         @"\b(?:map(?:ped|ping)?|link(?:ed)?|connect(?:ed|ing)?|match(?:es|ed|ing)?|relationship|relat(?:ed|ion)|share(?:d)?|prove|caus(?:e|ed|es|ality)|compar(?:e|ed|ison))\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex ExplicitWindchillSapMaterialRelationship = new(
+        @"\bSAP\s+materials?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bWindchill\s+parts?\b|\bWindchill\s+parts?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bSAP\s+materials?\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
     private static readonly Regex NumericPartNumberReference = new(
         @"\bfor\s+`?(?<identifier>\d{6,})`?(?!\d)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -60,6 +64,7 @@ internal static class FactFieldNeedResolver
         {
             "id",
             "identifier",
+            "part",
             "name",
             "number",
             "version",
@@ -91,6 +96,14 @@ internal static class FactFieldNeedResolver
             IsWindchillCodebeamerRelationshipQuestion(question);
         var windchillConfigitRelationship =
             IsWindchillConfigitRelationshipQuestion(question);
+        var windchillSapRelationship =
+            applicationFilter?.Contains("windchill") == true &&
+            applicationFilter.Contains("sap");
+        var singleApplicationWindchillRequest =
+            applicationFilter is { Count: 1 } &&
+            applicationFilter.Contains("windchill");
+        var codebeamerCandidateUriScope =
+            IsCodebeamerCandidateUriScopeQuestion(question);
         var windchillAllApplicationRequest =
             IsWindchillAllApplicationRequest(question, requestedApplications);
         var explicitCrossApplicationRelationship =
@@ -116,6 +129,12 @@ internal static class FactFieldNeedResolver
             {
                 var matchingFields = registry.FindByAlias(alias)
                     .Where(field => !IsUnqualifiedConfigitSourceAlias(alias, field))
+                    .Where(field =>
+                        !string.Equals(
+                            field.FieldId,
+                            "sap.material.material-number",
+                            StringComparison.Ordinal) ||
+                        RequestsSapMaterialIdentity(question))
                     .Where(field =>
                         windchillAllApplicationRequest
                             ? applicationFilter!.Contains(field.SourceApplication) &&
@@ -143,8 +162,26 @@ internal static class FactFieldNeedResolver
                                       field.SourceApplication,
                                       "configit",
                                       StringComparison.OrdinalIgnoreCase)
+                            : windchillSapRelationship
+                                ? !string.Equals(
+                                      field.SourceApplication,
+                                      "windchill",
+                                      StringComparison.OrdinalIgnoreCase) ||
+                                  IsExplicitWindchillFieldRequest(question, match, alias, field)
                             : applicationFilter is null ||
-                              applicationFilter.Contains(field.SourceApplication))
+                              applicationFilter.Contains(field.SourceApplication) &&
+                              (!singleApplicationWindchillRequest ||
+                               !string.Equals(
+                                   field.SourceApplication,
+                                   "windchill",
+                                   StringComparison.OrdinalIgnoreCase) ||
+                               HasExplicitFieldRequestIntent(question, match)) &&
+                              (!codebeamerCandidateUriScope ||
+                               !string.Equals(
+                                   field.FieldId,
+                                   "windchill.part.value",
+                                   StringComparison.Ordinal) ||
+                               HasExplicitFieldRequestIntent(question, match)))
                     .ToArray();
                 if (matchingFields.Length == 0) continue;
                 if (matchingFields.Any(field => field.FieldId == "sap.stock.plant") &&
@@ -174,7 +211,51 @@ internal static class FactFieldNeedResolver
                 entry.Value.FieldIds,
                 entry.Value.SourceApplications))
             .ToArray();
-        var mostSpecificMatches = matches
+        var unambiguousFieldContexts = matches
+            .Where(match => match.FieldIds.Count == 1)
+            .SelectMany(match => match.FieldIds)
+            .SelectMany(registry.FindById)
+            .ToArray();
+        var contextResolvedMatches = matches
+            .Select(match =>
+            {
+                if (match.FieldIds.Count <= 1 || unambiguousFieldContexts.Length == 0)
+                {
+                    return match;
+                }
+
+                var matchingFields = match.FieldIds
+                    .SelectMany(registry.FindById)
+                    .ToArray();
+                var contextualFields = matchingFields
+                    .Where(field => unambiguousFieldContexts.Any(context =>
+                        string.Equals(
+                            context.SourceApplication,
+                            field.SourceApplication,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        context.CanonicalEntityKinds.Any(contextKind =>
+                            field.CanonicalEntityKinds.Contains(
+                                contextKind,
+                                StringComparer.OrdinalIgnoreCase))))
+                    .ToArray();
+                if (contextualFields.Length == 0 ||
+                    contextualFields.Length == matchingFields.Length)
+                {
+                    return match;
+                }
+
+                return match with
+                {
+                    FieldIds = contextualFields
+                        .Select(field => field.FieldId)
+                        .ToHashSet(StringComparer.Ordinal),
+                    SourceApplications = contextualFields
+                        .Select(field => field.SourceApplication)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                };
+            })
+            .ToArray();
+        var mostSpecificMatches = contextResolvedMatches
             .Where(match => !matches.Any(other =>
                 other.Length > match.Length &&
                 other.Start <= match.Start &&
@@ -205,6 +286,18 @@ internal static class FactFieldNeedResolver
                 applicationFilter))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        if (applicationFilter?.Contains("windchill") == true &&
+            applicationFilter.Contains("sap") &&
+            ContainsPhrase(question, "preferredProductId"))
+        {
+            resolvedFieldIds = resolvedFieldIds
+                .Concat([
+                    "windchill.part.preferred-product-id",
+                    "sap.material.preferred-product-id"
+                ])
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
         if (windchillAllApplicationRequest)
         {
             resolvedFieldIds = resolvedFieldIds
@@ -364,6 +457,20 @@ internal static class FactFieldNeedResolver
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(application => ContainsPhrase(question, application))
             .ToList();
+        if (WindchillNativeIdAnchor.IsMatch(question) &&
+            ResolveFieldIds(question, registry).Any(fieldId =>
+                fieldId.StartsWith("sap.stock.", StringComparison.Ordinal)))
+        {
+            if (!applications.Contains("windchill", StringComparer.OrdinalIgnoreCase))
+            {
+                applications.Add("windchill");
+            }
+
+            if (!applications.Contains("sap", StringComparer.OrdinalIgnoreCase))
+            {
+                applications.Add("sap");
+            }
+        }
         if (IsWindchillCodebeamerRelationshipQuestion(question))
         {
             if (!applications.Contains("windchill", StringComparer.OrdinalIgnoreCase))
@@ -409,7 +516,6 @@ internal static class FactFieldNeedResolver
 
     private static IEnumerable<string> FieldAliases(FactualFieldDefinition field) =>
         field.Aliases
-            .Concat(field.SourceFieldNames)
             .Concat(field.SourceDisplayLabels)
             .Append(field.DisplayLabel);
 
@@ -441,8 +547,25 @@ internal static class FactFieldNeedResolver
         string matchedAlias,
         FactualFieldDefinition field)
     {
+        if (string.Equals(
+                field.FieldId,
+                "windchill.part.number",
+                StringComparison.Ordinal) &&
+            Regex.IsMatch(
+                question[(match.Index + match.Length)..],
+                @"^\s+`?\d+`?(?!\d)",
+                RegexOptions.CultureInvariant) &&
+            !HasExplicitFieldRequestIntent(question, match))
+        {
+            return false;
+        }
+
         if (!string.Equals(field.SourceApplication, "windchill", StringComparison.OrdinalIgnoreCase) ||
             !field.CanonicalEntityKinds.Contains("part", StringComparer.OrdinalIgnoreCase) ||
+            !Regex.IsMatch(
+                question,
+                @"\b(?:Windchill\s+)?parts?\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
             GenericWindchillFieldAliases.Contains(matchedAlias) ||
             !field.Aliases
                 .Concat(field.SourceDisplayLabels)
@@ -453,6 +576,23 @@ internal static class FactFieldNeedResolver
         }
 
         var precedingText = question[..match.Index];
+        var precedingApplications = Regex.Matches(
+            precedingText,
+            @"\b(?:Windchill|SAP|Codebeamer|Configit)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (precedingApplications.Count > 0 &&
+            string.Equals(
+                precedingApplications[precedingApplications.Count - 1].Value,
+                "Windchill",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (precedingApplications.Count > 0)
+        {
+            return false;
+        }
+
         var clauseStart = precedingText.LastIndexOfAny(['.', '!', '?', ';']) + 1;
         var clauseEnd = question.IndexOfAny(['.', '!', '?', ';'], match.Index + match.Length);
         if (clauseEnd < 0)
@@ -487,6 +627,40 @@ internal static class FactFieldNeedResolver
                nearestPartDistance < nearestRequirementDistance;
     }
 
+    private static bool HasExplicitFieldRequestIntent(string question, Match match)
+    {
+        var clauseStart = question[..match.Index].LastIndexOfAny(['.', '!', '?', ';']) + 1;
+        var clauseEnd = question.IndexOfAny(['.', '!', '?', ';'], match.Index + match.Length);
+        if (clauseEnd < 0)
+        {
+            clauseEnd = question.Length;
+        }
+
+        var clause = question[clauseStart..clauseEnd];
+        var aliasStart = match.Index - clauseStart;
+        var aliasEnd = aliasStart + match.Length;
+        var precedingText = clause[..aliasStart];
+        if (precedingText.Length > 64)
+        {
+            precedingText = precedingText[^64..];
+        }
+
+        var followingText = clause[aliasEnd..];
+        if (followingText.Length > 40)
+        {
+            followingText = followingText[..40];
+        }
+
+        return Regex.IsMatch(
+                  precedingText,
+                  @"\bwhat\s+(?:is|are|was|were)\s+(?:(?:the|a|an)\s+)?$|\b(?:which|show|give|report|retrieve|list|compare|state|provide|identify|display|find|has|have)\b[^.!?;]*$",
+                  RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+               Regex.IsMatch(
+                  followingText,
+                  @"^\s*(?:[-–]\s*)?(?:values?|fields?|attributes?|flag|version|revision|composition)\b",
+                  RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
     private static int NearestMentionDistance(MatchCollection matches, int start, int end)
     {
         var nearestDistance = int.MaxValue;
@@ -518,22 +692,45 @@ internal static class FactFieldNeedResolver
             question,
             @"\bOR:wt\.part\.WTPart:\d+\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        if ((applicationFilter.Contains("windchill") &&
-             ContainsPhrase(question, "Windchill Part")) ||
-            includesWindchillPartIdentifier)
+        if (((applicationFilter.Contains("windchill") &&
+              ContainsPhrase(question, "Windchill Part")) ||
+             includesWindchillPartIdentifier) &&
+            RequestsWindchillRelationshipIdentity(question))
         {
             yield return "windchill.part.identity";
         }
 
         if (applicationFilter.Contains("sap") &&
-            Regex.IsMatch(
-                question,
-                @"\bSAP\s+material\b(?!\s+(?:type|movement|stock|document|number|quantity|unit|value)\b)",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            (RequestsSapMaterialIdentity(question) ||
+             RequestsConnectedSapStockIdentity(question)))
         {
             yield return "sap.material.material-number";
         }
     }
+
+    private static bool RequestsSapMaterialIdentity(string question) =>
+        Regex.IsMatch(
+            question,
+            @"\bSAP\s+material\s+(?:number|ID|identifier)\b|\b(?:what|which)\s+(?:is\s+)?(?:the\s+)?SAP\s+material\b.{0,80}\b(?:mapped|matches?)\b|\bSAP\s+material\b.{0,80}\bmapped\b|\bSAP\s+material\b.{0,24}\b(?=[A-Z0-9._/-]*\d)[A-Z0-9][A-Z0-9._/-]*\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool RequestsWindchillRelationshipIdentity(string question) =>
+        RequestsSapMaterialIdentity(question) ||
+        RequestsConnectedSapStockIdentity(question) ||
+        Regex.IsMatch(
+            question,
+            @"\b(?:mapped|mapping|preferredProductId|compared?|comparison)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool RequestsConnectedSapStockIdentity(string question) =>
+        ExplicitWindchillSapMaterialRelationship.IsMatch(question) &&
+        Registry.Fields
+            .Where(field =>
+                field.FieldId.StartsWith("sap.stock.", StringComparison.Ordinal) &&
+                field.FieldId is not ("sap.stock.plant" or "sap.stock.unit" or "sap.stock.currency"))
+            .SelectMany(FieldAliases)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Any(alias => ContainsFieldAlias(question, alias));
 
     private static IEnumerable<string> ResolveCodebeamerProjectTrackerFieldIds(
         string question,

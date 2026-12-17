@@ -139,6 +139,104 @@ describe("EngineeringImpactRuntimeClient", () => {
     expect(init.body).not.toContain("accessToken");
   });
 
+  it("parses partial coverage and defaults older responses to complete empty coverage", async () => {
+    const partialResponse: EngineeringImpactRuntimeResponse = {
+      ...runtimeResponse,
+      completeness: "partial",
+      issueCodes: ["application-summary-unavailable"],
+      applicationSummaries: [{
+        applicationKey: "SAP",
+        status: "unavailable",
+        summary: null,
+        evidenceIds: [],
+        sourceIds: [],
+        omittedCandidateCount: 0,
+      }, {
+        applicationKey: "windchill",
+        status: "no-evidence-returned",
+        evidenceIds: [],
+        sourceIds: [],
+        omittedCandidateCount: 0,
+      }],
+      impactChains: [{
+        status: "supported",
+        edges: [{
+          sourceApplication: "Windchill",
+          sourceRecordId: "WT-100",
+          targetApplication: "SAP",
+          targetRecordId: "MAT-200",
+          relationshipType: "material-association",
+          basis: "Selected relationship envelope",
+          status: "accepted",
+          evidenceIds: ["evidence-1"],
+          sourceIds: ["citation-1"],
+        }],
+      }],
+      unresolvedRelationshipGaps: [{
+        sourceApplication: "Windchill",
+        targetApplication: "SAP",
+        status: "unresolved",
+        reasonCode: "target-not-selected",
+      }],
+    };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response(200, partialResponse))
+      .mockResolvedValueOnce(response(200, runtimeResponse));
+    const client = new EngineeringImpactRuntimeClient({
+      endpoint: "https://orchestration.example/api",
+      accessTokenProvider: provider({ status: "available", accessToken: "server-token" }),
+      fetcher,
+    });
+
+    await expect(client.answer(request)).resolves.toMatchObject({
+      status: "response",
+      response: {
+        completeness: "partial",
+        issueCodes: ["application-summary-unavailable"],
+        applicationSummaries: [
+          { applicationKey: "SAP", status: "unavailable" },
+          { applicationKey: "windchill", status: "no-evidence-returned", summary: null },
+        ],
+        impactChains: [{ edges: [{ targetRecordId: "MAT-200", sourceIds: ["citation-1"] }] }],
+        unresolvedRelationshipGaps: [{ reasonCode: "target-not-selected" }],
+      },
+    });
+    await expect(client.answer(request)).resolves.toMatchObject({
+      status: "response",
+      response: {
+        completeness: "complete",
+        issueCodes: [],
+        applicationSummaries: [],
+        impactChains: [],
+        unresolvedRelationshipGaps: [],
+      },
+    });
+  });
+
+  it("rejects malformed partial coverage instead of silently dropping it", async () => {
+    const client = new EngineeringImpactRuntimeClient({
+      endpoint: "https://orchestration.example/api",
+      accessTokenProvider: provider({ status: "available", accessToken: "server-token" }),
+      fetcher: vi.fn().mockResolvedValue(response(200, {
+        ...runtimeResponse,
+        completeness: "partial",
+        applicationSummaries: [{
+          applicationKey: "SAP",
+          status: "unknown",
+          summary: null,
+          evidenceIds: [],
+          sourceIds: [],
+          omittedCandidateCount: 0,
+        }],
+      })),
+    });
+
+    await expect(client.answer(request)).resolves.toEqual({
+      status: "failed",
+      code: "runtime-response-invalid",
+    });
+  });
+
   it("preserves structured runtime retrieval failures instead of replacing their messages", async () => {
     const failedResponse: EngineeringImpactRuntimeResponse = {
       ...runtimeResponse,

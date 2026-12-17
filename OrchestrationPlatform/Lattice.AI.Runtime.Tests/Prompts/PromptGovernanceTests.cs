@@ -27,6 +27,30 @@ public sealed class PromptGovernanceTests
     }
 
     [Fact]
+    public void GetRequired_LoadsFocusedWindchillSapNarrationPrompt()
+    {
+        var prompt = new SourceControlledPromptCatalog()
+            .GetRequired("wc-sap-impact-narration", "v1");
+
+        Assert.Equal("wc-sap-impact-narration", prompt.Id);
+        Assert.Equal("v1", prompt.Version);
+        Assert.Equal(AnswerCandidateParser.SupportedSchemaVersion, prompt.OutputSchemaVersion);
+        Assert.Contains("activity is occurring", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("operationally relevant", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not restate every fact", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("connect facts across systems", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("one-to-one paraphrases", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not invent relationships", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not invent risks", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not invent shortages", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not invent delays", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do not invent outcomes", prompt.ImpactTask, StringComparison.OrdinalIgnoreCase);
+        Assert.True(new PromptAssembler().EstimateFixedPromptTokens(
+            new ImpactAnswerRequest("investigation-1", "What supply-chain impacts exist?"),
+            prompt) > 0);
+    }
+
+    [Fact]
     public void GetRequired_LoadsLockedDraftAForV3AndKeepsV2Available()
     {
         const string expectedDraftA = """

@@ -39,41 +39,58 @@ describe("Windchill-SAP relationship catalog", () => {
     }
   });
 
-  it("treats the Part and Material as identity-equivalent product records", () => {
+  it("separates the accepted Part-to-Material relationship from record resolution", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_SAP_PART_MATERIAL",
     );
     expect(rule).toBeDefined();
-    expect(rule?.joinStrategy).toBe(
-      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
-    );
+    expect(rule?.joinStrategy).toBe("bounded-target-record-resolution");
     expect(rule?.joinEligible).toBe(true);
-    expect(rule?.relationshipKind).toBe("RELATED_PRODUCT_RECORD");
+    expect(rule?.relationshipKind).toBe("REPRESENTS_SAME_PRODUCT");
+    expect(rule?.relationshipBasis).toBe("approved-project-assumption");
+    expect(rule?.sourceKinds).toEqual(["part"]);
+    expect(rule?.targetKinds).toEqual(["material"]);
+    expect(rule?.resolution?.sourceCanonicalKinds).toEqual([
+      "part",
+      "part-occurrence",
+    ]);
+    expect(rule?.resolution?.targetCanonicalKinds).toEqual([
+      "material",
+      "source-representation",
+    ]);
+    expect(rule?.resolutionOrder).toEqual([
+      "accepted-relationship-evidence",
+      "shared-subject-representative",
+      "exact-supported-identity-fields",
+      "exact-shared-preferred-product-id",
+      "high-confidence-fuzzy-product-identity",
+    ]);
+    expect(rule?.resolution?.minimumFuzzyScore).toBe(0.92);
+    expect(rule?.resolution?.fuzzyIdentityFieldPairs).toEqual([
+      { sourceProperty: "partNumber", targetProperty: "materialNumber" },
+    ]);
   });
 
-  it("retains every fuzzy field-mapping candidate without a score gate", () => {
-    const rule = windchillSapRelationshipCatalog.rules.find(
-      (candidate) => candidate.ruleId === "WC_SAP_PART_MATERIAL",
+  it("stores the canonical shared-product relationship type without its deprecated alias", () => {
+    const relationshipTypes = windchillSapRelationshipCatalog.rules.map(
+      (rule) => rule.relationshipKind,
     );
-    expect(rule?.allowedUse).toContain("exact");
-    expect(rule?.allowedUse).toContain("retain every fuzzy candidate");
-    expect(rule?.limitations).toContain(
-      "Fuzzy scores are descriptive only and do not filter, rank, or cap candidates.",
-    );
-    expect(rule?.joinStrategy).toBe(
-      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
-    );
+
+    expect(relationshipTypes).toContain("REPRESENTS_SAME_PRODUCT");
+    expect(relationshipTypes).not.toContain("REPRESENTS_SAME_PRODUCT_AS");
   });
 
-  it("supports direct Change Notice number to SAP material document mapping", () => {
+  it("follows affected Parts without inferring Change Notice causality", () => {
     const rule = windchillSapRelationshipCatalog.rules.find(
       (candidate) => candidate.ruleId === "WC_CHANGE_TO_SAP_MOVEMENT",
     );
     expect(rule?.factualFieldIds).toContain("windchill.change-notice.number");
     expect(rule?.factualFieldIds).toContain("sap.material-movement.material-document");
     expect(rule?.joinStrategy).toBe(
-      "change-notice-number-to-material-document-or-affected-part-path",
+      "bounded-target-record-resolution-after-affected-part-selection",
     );
+    expect(rule?.evidenceStatus).toBe("non-causal");
+    expect(rule?.path).toContain("affected-parts");
   });
 
   it("allows a shared preferredProductId to join product records", () => {
@@ -92,7 +109,7 @@ describe("Windchill-SAP relationship catalog", () => {
     expect(rule?.joinStrategy).toBe("governed-taxonomy-mapping");
   });
 
-  it("preserves the five rule statuses and approved relationship joins", () => {
+  it("preserves the five rule statuses and bounded Part-to-Material resolution semantics", () => {
     const statuses = Object.fromEntries(
       windchillSapRelationshipCatalog.rules.map((rule) => [
         rule.ruleId,
@@ -101,9 +118,9 @@ describe("Windchill-SAP relationship catalog", () => {
     );
     expect(statuses).toEqual({
       WC_SAP_PART_MATERIAL: "project-assumption",
-      WC_SAP_PREFERRED_PRODUCT_CONTEXT: "project-assumption",
+      WC_SAP_PREFERRED_PRODUCT_CONTEXT: "unverified-context",
       WC_SAP_PART_TO_STOCK: "source-authoritative",
-      WC_CHANGE_TO_SAP_MOVEMENT: "causal-inference",
+      WC_CHANGE_TO_SAP_MOVEMENT: "non-causal",
       WC_SAP_MATERIAL_TYPE_TAXONOMY: "mapping-required",
     });
 
@@ -123,12 +140,12 @@ describe("Windchill-SAP relationship catalog", () => {
       (rule) => rule.ruleId === "WC_SAP_MATERIAL_TYPE_TAXONOMY",
     );
 
-    expect(partMaterial?.joinStrategy).toBe(
-      "cross-application-product-identity-exact-then-fuzzy-all-candidates",
+    expect(partMaterial?.joinStrategy).toBe("bounded-target-record-resolution");
+    expect(partStock?.joinStrategy).toBe(
+      "bounded-target-record-resolution",
     );
-    expect(partStock?.joinStrategy).toBe("cross-application-product-identity-or-preferred-product-id");
     expect(changeMovement?.joinStrategy).toBe(
-      "change-notice-number-to-material-document-or-affected-part-path",
+      "bounded-target-record-resolution-after-affected-part-selection",
     );
     expect(preferredProduct?.joinEligible).toBe(true);
     expect(materialType?.evidenceStatus).toBe("mapping-required");

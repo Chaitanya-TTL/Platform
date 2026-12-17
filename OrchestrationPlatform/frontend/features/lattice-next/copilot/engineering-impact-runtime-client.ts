@@ -34,6 +34,39 @@ export interface EngineeringImpactRuntimeSource {
   revision?: string | null;
 }
 
+export interface EngineeringImpactRuntimeApplicationSummary {
+  applicationKey: string;
+  status: "summarized" | "unavailable" | "no-evidence-returned";
+  summary: string | null;
+  evidenceIds: readonly string[];
+  sourceIds: readonly string[];
+  omittedCandidateCount: number;
+}
+
+export interface EngineeringImpactRuntimeChainEdge {
+  sourceApplication: string;
+  sourceRecordId: string;
+  targetApplication: string;
+  targetRecordId: string | null;
+  relationshipType: string | null;
+  basis: string;
+  status: string;
+  evidenceIds: readonly string[];
+  sourceIds: readonly string[];
+}
+
+export interface EngineeringImpactRuntimeImpactChain {
+  status: string;
+  edges: readonly EngineeringImpactRuntimeChainEdge[];
+}
+
+export interface EngineeringImpactRuntimeRelationshipGap {
+  sourceApplication: string;
+  targetApplication: string;
+  status: string;
+  reasonCode: string;
+}
+
 export interface EngineeringImpactRuntimeResponse {
   investigationId: string;
   requestContext: {
@@ -44,6 +77,8 @@ export interface EngineeringImpactRuntimeResponse {
     turnId?: string | null;
   };
   disposition: EngineeringImpactRuntimeDisposition;
+  completeness?: "complete" | "partial";
+  issueCodes?: readonly string[];
   summary?: string | null;
   impacts: readonly {
     claimId: string;
@@ -78,6 +113,9 @@ export interface EngineeringImpactRuntimeResponse {
     evidenceIds: readonly string[];
     sourceIds: readonly string[];
   }[];
+  applicationSummaries?: readonly EngineeringImpactRuntimeApplicationSummary[];
+  impactChains?: readonly EngineeringImpactRuntimeImpactChain[];
+  unresolvedRelationshipGaps?: readonly EngineeringImpactRuntimeRelationshipGap[];
   sources: readonly EngineeringImpactRuntimeSource[];
   issues: readonly {
     code: string;
@@ -158,6 +196,98 @@ function asStringArray(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
     ? value
     : undefined;
+}
+
+function parseApplicationSummary(value: unknown): EngineeringImpactRuntimeApplicationSummary | undefined {
+  const summary = object(value);
+  const evidenceIds = asStringArray(summary?.evidenceIds);
+  const sourceIds = asStringArray(summary?.sourceIds);
+  const parsedSummary = summary?.summary === undefined
+    ? null
+    : asNullableString(summary.summary);
+  if (!summary ||
+      typeof summary.applicationKey !== "string" ||
+      (summary.status !== "summarized" &&
+        summary.status !== "unavailable" &&
+        summary.status !== "no-evidence-returned") ||
+      !evidenceIds ||
+      !sourceIds ||
+      !Number.isSafeInteger(summary.omittedCandidateCount) ||
+      Number(summary.omittedCandidateCount) < 0 ||
+      parsedSummary === undefined) {
+    return undefined;
+  }
+
+  return {
+    applicationKey: summary.applicationKey,
+    status: summary.status,
+    summary: parsedSummary,
+    evidenceIds,
+    sourceIds,
+    omittedCandidateCount: Number(summary.omittedCandidateCount),
+  };
+}
+
+function parseImpactChainEdge(value: unknown): EngineeringImpactRuntimeChainEdge | undefined {
+  const edge = object(value);
+  const evidenceIds = asStringArray(edge?.evidenceIds);
+  const sourceIds = asStringArray(edge?.sourceIds);
+  const targetRecordId = asNullableString(edge?.targetRecordId);
+  const relationshipType = asNullableString(edge?.relationshipType);
+  if (!edge ||
+      typeof edge.sourceApplication !== "string" ||
+      typeof edge.sourceRecordId !== "string" ||
+      typeof edge.targetApplication !== "string" ||
+      typeof edge.basis !== "string" ||
+      typeof edge.status !== "string" ||
+      !evidenceIds ||
+      !sourceIds ||
+      targetRecordId === undefined ||
+      relationshipType === undefined) {
+    return undefined;
+  }
+
+  return {
+    sourceApplication: edge.sourceApplication,
+    sourceRecordId: edge.sourceRecordId,
+    targetApplication: edge.targetApplication,
+    targetRecordId,
+    relationshipType,
+    basis: edge.basis,
+    status: edge.status,
+    evidenceIds,
+    sourceIds,
+  };
+}
+
+function parseImpactChain(value: unknown): EngineeringImpactRuntimeImpactChain | undefined {
+  const chain = object(value);
+  if (!chain || typeof chain.status !== "string" || !Array.isArray(chain.edges)) return undefined;
+  const edges = chain.edges.map(parseImpactChainEdge);
+  if (edges.some((edge) => edge === undefined)) return undefined;
+  return {
+    status: chain.status,
+    edges: edges.filter((edge): edge is EngineeringImpactRuntimeChainEdge => edge !== undefined),
+  };
+}
+
+function parseRelationshipGap(
+  value: unknown,
+): EngineeringImpactRuntimeRelationshipGap | undefined {
+  const gap = object(value);
+  if (!gap ||
+      typeof gap.sourceApplication !== "string" ||
+      typeof gap.targetApplication !== "string" ||
+      typeof gap.status !== "string" ||
+      typeof gap.reasonCode !== "string") {
+    return undefined;
+  }
+  return {
+    sourceApplication: gap.sourceApplication,
+    targetApplication: gap.targetApplication,
+    status: gap.status,
+    reasonCode: gap.reasonCode,
+  };
 }
 
 function parseConversationState(value: unknown): ConversationState | undefined {
@@ -273,8 +403,13 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
   const facts = body?.facts;
   const applicationContexts = body?.applicationContexts;
   const sourceEvidence = body?.sourceEvidence;
+  const applicationSummaries = body?.applicationSummaries;
+  const impactChains = body?.impactChains;
+  const unresolvedRelationshipGaps = body?.unresolvedRelationshipGaps;
   const sources = body?.sources;
   const issues = body?.issues;
+  const completeness = body?.completeness;
+  const issueCodes = body?.issueCodes;
   const dispositions: Record<string, EngineeringImpactRuntimeDisposition> = {
     answer: "Answer",
     clarify: "Clarify",
@@ -293,6 +428,11 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
       (facts !== undefined && !Array.isArray(facts)) ||
       (applicationContexts !== undefined && !Array.isArray(applicationContexts)) ||
       (sourceEvidence !== undefined && !Array.isArray(sourceEvidence)) ||
+      (applicationSummaries !== undefined && !Array.isArray(applicationSummaries)) ||
+      (impactChains !== undefined && !Array.isArray(impactChains)) ||
+      (unresolvedRelationshipGaps !== undefined && !Array.isArray(unresolvedRelationshipGaps)) ||
+      (completeness !== undefined && completeness !== "complete" && completeness !== "partial") ||
+      (issueCodes !== undefined && !asStringArray(issueCodes)) ||
       !Array.isArray(sources) || !Array.isArray(issues)) {
     return undefined;
   }
@@ -383,6 +523,15 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
   });
   if (parsedSourceEvidence.length !== (sourceEvidence ?? []).length) return undefined;
 
+  const parsedApplicationSummaries = (applicationSummaries ?? []).map(parseApplicationSummary);
+  if (parsedApplicationSummaries.some((summary) => summary === undefined)) return undefined;
+
+  const parsedImpactChains = (impactChains ?? []).map(parseImpactChain);
+  if (parsedImpactChains.some((chain) => chain === undefined)) return undefined;
+
+  const parsedRelationshipGaps = (unresolvedRelationshipGaps ?? []).map(parseRelationshipGap);
+  if (parsedRelationshipGaps.some((gap) => gap === undefined)) return undefined;
+
   const parsedSources = sources.flatMap((item) => {
     const source = object(item);
     if (!source ||
@@ -443,11 +592,22 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
       ...(asNullableString(requestContext.turnId) !== undefined ? { turnId: asNullableString(requestContext.turnId) } : {}),
     },
     disposition,
+    completeness: completeness === "partial" ? "partial" : "complete",
+    issueCodes: asStringArray(issueCodes) ?? [],
     ...(asNullableString(body.summary) !== undefined ? { summary: asNullableString(body.summary) } : {}),
     impacts: parsedImpacts,
     facts: parsedFacts,
     applicationContexts: parsedApplicationContexts,
     sourceEvidence: parsedSourceEvidence,
+    applicationSummaries: parsedApplicationSummaries.filter(
+      (summary): summary is EngineeringImpactRuntimeApplicationSummary => summary !== undefined,
+    ),
+    impactChains: parsedImpactChains.filter(
+      (chain): chain is EngineeringImpactRuntimeImpactChain => chain !== undefined,
+    ),
+    unresolvedRelationshipGaps: parsedRelationshipGaps.filter(
+      (gap): gap is EngineeringImpactRuntimeRelationshipGap => gap !== undefined,
+    ),
     sources: parsedSources,
     issues: parsedIssues,
     ...(asNullableString(body.contextPackageId) !== undefined ? { contextPackageId: asNullableString(body.contextPackageId) } : {}),
@@ -482,6 +642,10 @@ export function runtimeResponseCitations(
     ...(response.facts ?? []).flatMap((fact) => fact.sourceIds),
     ...(response.applicationContexts ?? []).flatMap((context) => context.sourceIds),
     ...(response.sourceEvidence ?? []).flatMap((assertion) => assertion.sourceIds),
+    ...(response.applicationSummaries ?? []).flatMap((summary) => summary.sourceIds),
+    ...(response.impactChains ?? []).flatMap((chain) =>
+      chain.edges.flatMap((edge) => edge.sourceIds),
+    ),
   ]);
   const citations: CopilotCitation[] = [];
   const sourceCitationIds = new Map<string, string>();

@@ -144,6 +144,138 @@ const factDimensions = (
     ...(dimension.unit !== undefined ? { unit: dimension.unit } : {}),
   }));
 
+const sourceEvidenceForCandidate = (
+  investigation: EngineeringIntelligenceInvestigationV1,
+  source: NonNullable<EngineeringProvenance["source"]>,
+  entity: IntelligenceEntity,
+  candidate: IntelligenceSourceFieldMetadata,
+): readonly { citationId: string; evidence: EngineeringIntelligenceInvestigationV1["evidence"][number] }[] => {
+  const recordKind = candidate.nativeRecordKind ?? entity.kind;
+  const evidenceFieldId =
+    `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
+  return [...new Set(candidate.citationIds ?? [])]
+    .flatMap((citationId) => {
+      const evidenceId = parseEvidenceId(citationId);
+      const evidence = evidenceId
+        ? investigation.evidence.find((item) => item.id === evidenceId)
+        : undefined;
+      return evidence &&
+        sourceEvidenceSupportsCandidate(evidence, source, entity, candidate, evidenceFieldId)
+        ? [{ citationId, evidence }]
+        : [];
+    });
+};
+
+const sameSourceRecord = (
+  valueCandidate: IntelligenceSourceFieldMetadata,
+  dimensionCandidate: IntelligenceSourceFieldMetadata,
+  entity: IntelligenceEntity,
+): boolean => {
+  const valueProvenance = valueCandidate.sourceProvenance;
+  const dimensionProvenance = dimensionCandidate.sourceProvenance;
+  const valueRecordKind = valueCandidate.nativeRecordKind ?? entity.kind;
+  const dimensionRecordKind = dimensionCandidate.nativeRecordKind ?? entity.kind;
+  if (
+    !valueProvenance ||
+    !dimensionProvenance ||
+    valueProvenance.source !== "sap" ||
+    dimensionProvenance.source !== "sap" ||
+    valueRecordKind !== "stock-metric" ||
+    dimensionRecordKind !== valueRecordKind
+  ) {
+    return false;
+  }
+
+  const sharesNativeId = Boolean(valueProvenance.nativeId) &&
+    valueProvenance.nativeId === dimensionProvenance.nativeId;
+  const sharesArtifactReference = Boolean(valueProvenance.artifactReference) &&
+    valueProvenance.artifactReference === dimensionProvenance.artifactReference;
+  return (
+    (sharesNativeId || sharesArtifactReference) &&
+    (!valueProvenance.nativeId || valueProvenance.nativeId === dimensionProvenance.nativeId) &&
+    (!valueProvenance.artifactReference ||
+      valueProvenance.artifactReference === dimensionProvenance.artifactReference)
+  );
+};
+
+const isFallbackStockSnapshotValue = (
+  entity: IntelligenceEntity,
+  candidate: IntelligenceSourceFieldMetadata,
+  source: string,
+  recordKind: string,
+): boolean =>
+  source === "sap" &&
+  recordKind === "stock-metric" &&
+  candidate.sourceFieldName === "value" &&
+  entity.properties.fallbackActive?.type === "boolean" &&
+  entity.properties.fallbackActive.boolean === true &&
+  entity.properties.dataSource?.type === "text" &&
+  entity.properties.dataSource.text === "fallback-snapshot";
+
+const stockFactDimensions = (
+  investigation: EngineeringIntelligenceInvestigationV1,
+  entity: IntelligenceEntity,
+  candidate: IntelligenceSourceFieldMetadata,
+): {
+  dimensions: readonly FactDimensionV1[];
+  supportingEvidence: readonly {
+    citationId: string;
+    evidence: EngineeringIntelligenceInvestigationV1["evidence"][number];
+  }[];
+} => {
+  const dimensions = [...factDimensions(candidate)];
+  if (
+    candidate.sourceProvenance?.source !== "sap" ||
+    (candidate.nativeRecordKind ?? entity.kind) !== "stock-metric" ||
+    candidate.sourceFieldName !== "value"
+  ) {
+    return { dimensions, supportingEvidence: [] };
+  }
+
+  const supportingEvidence: {
+    citationId: string;
+    evidence: EngineeringIntelligenceInvestigationV1["evidence"][number];
+  }[] = [];
+  for (const [fieldName, label, valueType] of [
+    ["plant", "Plant", "identifier"],
+    ["unit", "Unit", "text"],
+  ] as const) {
+    if (dimensions.some((dimension) => dimension.dimensionId === fieldName)) continue;
+
+    const candidates = sourceFieldCandidates(entity).filter((other) =>
+      other.sourceFieldName === fieldName &&
+      hasOwn(other, "sourceValue") &&
+      other.sourceValue !== undefined &&
+      sameSourceRecord(candidate, other, entity),
+    );
+    if (candidates.length !== 1) continue;
+
+    const [dimensionCandidate] = candidates;
+    const evidence = sourceEvidenceForCandidate(
+      investigation,
+      "sap",
+      entity,
+      dimensionCandidate,
+    );
+    if (evidence.length === 0) continue;
+
+    dimensions.push({
+      dimensionId: fieldName,
+      label,
+      exactValue: dimensionCandidate.sourceValue,
+      valueType: isFactValueType(valueType)
+        ? valueType
+        : sourceValueType(dimensionCandidate.sourceValue),
+      ...(fieldName === "unit" && typeof dimensionCandidate.sourceValue === "string"
+        ? { unit: dimensionCandidate.sourceValue }
+        : {}),
+    });
+    supportingEvidence.push(...evidence);
+  }
+
+  return { dimensions, supportingEvidence };
+};
+
 const stableCandidateKey = (
   entity: IntelligenceEntity,
   source: NonNullable<EngineeringProvenance["source"]>,
@@ -226,7 +358,6 @@ export function mapMetadataBackedFacts(
 
     for (const candidate of sourceFieldCandidates(entity)) {
       const registration = resolveRegisteredField?.(entity, candidate);
-      if (resolveRegisteredField && !registration) continue;
 
       const source = candidate.sourceProvenance?.source;
       const recordKind = candidate.nativeRecordKind ?? entity.kind;
@@ -305,8 +436,6 @@ export function mapMetadataBackedFacts(
 
       const sourceFieldId = registration?.fieldId ??
         `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
-      const evidenceFieldId =
-        `metadata.${source}.${recordKind}.${candidate.sourceFieldName}`;
       const candidateKey = stableCandidateKey(entity, source, candidate);
       if (seenCandidates.has(candidateKey)) continue;
 
@@ -370,17 +499,6 @@ export function mapMetadataBackedFacts(
       );
       if (duplicateRegisteredFact) continue;
 
-      const citedEvidence = [...new Set(candidate.citationIds ?? [])]
-        .flatMap((citationId) => {
-          const evidenceId = parseEvidenceId(citationId);
-          const evidence = evidenceId
-            ? investigation.evidence.find((item) => item.id === evidenceId)
-            : undefined;
-          return evidence &&
-            sourceEvidenceSupportsCandidate(evidence, source, entity, candidate, evidenceFieldId)
-            ? [{ citationId, evidence }]
-            : [];
-        });
       const sourceValueTypeTag = sourceValueType(candidate.sourceValue);
       const transformations = candidate.sourceTransformations ?? [];
       const isDisplayNormalization = transformations.some(
@@ -392,6 +510,22 @@ export function mapMetadataBackedFacts(
           candidate.sourceProvenance.artifactReference,
           candidate.sourceValue,
         ]);
+      const sourceFactDimensionsForCandidate = stockFactDimensions(
+        investigation,
+        entity,
+        candidate,
+      );
+      const useFallbackSnapshotValue = isFallbackStockSnapshotValue(
+        entity,
+        candidate,
+        source,
+        recordKind,
+      );
+      const citedEvidence = [
+        ...sourceEvidenceForCandidate(investigation, source, entity, candidate),
+        ...sourceFactDimensionsForCandidate.supportingEvidence,
+      ].filter((item, index, items) =>
+        items.findIndex((other) => other.citationId === item.citationId) === index);
       const fact: GenericFactV1 = {
         contractVersion: FACTUAL_EVIDENCE_CONTRACT_VERSION,
         factId: [
@@ -426,7 +560,7 @@ export function mapMetadataBackedFacts(
               normalizedValueType: sourceValueType(candidate.displayValue),
             }
           : {}),
-        dimensions: factDimensions(candidate),
+        dimensions: sourceFactDimensionsForCandidate.dimensions,
         observedAt: candidate.observedAt ?? candidate.sourceProvenance.observedAt,
         ...(candidate.extractedAt ? { extractedAt: candidate.extractedAt } : {}),
         ...(candidate.capturedAt ? { capturedAt: candidate.capturedAt } : {}),
@@ -439,9 +573,11 @@ export function mapMetadataBackedFacts(
         ...(candidate.validTo ?? candidate.sourceScope?.validTo
           ? { validTo: candidate.validTo ?? candidate.sourceScope?.validTo }
           : {}),
-        freshness: candidate.freshness ?? "unknown",
+        freshness: useFallbackSnapshotValue
+          ? "current"
+          : candidate.freshness ?? "unknown",
         completeness: candidate.completeness ?? "unknown",
-        derivationStatus: "raw",
+        derivationStatus: useFallbackSnapshotValue ? "fallback" : "raw",
         transformationTrace: transformations.map((transformation) => ({
           ruleId: transformation.ruleId,
           ruleVersion: transformation.ruleVersion,

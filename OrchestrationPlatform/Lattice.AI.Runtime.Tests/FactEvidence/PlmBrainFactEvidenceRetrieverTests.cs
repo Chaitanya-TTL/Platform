@@ -1,8 +1,10 @@
+using System.Net;
 using Lattice.AI.Runtime.Contracts.Authorization;
 using Lattice.AI.Runtime.Contracts.Evidence;
 using Lattice.AI.Runtime.Contracts.Requests;
 using Lattice.AI.Runtime.Contracts.Scope;
 using Lattice.AI.Runtime.Evidence;
+using Lattice.AI.Runtime.FactEvidence;
 using Orchestration.API.AI.Adapters;
 
 namespace Lattice.AI.Runtime.Tests.FactEvidence;
@@ -35,6 +37,24 @@ public sealed class PlmBrainFactEvidenceRetrieverTests
             retriever.RetrieveAsync(
                 Query(sourceVersion: "source-v1", ontologyVersion: "ontology-v1"),
                 CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RetrieveAsync_PreservesOnlyTheSanitizedServiceReasonCode()
+    {
+        var client = new StubPlmBrainClient(
+            serviceException: new PlmBrainServiceException(
+                HttpStatusCode.BadRequest,
+                "INVALID_FACT_EVIDENCE_REQUEST"));
+        var retriever = new PlmBrainFactEvidenceRetriever(client);
+
+        var exception = await Assert.ThrowsAsync<FactEvidenceUnavailableException>(() =>
+            retriever.RetrieveAsync(
+                Query(sourceVersion: null, ontologyVersion: null),
+                CancellationToken.None));
+
+        Assert.Equal("INVALID_FACT_EVIDENCE_REQUEST", exception.ReasonCode);
+        Assert.DoesNotContain("raw evidence", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -109,7 +129,9 @@ public sealed class PlmBrainFactEvidenceRetrieverTests
             new RuntimeRequestContext("request-1", "trace-1", null, "conversation-1"));
     }
 
-    private sealed class StubPlmBrainClient(string sourceVersion = "source-v1") : IPlmBrainClient
+    private sealed class StubPlmBrainClient(
+        string sourceVersion = "source-v1",
+        PlmBrainServiceException? serviceException = null) : IPlmBrainClient
     {
         private readonly string _sourceVersion = sourceVersion;
 
@@ -121,6 +143,8 @@ public sealed class PlmBrainFactEvidenceRetrieverTests
         public Task<PlmBrainEntityResolutionResponse> ResolveEntityAsync(
             string investigationId,
             string candidateEntityId,
+            string? requestedApplication,
+            string? requestedEntityType,
             AuthorizationContext authorization,
             RuntimeRequestContext requestContext,
             CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -150,6 +174,7 @@ public sealed class PlmBrainFactEvidenceRetrieverTests
         {
             SourceVersion = sourceVersion;
             OntologyVersion = ontologyVersion;
+            if (serviceException is not null) throw serviceException;
             return Task.FromResult(new PlmBrainFactEvidenceResponse(
                 "1.0",
                 new FactEvidenceRetrievalResult(
@@ -162,6 +187,15 @@ public sealed class PlmBrainFactEvidenceRetrieverTests
                     requestContext.TraceId,
                     [])));
         }
+
+        public Task<PlmBrainRelationshipResolutionResponse> ResolveRelationshipAsync(
+            string investigationId,
+            FactEvidenceRelationshipTraversalPlan plan,
+            string? sourceVersion,
+            string? ontologyVersion,
+            AuthorizationContext authorization,
+            RuntimeRequestContext requestContext,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<PlmBrainApplicationContextResponse> RetrieveApplicationContextAsync(
             string investigationId,

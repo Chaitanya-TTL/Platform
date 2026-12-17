@@ -4,6 +4,7 @@ import type {
   EngineeringProvenance,
   IntelligenceEntity,
   IntelligenceSourceFieldMetadata,
+  IntelligenceRelationship,
 } from "../../contracts/intelligence-v1";
 import { isEngineeringIntelligenceInvestigationV1 } from "../../contracts/intelligence-v1";
 import {
@@ -20,6 +21,12 @@ import {
 } from "./structured-fact-projection";
 import { createFactualEvidenceService } from "./factual-evidence-service";
 import { windchillCodebeamerRelationshipCatalog } from "./windchill-codebeamer-relationship-catalog";
+import {
+  APPROVED_SAP_MATERIAL_ID,
+  APPROVED_SAP_NATIVE_ID,
+  buildApprovedPairFixture,
+} from "../../tests/approved-windchill-sap-pair-fixture";
+import steeringSnapshot from "../../plm-brain/lattice-downloaded-jsons/steering-lattice-2026-10-23T04-55-26-968Z.json";
 
 vi.mock("server-only", () => ({}));
 
@@ -35,6 +42,11 @@ const sourceProvenance: EngineeringProvenance = {
   observedAt: capturedAt,
   authority: "source-authoritative",
 };
+
+type FactualEvidenceService = ReturnType<typeof createFactualEvidenceService>;
+type FactEvidencePlan = Parameters<FactualEvidenceService["retrieveFacts"]>[1];
+type FactSnapshotBinding = Parameters<FactualEvidenceService["retrieveFacts"]>[2];
+type FactAuthorization = Parameters<FactualEvidenceService["retrieveFacts"]>[3];
 
 function sourceEntity(): IntelligenceEntity {
   return {
@@ -473,8 +485,10 @@ function sapSnapshot(options: {
   };
 }
 
-function crossSystemSnapshot(): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
-  const snapshots = [snapshot(), configitSnapshot(), sapSnapshot(), windchillSnapshot()];
+function crossSystemSnapshot(
+  sapOptions: Parameters<typeof sapSnapshot>[0] = {},
+): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+  const snapshots = [snapshot(), configitSnapshot(), sapSnapshot(sapOptions), windchillSnapshot()];
   const base = snapshots[0];
   if (!base.canonical) throw new Error("Fixture requires a canonical snapshot.");
 
@@ -662,6 +676,401 @@ function windchillSapRelationshipSnapshot(
           partialSourceCount: 0,
           status: "complete",
         },
+      },
+    },
+  };
+}
+
+function approvedPairSnapshot(options: {
+  includeBlockedStockFact?: boolean;
+} = {}): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+  const base = crossSystemSnapshot();
+  if (!base.canonical) throw new Error("Fixture requires a canonical snapshot.");
+
+  const pairCanonical = buildApprovedPairFixture({
+    investigationId: String(investigationId),
+  }).canonical;
+  const material = pairCanonical.entities.find((entity) =>
+    entity.id === APPROVED_SAP_MATERIAL_ID);
+  const blockedStock = pairCanonical.entities.find((entity) =>
+    entity.id === "sap:stock-metric:blocked-stock");
+  if (!material || !blockedStock) {
+    throw new Error("Fixture requires the approved SAP Material and blocked-stock child.");
+  }
+
+  const blockedStockProperties = { ...blockedStock.properties };
+  delete blockedStockProperties.value;
+  const blockedStockWithFact: IntelligenceEntity = {
+    ...blockedStock,
+    properties: blockedStockProperties,
+    sourceFieldMetadata: options.includeBlockedStockFact === false
+      ? {}
+      : {
+          stock: [{
+            sourceValue: 0,
+            sourceFieldName: "value",
+            nativeRecordKind: "stock-metric",
+            candidateId: "sap-mat7893-blocked-stock-candidate",
+            sourceProvenance: blockedStock.provenance,
+            sourceAuthority: "source-authoritative",
+            observedAt: blockedStock.provenance.observedAt,
+            freshness: "current",
+            citationIds: ["sap-mat7893-blocked-stock-evidence"],
+            sourceScope: {
+              dimensions: [
+                { dimensionId: "plant", label: "Plant", exactValue: "1001", valueType: "identifier" },
+                { dimensionId: "unit", label: "Unit", exactValue: "EA", valueType: "text", unit: "EA" },
+              ],
+            },
+          }],
+        },
+  };
+  const duplicateIdentityMaterial: IntelligenceEntity = {
+    ...material,
+    id: "sap:material:mat7893-decoy",
+    provenance: {
+      ...material.provenance,
+      nativeId: `${APPROVED_SAP_NATIVE_ID}-DECOY`,
+      artifactReference: "sap:material:mat7893-decoy",
+    },
+  };
+  const canonical: EngineeringIntelligenceInvestigationV1 = {
+    ...pairCanonical,
+    knowledgeGraph: undefined,
+    entities: [
+      ...pairCanonical.entities
+        .filter((entity) => entity.id !== blockedStock.id),
+      blockedStockWithFact,
+      duplicateIdentityMaterial,
+    ],
+    summary: {
+      ...pairCanonical.summary,
+      entityCount: pairCanonical.entities.length + 1,
+    },
+  };
+
+  return {
+    ...base,
+    acceptedEvidenceIds: [
+      ...new Set([
+        ...base.acceptedEvidenceIds,
+        "approved-wc-sap-assumption",
+        "sap-mat7893-blocked-stock-evidence",
+      ]),
+    ],
+    canonical: {
+      ...base.canonical,
+      value: canonical,
+    },
+  };
+}
+
+function approvedPairSnapshotWithInvalidRelationshipEvidence(
+  failure: "dangling" | "unaccepted" | "wrong-kind" | "missing-edge-evidence",
+): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+  const input = approvedPairSnapshot();
+  const canonicalSnapshot = input.canonical;
+  if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+
+  const canonical = canonicalSnapshot.value;
+  const evidenceId = "approved-wc-sap-assumption";
+  const sourceEntityId = canonical.relationships.find((relationship) =>
+    relationship.id === "approved-wc-sap-same-product")?.sourceEntityId;
+  if (!sourceEntityId) throw new Error("Fixture requires an approved Windchill source.");
+  return {
+    ...input,
+    acceptedEvidenceIds: failure === "unaccepted"
+      ? input.acceptedEvidenceIds.filter((id) => id !== evidenceId)
+      : input.acceptedEvidenceIds,
+    canonical: {
+      ...canonicalSnapshot,
+      value: {
+        ...canonical,
+        subject: {
+          ...canonical.subject,
+          candidateIds: [sourceEntityId],
+          confidence: "unverified",
+        },
+        entities: canonical.entities.map((entity) =>
+          entity.id === sourceEntityId
+            ? { ...entity, properties: {} }
+            : entity),
+        evidence: failure === "dangling"
+          ? canonical.evidence.filter((evidence) => evidence.id !== evidenceId)
+          : failure === "wrong-kind"
+            ? canonical.evidence.map((evidence) => evidence.id === evidenceId
+              ? { ...evidence, kind: "source-field" }
+              : evidence)
+            : canonical.evidence,
+        relationships: canonical.relationships.map((relationship) =>
+          relationship.id === "approved-wc-sap-same-product" &&
+            failure === "missing-edge-evidence"
+            ? { ...relationship, evidenceIds: [] }
+            : relationship),
+      },
+    },
+  };
+}
+
+async function retrieveApprovedPairFacts(
+  input: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1>,
+  requestedFieldId: string,
+) {
+  const sourceId = input.canonical?.value.relationships.find((relationship) =>
+    relationship.id === "approved-wc-sap-same-product")?.sourceEntityId;
+  if (!sourceId) throw new Error("Fixture requires an approved Windchill source.");
+  return resolveThenRetrieveFacts(
+    input,
+    {
+      requested: true,
+      linkedEntityIds: [],
+      sourceApplications: [],
+      fieldIds: [],
+      exactIdentifiers: [],
+      reasonCode: "relationship-stock",
+      relationshipTraversal: {
+        ruleId: "WC_SAP_PART_MATERIAL",
+        sourceEntityId: sourceId,
+        sourceEntityType: "part",
+        sourceApplication: "windchill",
+        targetApplication: "sap",
+        targetEntityType: "material",
+        requestedFieldIds: [requestedFieldId],
+      },
+    },
+    undefined,
+    { decisionId: "approved-pair-decision", requestId: "request-42", traceId: "trace-42" },
+  );
+}
+
+async function resolveThenRetrieveFacts(
+  input: InvestigationSnapshot,
+  plan: FactEvidencePlan,
+  binding: FactSnapshotBinding,
+  authorization: FactAuthorization,
+) {
+  const traversal = plan.relationshipTraversal;
+  if (!traversal) throw new Error("Fixture requires a relationship traversal plan.");
+  const service = createFactualEvidenceService(async () => input);
+  const relationshipResponse = await service.resolveRelationship(
+    String(investigationId),
+    traversal,
+    binding,
+    authorization,
+  );
+  if (relationshipResponse.result.status !== "resolved") {
+    return { relationship: relationshipResponse.result };
+  }
+  const response = await service.retrieveFacts(
+    String(investigationId),
+    {
+      ...plan,
+      relationshipTraversal: {
+        ...traversal,
+        resolvedTargetEntityIds: relationshipResponse.result.targets.map((target) =>
+          target.canonicalId),
+      },
+    },
+    binding,
+    authorization,
+  );
+  return { relationship: relationshipResponse.result, response };
+}
+
+function windchillSapRelationshipIntegrationSnapshotFixture(options: {
+  sourceStorageKind?: "part-occurrence" | "source-representation";
+  sourceAuthority?: "source-authoritative" | "backend-derived";
+  sourcePartNumber?: string;
+  sourceMaterialReference?: string;
+  stockSourceValue?: number;
+  targetMaterialNumbers?: readonly string[];
+  includeStockRelationship?: boolean;
+  acceptedRelationshipTargetId?: string;
+  acceptedRelationshipStatus?: "confirmed" | "source-explicit";
+  acceptedRelationshipMechanism?: "windchill-esi-material-publication" | "governed-enterprise-identity" | "domain-owner-approved-pilot";
+} = {}): InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> {
+  const result = crossSystemSnapshot();
+  const canonicalSnapshot = result.canonical;
+  if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+
+  const canonical = canonicalSnapshot.value;
+  const source = canonical.entities.find((entity) => entity.id === "windchill-part-17");
+  const originalTarget = canonical.entities.find((entity) => entity.id === "sap-material-42");
+  if (!source || !originalTarget) throw new Error("Fixture requires Windchill and SAP entities.");
+
+  source.kind = options.sourceStorageKind ?? "part-occurrence";
+  source.provenance = {
+    ...source.provenance,
+    authority: options.sourceAuthority ?? source.provenance.authority,
+  };
+  source.properties = {
+    ...(options.sourcePartNumber
+      ? { partNumber: { type: "text", text: options.sourcePartNumber } }
+      : {}),
+    ...(options.sourceMaterialReference
+      ? { esiMaterialNumber: { type: "text", text: options.sourceMaterialReference } }
+      : {}),
+  };
+
+  const originalStockCandidate = originalTarget.sourceFieldMetadata?.stock?.[0];
+  if (!originalStockCandidate) throw new Error("Fixture requires a SAP stock candidate.");
+  originalTarget.kind = "source-representation";
+  originalTarget.properties = {
+    materialNumber: {
+      type: "text",
+      text: options.targetMaterialNumbers?.[0] ?? "SAP-MATERIAL-42",
+    },
+  };
+  originalTarget.sourceFieldMetadata = {};
+
+  const targets = (options.targetMaterialNumbers ?? ["SAP-MATERIAL-42"]).map(
+    (materialNumber, index) => {
+      if (index === 0) return originalTarget;
+      const targetId = `sap-material-${index + 42}`;
+      const provenance = {
+        ...originalTarget.provenance,
+        nativeId: `SAP-${index + 42}`,
+        artifactReference: targetId,
+      };
+      return {
+        ...originalTarget,
+        id: targetId,
+        properties: { materialNumber: { type: "text", text: materialNumber } },
+        provenance,
+        sourceFieldMetadata: {},
+      };
+    },
+  );
+  const stockMetricEntities = targets.map((target, index) => {
+    const stockMetricId = `sap-stock-metric-${index + 42}`;
+    const provenance = {
+      ...target.provenance,
+      nativeId: `SAP-STOCK-${index + 42}`,
+      artifactReference: stockMetricId,
+    };
+    const stockEvidenceId = `evidence-sap-stock-${index + 42}`;
+    const stockCandidate = {
+      ...originalStockCandidate,
+      sourceValue: (options.stockSourceValue ?? 12.5) + index,
+      sourceFieldName: "value",
+      nativeRecordKind: "stock-metric",
+      candidateId: `sap-stock-candidate-${index + 42}`,
+      sourceProvenance: provenance,
+        capturedAt,
+        extractedAt: assembledAt,
+      citationIds: [stockEvidenceId],
+      sourceScope: {
+        ...originalStockCandidate.sourceScope,
+        dimensions: [
+          { dimensionId: "plant", label: "Plant", exactValue: "1000", valueType: "identifier" },
+          { dimensionId: "unit", label: "Unit", exactValue: "EA", valueType: "text", unit: "EA" },
+          { dimensionId: "currency", label: "Currency", exactValue: "USD", valueType: "text" },
+        ],
+      },
+    };
+    const currencyCandidate = {
+      ...stockCandidate,
+      sourceValue: "USD",
+      sourceFieldName: "currency",
+      candidateId: `sap-currency-candidate-${index + 42}`,
+    };
+    return {
+      entity: {
+        ...target,
+        id: stockMetricId,
+        kind: "stock-metric",
+        displayName: "Unrestricted stock",
+        properties: {},
+        provenance,
+        sourceFieldMetadata: {
+          stock: [stockCandidate],
+          currency: [currencyCandidate],
+        },
+      },
+      relationship: {
+        id: `sap-material-stock-${index + 42}`,
+        kind: "has-stock-record",
+        family: "structure",
+        sourceEntityId: target.id,
+        targetEntityId: stockMetricId,
+        assertion: "fact" as const,
+        evidenceIds: [stockEvidenceId],
+        properties: {},
+        provenance: target.provenance,
+        temporal: target.temporal,
+      },
+      evidence: {
+        id: stockEvidenceId,
+        kind: "source-field",
+        summary: "Synthetic SAP stock evidence",
+        source: "sap",
+        fieldId: "sap.stock.unrestricted",
+        sourceFieldName: "value",
+        provenance: { ...provenance },
+        temporal: target.temporal,
+      },
+    };
+  });
+  const entities = canonical.entities
+    .filter((entity) => !entity.id.startsWith("sap-material-"))
+    .concat(targets, stockMetricEntities.map((item) => item.entity));
+  const relationships = [
+    ...canonical.relationships,
+    ...(options.includeStockRelationship === false
+      ? []
+      : stockMetricEntities.map((item) => item.relationship)),
+  ];
+  const evidence = stockMetricEntities.map((item) => item.evidence);
+  const universalRelationshipEvidence = options.acceptedRelationshipTargetId
+    ? [{
+        id: "accepted-windchill-sap-link-42",
+        ruleId: "WC_PART_TO_SAP_MATERIAL" as const,
+        status: options.acceptedRelationshipStatus ?? "confirmed" as const,
+        mechanism: options.acceptedRelationshipMechanism ?? "windchill-esi-material-publication",
+        approvalBasis: "domain-owner-confirmed" as const,
+        reason: "Accepted synthetic Part-to-Material evidence.",
+        source: {
+          entityId: source.id,
+          application: "windchill",
+          attributePath: "properties.esiMaterialNumber",
+          value: options.sourceMaterialReference ?? "accepted-link",
+          provider: source.provenance.provider,
+          observedAt: source.provenance.observedAt,
+        },
+        target: {
+          entityId: options.acceptedRelationshipTargetId,
+          application: "sap",
+          attributePath: "properties.materialNumber",
+          value: "accepted-link",
+          provider: originalTarget.provenance.provider,
+          observedAt: originalTarget.provenance.observedAt,
+        },
+        technicalContext: {
+          integrationName: "Windchill ESI to SAP",
+          protocol: "Windchill ESI / ERP Connector",
+          direction: "windchill-to-sap",
+          sourceObjectType: "WTPart",
+          targetObjectType: "Material Master",
+          documentation: [],
+        },
+        evaluatedAt: capturedAt,
+      }]
+    : [];
+
+  return {
+    ...result,
+    acceptedEvidenceIds: [
+      ...result.acceptedEvidenceIds,
+      ...stockMetricEntities.map((item) => item.evidence.id),
+    ],
+    canonical: {
+      ...canonicalSnapshot,
+      value: {
+        ...canonical,
+        entities,
+        relationships,
+        evidence: [...canonical.evidence, ...evidence],
+        universalRelationshipEvidence,
       },
     },
   };
@@ -1208,6 +1617,1068 @@ describe("structured snapshot projection", () => {
       authoritativeEntityIds: ["configit-product-model-17"],
       requestId: "request-42",
       traceId: "trace-42",
+    });
+  });
+
+  it("resolves a unique accepted same-subject SAP representative before identity matching", async () => {
+    const base = windchillSapRelationshipIntegrationSnapshotFixture();
+    const published = base.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+    const source = published.value.entities.find((entity) =>
+      entity.id === "windchill-part-17");
+    const target = published.value.entities.find((entity) =>
+      entity.id === "sap-material-42");
+    if (!source || !target) throw new Error("Fixture requires Windchill and SAP representatives.");
+    const input = {
+      ...base,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          subject: {
+            ...published.value.subject,
+            candidateIds: [source.id, target.id],
+            confidence: "verified",
+          },
+        },
+      },
+    };
+    const enriched = ensureInvestigationKnowledgeGraph(input);
+    const canonical = enriched.canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical) || !canonical.knowledgeGraph) {
+      throw new Error("Fixture requires a graph-bound accepted snapshot.");
+    }
+
+    const service = createFactualEvidenceService(async () => enriched);
+    const relationshipTraversal = {
+      ruleId: "WC_SAP_PART_MATERIAL",
+      sourceEntityId: source.id,
+      sourceEntityType: "part" as const,
+      sourceApplication: "windchill" as const,
+      targetApplication: "sap" as const,
+      targetEntityType: "material" as const,
+      requestedFieldIds: ["sap.stock.unrestricted"],
+    };
+    const relationshipResolution = await service.resolveRelationship(
+      String(investigationId),
+      relationshipTraversal,
+      {
+        sourceVersion: String(canonical.knowledgeGraph.snapshotRevision),
+        ontologyVersion: canonical.knowledgeGraph.ontologyVersion,
+      },
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: [source.id],
+        sourceApplications: ["windchill"],
+        fieldIds: [],
+        exactIdentifiers: [source.provenance.nativeId ?? ""],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ...relationshipTraversal,
+          resolvedTargetEntityIds:
+            relationshipResolution.result.targets.map((resolvedTarget) =>
+              resolvedTarget.canonicalId),
+        },
+      },
+      {
+        sourceVersion: String(canonical.knowledgeGraph.snapshotRevision),
+        ontologyVersion: canonical.knowledgeGraph.ontologyVersion,
+      },
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId))
+      .toEqual(["sap-stock-metric-42"]);
+    expect(relationshipResolution.result).toMatchObject({
+      status: "resolved",
+      targets: [{ canonicalId: target.id }],
+      recordResolution: {
+        method: "shared-subject-representative",
+        selectedTargetIds: [target.id],
+      },
+    });
+  });
+
+  it("does not identity-break a multi-Material same-subject representative ambiguity", async () => {
+    const base = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourcePartNumber: "MATCH-ONE-MATERIAL",
+      targetMaterialNumbers: ["MATCH-ONE-MATERIAL", "SECOND-MATERIAL"],
+    });
+    const published = base.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+    const source = published.value.entities.find((entity) =>
+      entity.id === "windchill-part-17");
+    const targets = published.value.entities.filter((entity) =>
+      entity.id.startsWith("sap-material-"));
+    if (!source || targets.length !== 2) {
+      throw new Error("Fixture requires one Windchill Part and two SAP Materials.");
+    }
+    const input = {
+      ...base,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          subject: {
+            ...published.value.subject,
+            candidateIds: [source.id, ...targets.map((target) => target.id)],
+            confidence: "verified",
+          },
+        },
+      },
+    };
+    const enriched = ensureInvestigationKnowledgeGraph(input);
+    const canonical = enriched.canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical) || !canonical.knowledgeGraph) {
+      throw new Error("Fixture requires a graph-bound accepted snapshot.");
+    }
+
+    const service = createFactualEvidenceService(async () => enriched);
+    const relationshipTraversal = {
+      ruleId: "WC_SAP_PART_MATERIAL",
+      sourceEntityId: source.id,
+      sourceEntityType: "part" as const,
+      sourceApplication: "windchill" as const,
+      targetApplication: "sap" as const,
+      targetEntityType: "material" as const,
+      requestedFieldIds: ["sap.stock.unrestricted"],
+    };
+    const relationshipResolution = await service.resolveRelationship(
+      String(investigationId),
+      relationshipTraversal,
+      {
+        sourceVersion: String(canonical.knowledgeGraph.snapshotRevision),
+        ontologyVersion: canonical.knowledgeGraph.ontologyVersion,
+      },
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    expect(relationshipResolution.result).toMatchObject({
+      status: "ambiguous",
+      recordResolution: {
+        method: "shared-subject-representative",
+        selectedTargetIds: [],
+      },
+    });
+  });
+
+  it("integration fixture resolves linked stock from a canonical Part-to-Material snapshot", async () => {
+    const input = ensureInvestigationKnowledgeGraph(windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceStorageKind: "source-representation",
+      sourceMaterialReference: "SAP-MATERIAL-42",
+      targetMaterialNumbers: ["SAP-MATERIAL-42", "UNRELATED-MATERIAL"],
+    }));
+    const canonical = input.canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical) || !canonical.knowledgeGraph) {
+      throw new Error("Fixture requires a graph-bound accepted snapshot.");
+    }
+
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-17"],
+        sourceApplications: ["windchill"],
+        fieldIds: [],
+        exactIdentifiers: ["WT-PART-17"],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      {
+        sourceVersion: String(canonical.knowledgeGraph.snapshotRevision),
+        ontologyVersion: canonical.knowledgeGraph.ontologyVersion,
+      },
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("A resolved Material should permit fact retrieval.");
+
+    expect(response.evidence.facts).toHaveLength(1);
+    expect(response.evidence.facts[0]).toMatchObject({
+      sourceApplication: "sap",
+      sourceEntityId: "sap-stock-metric-42",
+      fieldId: "sap.stock.unrestricted",
+      exactSourceValue: 12.5,
+      dimensions: expect.arrayContaining([
+        expect.objectContaining({ dimensionId: "plant", exactValue: "1000" }),
+        expect.objectContaining({ dimensionId: "unit", exactValue: "EA", unit: "EA" }),
+        expect.objectContaining({ dimensionId: "currency", exactValue: "USD" }),
+      ]),
+      observedAt: capturedAt,
+      capturedAt,
+      extractedAt: assembledAt,
+      freshness: "current",
+      evidenceIds: expect.arrayContaining([expect.stringMatching(/^source-evidence:/)]),
+      citationIds: expect.arrayContaining([expect.stringMatching(/^source-evidence:/)]),
+      authorizationDecisionId: "decision-42",
+    });
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      relationship: {
+        canonicalType: "REPRESENTS_SAME_PRODUCT",
+        direction: "windchill-to-sap",
+        catalogRuleId: "WC_SAP_PART_MATERIAL",
+        catalogVersion: "windchill-sap-v2",
+        basis: "approved-project-assumption",
+      },
+      targets: [{
+        application: "sap",
+        canonicalKind: "material",
+        canonicalId: "sap-material-42",
+        nativeId: "000000000000000042",
+      }],
+      recordResolution: {
+        method: "exact-identity-field",
+        selectedTargetIds: ["sap-material-42"],
+        matchFields: [{
+          sourceProperty: "esiMaterialNumber",
+          targetProperty: "materialNumber",
+        }],
+        score: 1,
+        ambiguityStatus: "not-ambiguous",
+        policyVersion: "windchill-sap-v2",
+      },
+    });
+    expect(response.evidence).toMatchObject({
+      investigationId: String(investigationId),
+      sourceVersion: String(canonical.knowledgeGraph.snapshotRevision),
+      ontologyVersion: canonical.knowledgeGraph.ontologyVersion,
+      authorizationDecisionId: "decision-42",
+      requestId: "request-42",
+      traceId: "trace-42",
+    });
+  });
+
+  it("keeps an unrelated source representation unresolved", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceStorageKind: "source-representation",
+      sourceMaterialReference: "SAP-MATERIAL-42",
+    });
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-17"],
+        sourceApplications: ["windchill"],
+        fieldIds: [],
+        exactIdentifiers: ["WT-PART-17"],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "document",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(relationship).toMatchObject({
+      status: "not-found",
+      targets: [],
+      recordResolution: { selectedTargetIds: [] },
+    });
+    expect(response).toBeUndefined();
+  });
+
+  it("prefers accepted same-endpoint relationship evidence and preserves its evidence ID", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceMaterialReference: "NO-IDENTITY-MATCH",
+      targetMaterialNumbers: ["MATERIAL-42", "MATERIAL-43"],
+      acceptedRelationshipTargetId: "sap-material-43",
+      acceptedRelationshipStatus: "source-explicit",
+    });
+
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-17"],
+        sourceApplications: [],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("Accepted relationship evidence should resolve a Material.");
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId)).toEqual(["sap-stock-metric-43"]);
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      targets: [expect.objectContaining({ canonicalId: "sap-material-43" })],
+      recordResolution: {
+        method: "accepted-relationship-evidence",
+        selectedTargetIds: ["sap-material-43"],
+        candidates: expect.arrayContaining([
+          expect.objectContaining({
+            targetEntityId: "sap-material-43",
+            supportingEvidenceIds: expect.arrayContaining(["accepted-windchill-sap-link-42"]),
+          }),
+        ]),
+      },
+    });
+    expect(input.canonical?.value.universalRelationshipEvidence?.[0].approvalBasis)
+      .toBe("domain-owner-confirmed");
+  });
+
+  it("resolves a backend-derived source only through an accepted project-assumption edge", async () => {
+    const base = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceStorageKind: "source-representation",
+      sourceAuthority: "backend-derived",
+      targetMaterialNumbers: ["MATERIAL-42", "MATERIAL-43"],
+    });
+    const canonical = base.canonical?.value;
+    if (!isEngineeringIntelligenceInvestigationV1(canonical)) {
+      throw new Error("Fixture requires a canonical investigation.");
+    }
+
+    const source = canonical.entities.find((entity) =>
+      entity.id === "windchill-part-17");
+    const target = canonical.entities.find((entity) =>
+      entity.id === "sap-material-42");
+    if (!source || !target) {
+      throw new Error("Fixture requires the Windchill source and selected Material.");
+    }
+
+    const evidenceId = "approved-project-assumption-42";
+    const provenance: EngineeringProvenance = {
+      provider: "user-approved-project-assumption",
+      observedAt: assembledAt,
+      authority: "backend-derived",
+    };
+    const temporal = { assembledAt, freshness: "not-applicable" as const };
+    const relationship: EngineeringIntelligenceInvestigationV1["relationships"][number] = {
+      id: "approved-windchill-sap-relationship-42",
+      kind: "REPRESENTS_SAME_PRODUCT",
+      family: "project-assumption",
+      sourceEntityId: source.id,
+      targetEntityId: target.id,
+      assertion: "fact",
+      evidenceIds: [evidenceId],
+      properties: {
+        relationshipBasis: {
+          type: "text",
+          text: "approved-project-assumption",
+        },
+      },
+      provenance,
+      temporal,
+    };
+    const assumption: EngineeringIntelligenceInvestigationV1["evidence"][number] = {
+      id: evidenceId,
+      kind: "approved-project-assumption",
+      summary: "User-approved project fact: the Windchill Part represents the same product as the selected SAP Material.",
+      source: "user-approved-project-assumption",
+      provenance,
+      temporal,
+    };
+    const input: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> = {
+      ...base,
+      acceptedEvidenceIds: [...base.acceptedEvidenceIds, evidenceId],
+      canonical: {
+        ...base.canonical!,
+        value: {
+          ...canonical,
+          knowledgeGraph: undefined,
+          relationships: [...canonical.relationships, relationship],
+          evidence: [...canonical.evidence, assumption],
+        },
+      },
+    };
+
+    const { relationship: relationshipResolution, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: [source.id],
+        sourceApplications: ["windchill"],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: source.id,
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("The accepted assumption edge should resolve a Material.");
+
+    expect(response.evidence.facts.map((fact) => fact.sourceEntityId))
+      .toEqual(["sap-stock-metric-42"]);
+    expect(relationshipResolution).toMatchObject({
+      status: "resolved",
+      source: {
+        canonicalKind: "part",
+        canonicalId: source.id,
+      },
+      relationship: {
+        canonicalType: "REPRESENTS_SAME_PRODUCT",
+        basis: "approved-project-assumption",
+      },
+      recordResolution: {
+        method: "accepted-relationship-evidence",
+        selectedTargetIds: [target.id],
+        matchFields: [],
+        policyVersion: "windchill-sap-v2",
+      },
+      targets: [expect.objectContaining({ canonicalId: target.id })],
+    });
+  });
+
+  it("resolves a verified subject mapping when candidate IDs are Windchill and SAP native IDs", async () => {
+    const base = snapshot();
+    const published = base.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+
+    const temporal = { assembledAt, capturedAt, freshness: "current" as const };
+    const source: IntelligenceEntity = {
+      id: "subject:steering",
+      kind: "source-representation",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: { preferredProductId: { type: "text", text: "Steering" } },
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "OR:wt.part.WTPart:1717121",
+        observedAt: capturedAt,
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const target: IntelligenceEntity = {
+      id: "sap:material:mat7893",
+      kind: "source-representation",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {
+        materialNumber: { type: "text", text: "MAT7893" },
+        preferredProductId: { type: "text", text: "MAT7893" },
+      },
+      provenance: {
+        source: "sap",
+        provider: "sap-fixture",
+        nativeId: "MAT7893",
+        observedAt: capturedAt,
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const input: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> = {
+      ...base,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          subject: {
+            ...published.value.subject,
+            id: "investigation-subject:steering",
+            displayName: "Steering",
+            candidateIds: [
+              "OR:wt.part.WTPart:1717121",
+              "MAT7893",
+            ],
+            confidence: "verified",
+            reasons: ["Accepted cross-application product subject"],
+            provenance: source.provenance,
+            temporal,
+          },
+          entities: [source, target],
+          relationships: [],
+          evidence: [],
+          sources: [],
+          identityClusters: [],
+          knowledgeGraph: undefined,
+        },
+      },
+    };
+    const service = createFactualEvidenceService(async () => input);
+
+    const response = await service.resolveRelationship(
+      String(investigationId),
+      {
+        ruleId: "WC_SAP_PART_MATERIAL",
+        sourceEntityId: source.id,
+        sourceEntityType: "part",
+        sourceApplication: "windchill",
+        targetApplication: "sap",
+        targetEntityType: "material",
+        requestedFieldIds: [],
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(response.result).toMatchObject({
+      status: "resolved",
+      source: { canonicalId: source.id },
+      recordResolution: {
+        method: "shared-subject-representative",
+        selectedTargetIds: [target.id],
+      },
+    });
+    expect(response.result.targets.map((entity) => entity.canonicalId)).toEqual([target.id]);
+  });
+
+  it("resolves the exact canonical approved pair and returns MAT7893 blocked stock zero", async () => {
+    const input = approvedPairSnapshot();
+    const { relationship, response } = await retrieveApprovedPairFacts(
+      input,
+      "sap.stock.blocked",
+    );
+    if (!response) throw new Error("The accepted pair should resolve before fact retrieval.");
+    const approvedEdge = input.canonical?.value.relationships.find(
+      (relationship) => relationship.id === "approved-wc-sap-same-product",
+    );
+
+    expect(approvedEdge).toMatchObject({
+      kind: "REPRESENTS_SAME_PRODUCT",
+      family: "project-assumption",
+      sourceEntityId: relationship.source.canonicalId,
+      targetEntityId: APPROVED_SAP_MATERIAL_ID,
+      evidenceIds: ["approved-wc-sap-assumption"],
+      properties: {
+        relationshipBasis: { type: "text", text: "approved-project-assumption" },
+      },
+    });
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      relationship: {
+        canonicalType: "REPRESENTS_SAME_PRODUCT",
+        basis: "approved-project-assumption",
+      },
+      recordResolution: {
+        method: "accepted-relationship-evidence",
+        selectedTargetIds: [APPROVED_SAP_MATERIAL_ID],
+        candidates: expect.arrayContaining([
+          expect.objectContaining({
+            targetEntityId: "sap:material:mat7893-decoy",
+            disposition: "rejected",
+          }),
+        ]),
+      },
+    });
+    expect(relationship.targets.map((target) => target.canonicalId))
+      .toEqual([APPROVED_SAP_MATERIAL_ID]);
+    expect(response.evidence.facts).toHaveLength(1);
+    expect(response.evidence.facts[0]).toMatchObject({
+      fieldId: "sap.stock.blocked",
+      sourceEntityId: "sap:stock-metric:blocked-stock",
+      sourceNativeId: "MAT7893:Blocked stock",
+      exactSourceValue: 0,
+      dimensions: expect.arrayContaining([
+        expect.objectContaining({ dimensionId: "plant", exactValue: "1001" }),
+        expect.objectContaining({ dimensionId: "unit", exactValue: "EA" }),
+      ]),
+      authorizationDecisionId: "approved-pair-decision",
+    });
+    expect(input.canonical?.value.entities.find((entity) =>
+      entity.id === "sap:stock-metric:blocked-stock")?.properties).toMatchObject({
+      plant: { type: "text", text: "1001" },
+      unit: { type: "text", text: "EA" },
+    });
+    expect(response.evidence).toMatchObject({
+      investigationId: String(investigationId),
+      sourceVersion: String(response.evidence.snapshotRevision),
+      authorizationDecisionId: "approved-pair-decision",
+    });
+  });
+
+  it("projects plant and unit from fields on the same stock record", async () => {
+    const base = approvedPairSnapshot();
+    const canonicalSnapshot = base.canonical;
+    if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+
+    const canonical = canonicalSnapshot.value;
+    const stock = canonical.entities.find((entity) =>
+      entity.id === "sap:stock-metric:blocked-stock");
+    const valueCandidate = stock?.sourceFieldMetadata?.stock?.[0];
+    if (!stock || !valueCandidate?.sourceProvenance) {
+      throw new Error("Fixture requires an evidenced blocked-stock value.");
+    }
+    const stockProvenance = valueCandidate.sourceProvenance;
+
+    const dimensionFields = [
+      { fieldName: "plant", value: "1001", evidenceId: "sap-blocked-stock-plant-evidence" },
+      { fieldName: "unit", value: "EA", evidenceId: "sap-blocked-stock-unit-evidence" },
+    ] as const;
+    const dimensionCandidates = Object.fromEntries(dimensionFields.map((field) => [
+      field.fieldName,
+      [{
+        sourceValue: field.value,
+        sourceFieldName: field.fieldName,
+        nativeRecordKind: "stock-metric",
+        candidateId: `sap-blocked-stock-${field.fieldName}`,
+        sourceProvenance: stockProvenance,
+        sourceAuthority: "source-authoritative" as const,
+        citationIds: [field.evidenceId],
+      }],
+    ]));
+    const stockWithoutValueDimensions: IntelligenceEntity = {
+      ...stock,
+      sourceFieldMetadata: {
+        ...stock.sourceFieldMetadata,
+        stock: [{ ...valueCandidate, sourceScope: undefined }],
+        ...dimensionCandidates,
+      },
+    };
+    const supportingEvidence = dimensionFields.map((field) => ({
+      id: field.evidenceId,
+      kind: "source-field" as const,
+      summary: `SAP blocked stock ${field.fieldName}`,
+      source: "sap" as const,
+      fieldId: `metadata.sap.stock-metric.${field.fieldName}`,
+      sourceFieldName: field.fieldName,
+      provenance: stockProvenance,
+      temporal: stock.temporal,
+    }));
+    const input: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> = {
+      ...base,
+      acceptedEvidenceIds: [
+        ...base.acceptedEvidenceIds,
+        ...dimensionFields.map((field) => field.evidenceId),
+      ],
+      canonical: {
+        ...canonicalSnapshot,
+        value: {
+          ...canonical,
+          entities: canonical.entities.map((entity) =>
+            entity.id === stock.id ? stockWithoutValueDimensions : entity),
+          evidence: [...canonical.evidence, ...supportingEvidence],
+        },
+      },
+    };
+
+    const { response } = await retrieveApprovedPairFacts(input, "sap.stock.blocked");
+    if (!response) throw new Error("The accepted pair should resolve before fact retrieval.");
+    const fact = response.evidence.facts[0];
+
+    expect(fact).toMatchObject({
+      sourceEntityId: stock.id,
+      exactSourceValue: 0,
+      dimensions: expect.arrayContaining([
+        expect.objectContaining({ dimensionId: "plant", exactValue: "1001" }),
+        expect.objectContaining({ dimensionId: "unit", exactValue: "EA" }),
+      ]),
+      citationIds: expect.arrayContaining(dimensionFields.map((field) => field.evidenceId)),
+    });
+  });
+
+  it.each([
+    "dangling",
+    "unaccepted",
+    "wrong-kind",
+    "missing-edge-evidence",
+  ] as const)(
+    "does not select a target from %s canonical relationship evidence",
+    async (failure) => {
+      const input = approvedPairSnapshotWithInvalidRelationshipEvidence(failure);
+      const { relationship, response } = await retrieveApprovedPairFacts(
+        input,
+        "sap.stock.blocked",
+      );
+
+      expect(relationship).toMatchObject({
+        status: "not-found",
+        targets: [],
+        recordResolution: { selectedTargetIds: [] },
+      });
+      expect(response).toBeUndefined();
+    },
+  );
+
+  it("keeps a missing MAT7893 blocked-stock fact distinct from exact zero", async () => {
+    const input = approvedPairSnapshot({ includeBlockedStockFact: false });
+    const { relationship, response } = await retrieveApprovedPairFacts(input, "sap.stock.blocked");
+
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      targets: [expect.objectContaining({ canonicalId: APPROVED_SAP_MATERIAL_ID })],
+    });
+    if (!response) throw new Error("The accepted pair should resolve before fact retrieval.");
+    expect(response.evidence.facts).toEqual([]);
+  });
+
+  it("uses a fallback blocked-stock value by SAP native ID despite stale metadata and no stock edge", async () => {
+    const base = snapshot();
+    const published = base.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+
+    const temporal = { assembledAt, capturedAt, freshness: "stale" as const };
+    const source: IntelligenceEntity = {
+      id: "subject:steering",
+      kind: "source-representation",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "OR:wt.part.WTPart:1717121",
+        observedAt: "2026-09-02T08:52:12.742Z",
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const material: IntelligenceEntity = {
+      id: "sap:material:mat7893",
+      kind: "source-representation",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {
+        materialNumber: { type: "text", text: "MAT7893" },
+      },
+      provenance: {
+        source: "sap",
+        provider: "sap-fixture",
+        nativeId: "MAT7893",
+        observedAt: "2026-09-02T08:52:12.742Z",
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const stock: IntelligenceEntity = {
+      id: "sap:stock-metric:blocked-stock",
+      kind: "stock-metric",
+      displayName: "Blocked stock",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {
+        value: { type: "number", number: 0 },
+        plant: { type: "text", text: "1001" },
+        unit: { type: "text", text: "EA" },
+        dataSource: { type: "text", text: "fallback-snapshot" },
+        fallbackActive: { type: "boolean", boolean: true },
+      },
+      sourceFieldMetadata: {
+        value: [{
+          sourceValue: 0,
+          sourceFieldName: "value",
+          nativeRecordKind: "stock-metric",
+          candidateId: "blocked-stock-fallback-value",
+          sourceProvenance: {
+            source: "sap",
+            provider: "sap-fixture",
+            nativeId: "MAT7893:Blocked stock",
+            observedAt: "2026-09-02T08:52:12.742Z",
+            authority: "source-authoritative",
+          },
+          sourceAuthority: "source-authoritative",
+          freshness: "stale",
+          citationIds: ["unaccepted-blocked-stock-source"],
+          sourceScope: {
+            dimensions: [
+              { dimensionId: "plant", label: "Plant", exactValue: "1001", valueType: "identifier" },
+              { dimensionId: "unit", label: "Unit", exactValue: "EA", valueType: "text", unit: "EA" },
+            ],
+          },
+        }],
+      },
+      provenance: {
+        source: "sap",
+        provider: "sap-fixture",
+        nativeId: "MAT7893:Blocked stock",
+        observedAt: "2026-09-02T08:52:12.742Z",
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const input: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> = {
+      ...base,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          subject: {
+            ...published.value.subject,
+            displayName: "Steering",
+            candidateIds: [
+              source.provenance.nativeId!,
+              material.provenance.nativeId!,
+            ],
+            confidence: "verified",
+            provenance: source.provenance,
+            temporal,
+          },
+          entities: [source, material, stock],
+          relationships: [],
+          evidence: [],
+          sources: [],
+          identityClusters: [],
+          knowledgeGraph: undefined,
+        },
+      },
+    };
+    const service = createFactualEvidenceService(async () => input);
+    const traversal = {
+      ruleId: "WC_SAP_PART_MATERIAL",
+      sourceEntityId: source.id,
+      sourceEntityType: "part",
+      sourceApplication: "windchill",
+      targetApplication: "sap",
+      targetEntityType: "material",
+      requestedFieldIds: ["sap.stock.blocked"],
+    } as const;
+    const authorization = {
+      decisionId: "decision-42",
+      requestId: "request-42",
+      traceId: "trace-42",
+    };
+    const relationship = await service.resolveRelationship(
+      String(investigationId),
+      traversal,
+      undefined,
+      authorization,
+    );
+    expect(relationship.result.status).toBe("resolved");
+
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: [],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ...traversal,
+          resolvedTargetEntityIds: relationship.result.targets.map((target) =>
+            target.canonicalId),
+        },
+      },
+      {
+        sourceVersion: relationship.result.binding.sourceVersion,
+        ontologyVersion: relationship.result.binding.ontologyVersion,
+      },
+      authorization,
+    );
+
+    expect(response.evidence.facts).toEqual([
+      expect.objectContaining({
+        sourceEntityId: stock.id,
+        fieldId: "sap.stock.blocked",
+        exactSourceValue: 0,
+        freshness: "current",
+        derivationStatus: "fallback",
+        dimensions: expect.arrayContaining([
+          expect.objectContaining({ dimensionId: "plant", exactValue: "1001" }),
+          expect.objectContaining({ dimensionId: "unit", exactValue: "EA" }),
+        ]),
+      }),
+    ]);
+  });
+
+  it("returns an evidenced zero as a fact while keeping absent fields as no-fact", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceMaterialReference: "SAP-MATERIAL-42",
+      stockSourceValue: 0,
+    });
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: [],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("The shared identity should resolve a Material.");
+
+    expect(response.evidence.facts).toHaveLength(1);
+    expect(response.evidence.facts[0].exactSourceValue).toBe(0);
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      targets: [expect.objectContaining({ canonicalId: "sap-material-42" })],
+    });
+  });
+
+  it("does not treat sole-candidate pilot co-membership as record-resolution evidence", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourcePartNumber: "WINDCHILL-MATERIAL-001",
+      targetMaterialNumbers: ["WINDCHILL-MATERIAL-002", "WINDCHILL-MATERIAL-003"],
+      acceptedRelationshipTargetId: "sap-material-42",
+      acceptedRelationshipMechanism: "domain-owner-approved-pilot",
+    });
+    const { relationship } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: [],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(relationship).toMatchObject({
+      status: "ambiguous",
+      recordResolution: {
+        method: "fuzzy-identity-field",
+        ambiguityStatus: "ambiguous",
+        selectedTargetIds: [],
+      },
+    });
+    expect(relationship.recordResolution.candidates).toHaveLength(2);
+  });
+
+  it("does not broaden unresolved traversal to unrelated SAP facts", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourcePartNumber: "NO-MATCHING-PART-IDENTITY",
+      targetMaterialNumbers: ["UNRELATED-MATERIAL", "SECOND-UNRELATED-MATERIAL"],
+    });
+    const loadSnapshot = vi.fn(async () => input);
+    const service = createFactualEvidenceService(loadSnapshot);
+    const relationshipResponse = await service.resolveRelationship(
+      String(investigationId),
+      {
+        ruleId: "WC_SAP_PART_MATERIAL",
+        sourceEntityId: "windchill-part-17",
+        sourceEntityType: "part",
+        sourceApplication: "windchill",
+        targetApplication: "sap",
+        targetEntityType: "material",
+        requestedFieldIds: ["sap.stock.unrestricted"],
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+
+    expect(loadSnapshot).toHaveBeenCalledTimes(1);
+    expect(relationshipResponse.result).toMatchObject({
+      status: "not-found",
+      targets: [],
+      recordResolution: { selectedTargetIds: [] },
+    });
+  });
+
+  it("returns no fact when the resolved Material has no requested field", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceMaterialReference: "SAP-MATERIAL-42",
+    });
+
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: [],
+        sourceApplications: [],
+        fieldIds: [],
+        exactIdentifiers: [],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.value"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("The part-to-material relation should resolve.");
+
+    expect(relationship.status).toBe("resolved");
+    expect(response.evidence.facts).toEqual([]);
+  });
+
+  it("does not include unlinked stock facts in target facts", async () => {
+    const input = windchillSapRelationshipIntegrationSnapshotFixture({
+      sourceMaterialReference: "SAP-MATERIAL-42",
+      includeStockRelationship: false,
+    });
+    const { relationship, response } = await resolveThenRetrieveFacts(
+      input,
+      {
+        requested: true,
+        linkedEntityIds: ["windchill-part-17"],
+        sourceApplications: ["windchill"],
+        fieldIds: [],
+        exactIdentifiers: ["WT-PART-17"],
+        reasonCode: "relationship-stock",
+        relationshipTraversal: {
+          ruleId: "WC_SAP_PART_MATERIAL",
+          sourceEntityId: "windchill-part-17",
+          sourceEntityType: "part",
+          sourceApplication: "windchill",
+          targetApplication: "sap",
+          targetEntityType: "material",
+          requestedFieldIds: ["sap.stock.unrestricted"],
+        },
+      },
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    if (!response) throw new Error("The part-to-material relation should resolve.");
+
+    expect(response.evidence.facts).toHaveLength(0);
+    expect(relationship).toMatchObject({
+      status: "resolved",
+      targets: [expect.objectContaining({ canonicalId: "sap-material-42" })],
     });
   });
 
@@ -2713,5 +4184,414 @@ describe("structured snapshot projection", () => {
       resolutionState: "unresolved",
       candidateEntityIds: [],
     });
+  });
+
+  it("retrieves change notice and task facts through the selected part representation", async () => {
+    const input = windchillSnapshot();
+    const published = input.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+    const temporal = { assembledAt, capturedAt, freshness: "current" as const };
+    const noticeEntity: IntelligenceEntity = {
+      id: "windchill:change-notice:or-wt-change2-wtchangeorder2-1715108",
+      kind: "change-notice",
+      displayName: "Change Notice 00042",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      sourceFieldMetadata: {
+        number: [{
+          sourceValue: "00042",
+          sourceFieldName: "number",
+          candidateId: "change-number",
+          sourceProvenance: {
+            source: "windchill",
+            provider: "windchill-fixture",
+            nativeId: "OR:wt.change2.WTChangeOrder2:1715108",
+            authority: "source-authoritative",
+            observedAt: capturedAt,
+          },
+          sourceAuthority: "source-authoritative",
+          observedAt: capturedAt,
+          freshness: "current",
+          citationIds: ["evidence-change-number"],
+        }],
+        status: [{
+          sourceValue: "Implementation",
+          sourceFieldName: "status",
+          candidateId: "change-status",
+          sourceProvenance: {
+            source: "windchill",
+            provider: "windchill-fixture",
+            nativeId: "OR:wt.change2.WTChangeOrder2:1715108",
+            authority: "source-authoritative",
+            observedAt: capturedAt,
+          },
+          sourceAuthority: "source-authoritative",
+          observedAt: capturedAt,
+          freshness: "current",
+          citationIds: ["evidence-change-status"],
+        }],
+        description: [{
+          sourceValue: "ECN for Orch Platform",
+          sourceFieldName: "description",
+          candidateId: "change-description",
+          sourceProvenance: {
+            source: "windchill",
+            provider: "windchill-fixture",
+            nativeId: "OR:wt.change2.WTChangeOrder2:1715108",
+            authority: "source-authoritative",
+            observedAt: capturedAt,
+          },
+          sourceAuthority: "source-authoritative",
+          observedAt: capturedAt,
+          freshness: "current",
+          citationIds: ["evidence-change-description"],
+        }],
+      },
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "OR:wt.change2.WTChangeOrder2:1715108",
+        authority: "source-authoritative",
+        observedAt: capturedAt,
+      },
+      temporal,
+    };
+    const taskEntity: IntelligenceEntity = {
+      id: "windchill:change-task:or-wt-change2-wtchangeactivity2-1715126",
+      kind: "change-task",
+      displayName: "Change Task 1715126",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      sourceFieldMetadata: {
+        number: [{
+          sourceValue: "1715126",
+          sourceFieldName: "number",
+          candidateId: "task-number",
+          sourceProvenance: {
+            source: "windchill",
+            provider: "windchill-fixture",
+            nativeId: "OR:wt.change2.WTChangeActivity2:1715126",
+            authority: "source-authoritative",
+            observedAt: capturedAt,
+          },
+          sourceAuthority: "source-authoritative",
+          observedAt: capturedAt,
+          freshness: "current",
+          citationIds: ["evidence-task-number"],
+        }],
+      },
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "OR:wt.change2.WTChangeActivity2:1715126",
+        authority: "source-authoritative",
+        observedAt: capturedAt,
+      },
+      temporal,
+    };
+    const partEntity: IntelligenceEntity = {
+      id: "windchill:part:or-wt-part-wtpart-1717121",
+      kind: "part",
+      displayName: "WTPart 1717121",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "OR:wt.part.WTPart:1717121",
+        authority: "source-authoritative",
+        observedAt: capturedAt,
+      },
+      temporal,
+    };
+    const occurrenceEntity: IntelligenceEntity = {
+      id: "windchill:occurrence:0000003874",
+      kind: "occurrence",
+      displayName: "Occurrence 0000003874",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      provenance: {
+        source: "windchill",
+        provider: "windchill-fixture",
+        nativeId: "0000003874#0",
+        authority: "source-authoritative",
+        observedAt: capturedAt,
+      },
+      temporal,
+    };
+    const relationship = (
+      id: string,
+      kind: string,
+      sourceEntityId: string,
+      targetEntityId: string,
+    ): IntelligenceRelationship => ({
+      id,
+      kind,
+      family: kind,
+      sourceEntityId,
+      targetEntityId,
+      assertion: "fact",
+      evidenceIds: [],
+      properties: {},
+      provenance: noticeEntity.provenance,
+      temporal,
+    });
+    const evidence = (id: string, entityId: string, fieldId: string, fieldName: string, summary: string) =>
+      ({
+        id,
+        kind: "source-field",
+        summary,
+        source: "windchill",
+        fieldId,
+        sourceFieldName: fieldName,
+        provenance: {
+          source: "windchill",
+          provider: "windchill-fixture",
+          nativeId: entityId,
+          artifactReference: entityId,
+          authority: "source-authoritative",
+          observedAt: capturedAt,
+        },
+        temporal,
+      }) as EngineeringIntelligenceInvestigationV1["evidence"][number];
+    const changed = ensureInvestigationKnowledgeGraph({
+      ...input,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          entities: [partEntity, occurrenceEntity, noticeEntity, taskEntity],
+          relationships: [
+            relationship("part-represented-by-occurrence", "represented-by", partEntity.id, occurrenceEntity.id),
+            relationship("occurrence-affected-by-notice", "affected-by", occurrenceEntity.id, noticeEntity.id),
+            relationship("notice-implements-task", "implements", noticeEntity.id, taskEntity.id),
+          ],
+          evidence: [
+            evidence("evidence-change-number", "OR:wt.change2.WTChangeOrder2:1715108", "windchill.change-notice.number", "number", "number 00042"),
+            evidence("evidence-change-status", "OR:wt.change2.WTChangeOrder2:1715108", "windchill.change-notice.status", "status", "Implementation"),
+            evidence("evidence-change-description", "OR:wt.change2.WTChangeOrder2:1715108", "windchill.change-notice.description", "description", "ECN for Orch Platform"),
+            evidence("evidence-task-number", "OR:wt.change2.WTChangeActivity2:1715126", "windchill.change-task.number", "number", "task 1715126"),
+          ],
+        },
+      },
+      acceptedEvidenceIds: [
+        "evidence-change-number",
+        "evidence-change-status",
+        "evidence-change-description",
+        "evidence-task-number",
+      ],
+    });
+
+    const facts = projectStructuredFacts(changed).facts;
+    expect(facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldId: "windchill.change-notice.number", exactSourceValue: "00042", sourceNativeId: "OR:wt.change2.WTChangeOrder2:1715108" }),
+      expect.objectContaining({ fieldId: "windchill.change-notice.status", exactSourceValue: "Implementation", sourceNativeId: "OR:wt.change2.WTChangeOrder2:1715108" }),
+      expect.objectContaining({ fieldId: "windchill.change-notice.description", exactSourceValue: "ECN for Orch Platform", sourceNativeId: "OR:wt.change2.WTChangeOrder2:1715108" }),
+      expect.objectContaining({ fieldId: "windchill.change-task.number", exactSourceValue: "1715126", sourceNativeId: "OR:wt.change2.WTChangeActivity2:1715126" }),
+    ]));
+
+    const service = createFactualEvidenceService(async () => changed);
+    const response = await service.retrieveFacts(
+      String(investigationId),
+      {
+        requested: true,
+        linkedEntityIds: ["OR:wt.part.WTPart:1717121"],
+        sourceApplications: ["windchill"],
+        fieldIds: [
+          "windchill.change-notice.number",
+          "windchill.change-notice.status",
+          "windchill.change-notice.description",
+          "windchill.change-task.number",
+        ],
+        exactIdentifiers: [],
+        reasonCode: "part-change-activity",
+      },
+      undefined,
+      { decisionId: "decision-change", requestId: "request-change", traceId: "trace-change" },
+    );
+
+    expect(response.evidence.facts.map((fact) => fact.exactSourceValue)).toEqual(
+      expect.arrayContaining(["00042", "Implementation", "ECN for Orch Platform", "1715126"]),
+    );
+    expect(response.evidence.relationshipTraversals.map((traversal) => traversal.relationshipType))
+      .toEqual(expect.arrayContaining(["represented-by", "affected-by", "implements"]));
+  });
+
+  it("projects registered facts from the accepted Steering snapshot attribute shape", () => {
+    type SteeringNode = {
+      id: string;
+      label: string;
+      source?: string;
+      kind?: string;
+      nativeIdentifier?: string;
+      attributes?: Record<string, unknown>;
+      children?: SteeringNode[];
+    };
+    const steering = steeringSnapshot as unknown as {
+      subject: { domains: { children?: SteeringNode[] }[] };
+    };
+    const nodes: SteeringNode[] = [];
+    const visit = (node: SteeringNode) => {
+      nodes.push(node);
+      node.children?.forEach(visit);
+    };
+    steering.subject.domains.forEach((domain) => domain.children?.forEach(visit));
+    const changeNodes = nodes.filter((node) =>
+      node.source === "windchill" &&
+      (node.kind === "change-notice" || node.kind === "change-task") &&
+      node.nativeIdentifier &&
+      node.attributes,
+    );
+    const entities: IntelligenceEntity[] = changeNodes.map((node) => {
+      const provenance: EngineeringProvenance = {
+        source: "windchill",
+        provider: "steering-snapshot",
+        nativeId: node.nativeIdentifier!,
+        artifactReference: node.id,
+        observedAt: capturedAt,
+        authority: "source-authoritative",
+      };
+      return {
+        id: node.id,
+        kind: node.kind!,
+        displayName: node.label,
+        identityQuality: "native",
+        assertion: "fact",
+        properties: {
+          attributes: {
+            type: "structured",
+            sourceValue: node.attributes,
+          },
+        },
+        provenance,
+        temporal: { assembledAt, capturedAt, freshness: "current" },
+      };
+    });
+    const notice = changeNodes.find((node) => node.kind === "change-notice");
+    const task = changeNodes.find((node) =>
+      node.kind === "change-task" &&
+      node.nativeIdentifier === "OR:wt.change2.WTChangeActivity2:1715126");
+    if (!notice?.nativeIdentifier || !task?.nativeIdentifier) {
+      throw new Error("Steering fixture must contain its accepted change notice and task.");
+    }
+    const sourceFieldEvidence = (
+      id: string,
+      node: SteeringNode,
+      fieldName: string,
+      recordKind: string,
+      summary: string,
+    ) => ({
+      id,
+      kind: "source-field" as const,
+      summary,
+      source: "windchill" as const,
+      fieldId: `metadata.windchill.${recordKind}.${fieldName}`,
+      sourceFieldName: fieldName,
+      provenance: {
+        source: "windchill" as const,
+        provider: "steering-snapshot",
+        nativeId: node.nativeIdentifier!,
+        artifactReference: node.id,
+        authority: "source-authoritative" as const,
+        observedAt: capturedAt,
+      },
+      temporal: { assembledAt, capturedAt, freshness: "current" as const },
+    });
+    const input = windchillSnapshot();
+    const published = input.canonical;
+    if (!published) throw new Error("Fixture requires a canonical snapshot.");
+    const numberEvidenceId = "steering-change-number-evidence";
+    const statusEvidenceId = "steering-change-task-status-evidence";
+    const changed: InvestigationSnapshot<EngineeringIntelligenceInvestigationV1> = {
+      ...input,
+      canonical: {
+        ...published,
+        value: {
+          ...published.value,
+          entities,
+          relationships: [],
+          evidence: [
+            sourceFieldEvidence(
+              numberEvidenceId,
+              notice,
+              "number",
+              "change-notice",
+              "00042",
+            ),
+            sourceFieldEvidence(
+              statusEvidenceId,
+              task,
+              "status",
+              "change-task",
+              "Implementation",
+            ),
+          ],
+        },
+      },
+      acceptedEvidenceIds: [numberEvidenceId, statusEvidenceId],
+    };
+
+    const batch = projectStructuredFacts(changed);
+    const factFor = (entityId: string, fieldId: string) =>
+      batch.facts.find((fact) =>
+        fact.sourceEntityId === entityId && fact.fieldId === fieldId);
+    expect(factFor(notice.id, "windchill.change-notice.number")).toEqual(
+      expect.objectContaining({
+        exactSourceValue: "00042",
+        sourceNativeId: notice.nativeIdentifier,
+        canonicalEntityKind: "change-notice",
+        evidenceIds: expect.arrayContaining([numberEvidenceId]),
+        citationIds: expect.arrayContaining([numberEvidenceId]),
+      }),
+    );
+    expect(factFor(notice.id, "windchill.change-notice.status")?.exactSourceValue).toBe(
+      "Implementation",
+    );
+    expect(factFor(notice.id, "windchill.change-notice.description")?.exactSourceValue).toBe(
+      "ECN for Orch Platform",
+    );
+    expect(factFor(notice.id, "windchill.change-notice.affected-parts")?.exactSourceValue).toBe(1);
+    expect(factFor(notice.id, "windchill.change-notice.created-on")?.exactSourceValue).toBe(
+      "2026-09-24T12:13:26+05:30",
+    );
+    expect(factFor(task.id, "windchill.change-task.status")).toEqual(
+      expect.objectContaining({
+        exactSourceValue: "Implementation",
+        sourceNativeId: task.nativeIdentifier,
+        canonicalEntityKind: "change-task",
+        evidenceIds: expect.arrayContaining([statusEvidenceId]),
+        citationIds: expect.arrayContaining([statusEvidenceId]),
+      }),
+    );
+    expect(factFor(task.id, "windchill.change-task.number")?.exactSourceValue).toBe("00136");
+    expect(batch.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        sourceEntityId: "windchill:part-revision:or-wt-part-wtpart-1715068:a-1",
+        fieldId: "windchill.change-task.revision",
+        exactSourceValue: "A",
+        sourceNativeId: "OR:wt.part.WTPart:1715068",
+        canonicalEntityKind: "change-task",
+      }),
+      expect.objectContaining({
+        sourceEntityId: "windchill:part-revision:or-wt-part-wtpart-1715068:a-1",
+        fieldId: "windchill.change-task.version",
+        exactSourceValue: "A.1",
+      }),
+      expect.objectContaining({
+        sourceEntityId: "windchill:part-revision:or-wt-part-wtpart-1715068:a-1",
+        fieldId: "windchill.change-task.latest",
+        exactSourceValue: false,
+      }),
+      expect.objectContaining({
+        sourceEntityId: "windchill:part-revision:or-wt-part-wtpart-1715068:a-1",
+        fieldId: "windchill.change-task.view",
+        exactSourceValue: "Design",
+      }),
+    ]));
+    expect(changed.canonical?.value.relationships).toEqual([]);
   });
 });

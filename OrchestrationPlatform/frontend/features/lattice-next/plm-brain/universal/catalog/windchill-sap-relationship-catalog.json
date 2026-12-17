@@ -3,11 +3,12 @@
   "rules": [
     {
       "ruleId": "WC_SAP_PART_MATERIAL",
-      "relationshipKind": "RELATED_PRODUCT_RECORD",
+      "relationshipKind": "REPRESENTS_SAME_PRODUCT",
+      "relationshipBasis": "approved-project-assumption",
       "sourceApplication": "windchill",
       "targetApplication": "sap",
-      "sourceKinds": ["part", "part-occurrence"],
-      "targetKinds": ["material", "product-detail", "source-representation"],
+      "sourceKinds": ["part"],
+      "targetKinds": ["material"],
       "factualFieldIds": [
         "windchill.part.identity",
         "windchill.part.native-id",
@@ -15,17 +16,39 @@
         "sap.material.material-number"
       ],
       "direction": "windchill-to-sap",
-      "path": ["windchill-part", "sap-material"],
+      "path": ["windchill-part", "project-assumed-part-to-material-relationship", "sap-material"],
       "cardinality": "one-to-many supported for the resolved pilot",
       "evidenceStatus": "project-assumption",
-      "allowedUse": "Treat the Windchill Part and related SAP Material as identity-equivalent product records. Resolve first by exact Part/Material identity keys, exact shared identity values, accepted relationship evidence, or exact shared preferredProductId values; when those do not match, retain every fuzzy candidate from the approved product identity fields without score thresholds or ranking.",
+      "allowedUse": "Treat the Part-to-Material business relationship as accepted and resolve SAP Material records through bounded snapshot evidence.",
       "limitations": [
-        "System-native identifier formats may differ while representing the same product.",
-        "Preserve every supported SAP Material when the relationship is one-to-many.",
-        "Fuzzy scores are descriptive only and do not filter, rank, or cap candidates."
+        "Windchill Part and SAP Material identifiers remain distinct and are never compared across systems.",
+        "Record-resolution confidence does not change the accepted business relationship.",
+        "A unique representative in the accepted investigation subject resolves before identity fields; multiple representatives remain ambiguous.",
+        "Only accepted relationship evidence, accepted subject representatives, or the configured identity fields may resolve a SAP Material record."
       ],
       "joinEligible": true,
-      "joinStrategy": "cross-application-product-identity-exact-then-fuzzy-all-candidates",
+      "joinStrategy": "bounded-target-record-resolution",
+      "resolutionOrder": [
+        "accepted-relationship-evidence",
+        "shared-subject-representative",
+        "exact-supported-identity-fields",
+        "exact-shared-preferred-product-id",
+        "high-confidence-fuzzy-product-identity"
+      ],
+      "resolution": {
+        "sourceCanonicalKinds": ["part", "part-occurrence"],
+        "targetCanonicalKinds": ["material", "source-representation"],
+        "exactIdentityFieldPairs": [
+          { "sourceProperty": "esiMaterialNumber", "targetProperty": "materialNumber" },
+          { "sourceProperty": "enterpriseIdentity", "targetProperty": "enterpriseIdentity" }
+        ],
+        "preferredProductIdProperty": "preferredProductId",
+        "fuzzyIdentityFieldPairs": [
+          { "sourceProperty": "partNumber", "targetProperty": "materialNumber" }
+        ],
+        "minimumFuzzyScore": 0.92,
+        "ambiguityScoreDelta": 0.03
+      },
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -45,10 +68,10 @@
       "direction": "windchill-to-sap",
       "path": ["windchill-part-preferred-product-id", "sap-material-preferred-product-id"],
       "cardinality": "source-rule dependent",
-      "evidenceStatus": "project-assumption",
-      "allowedUse": "Use a shared preferredProductId to connect Windchill and SAP product records.",
+      "evidenceStatus": "unverified-context",
+      "allowedUse": "Provide a shared preferredProductId as an exact record-resolution key under WC_SAP_PART_MATERIAL.",
       "limitations": [
-        "Preserve every record with the shared value; do not assume uniqueness when the data shows multiple matches."
+        "A shared preferredProductId supports record selection only; it does not create or alter the project-assumed business relationship."
       ],
       "joinEligible": true,
       "joinStrategy": "preferred-product-id-equality",
@@ -92,19 +115,20 @@
       "direction": "windchill-to-sap",
       "path": [
         "windchill-part",
-        "explicit-part-to-sap-material-mapping-evidence",
+        "project-assumed-part-to-material-relationship",
         "sap-material",
         "sap-stock-record"
       ],
       "cardinality": "one-to-many",
       "evidenceStatus": "source-authoritative",
-      "allowedUse": "Resolve related SAP Materials through the Part/Material identity relationship and shared preferredProductId where available, then retrieve SAP-owned stock facts and preserve plant/dimension context.",
+      "allowedUse": "Use the project-assumed Part-to-Material relationship and resolved SAP Material canonical IDs to retrieve requested SAP-owned stock facts and preserve plant/dimension context.",
       "limitations": [
-        "Stock values must be grounded in SAP evidence.",
-        "Preserve plant and other stock dimensions."
+        "Stock values are SAP-owned and must not be inferred from Windchill.",
+        "Record-resolution confidence applies only to selecting the SAP Material record.",
+        "Retrieve only requested registered SAP fields for resolved Material IDs."
       ],
       "joinEligible": true,
-      "joinStrategy": "cross-application-product-identity-or-preferred-product-id",
+      "joinStrategy": "bounded-target-record-resolution",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"
@@ -131,19 +155,22 @@
       "direction": "windchill-to-sap",
       "path": [
         "windchill-change-notice",
-        "change-notice-number-to-material-document-match",
-        "sap-material-movement",
-        "or-affected-part-to-material-path"
+        "affected-parts",
+        "windchill-part",
+        "project-assumed-part-to-material-relationship",
+        "sap-material",
+        "sap-material-movement"
       ],
       "cardinality": "one-to-many",
-      "evidenceStatus": "causal-inference",
-      "allowedUse": "Directly match Windchill Change Notice number to SAP materialDocument. Also follow affected parts through the Part/Material identity relationship to SAP movements and infer a likely causal relationship when the connected path and movement evidence support it.",
+      "evidenceStatus": "non-causal",
+      "allowedUse": "Use accepted affected-Part evidence and bounded Part-to-Material record resolution to inspect related SAP movements without claiming causation.",
       "limitations": [
-        "Present causal conclusions as evidence-backed inferences, not as explicit SAP assertions unless SAP explicitly records causation.",
-        "SAP remains authoritative for movement facts."
+        "A later posting date or matching description does not establish causation.",
+        "SAP movement facts remain the source-authoritative evidence.",
+        "Record-resolution confidence does not establish that a change caused a movement."
       ],
       "joinEligible": true,
-      "joinStrategy": "change-notice-number-to-material-document-or-affected-part-path",
+      "joinStrategy": "bounded-target-record-resolution-after-affected-part-selection",
       "provenance": {
         "title": "SAP-Windchill Relationship Mapping",
         "revision": "Corrected Review Draft - Version 3"

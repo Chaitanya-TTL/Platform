@@ -15,7 +15,8 @@ public sealed class PlmBrainEntityResolver(IPlmBrainClient client) : IEngineerin
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(investigationId);
-        if (string.IsNullOrWhiteSpace(interpretation.CandidateEntityId))
+        if (string.IsNullOrWhiteSpace(interpretation.CandidateEntityId) &&
+            !interpretation.ResolveSubjectRepresentative)
         {
             return new EntityResolutionResult(
                 EntityResolutionDisposition.Unresolved,
@@ -26,7 +27,9 @@ public sealed class PlmBrainEntityResolver(IPlmBrainClient client) : IEngineerin
 
         var result = await client.ResolveEntityAsync(
             investigationId,
-            interpretation.CandidateEntityId,
+            interpretation.CandidateEntityId ?? string.Empty,
+            interpretation.CandidateApplication,
+            interpretation.CandidateEntityType,
             authorization,
             requestContext,
             cancellationToken);

@@ -240,6 +240,18 @@ public sealed class ConversationTurnInterpreterTests
         Assert.Equal([partId], result.ExplicitIdentifiers);
     }
 
+    public async Task InterpretAsync_PrefersExplicitWindchillCanonicalIdOverFollowUpCues()
+    {
+        const string canonicalId = "OR:wt.part.WTPart:1717121";
+        var result = await Interpret(
+            $"How is Windchill Part {canonicalId} connected to SAP Material?",
+            PriorState());
+
+        Assert.Equal(ConversationTurnType.NewImpactQuestion, result.Type);
+        Assert.Equal([canonicalId], result.ExplicitIdentifiers);
+        Assert.Equal([canonicalId], result.ReferenceCandidateIds);
+        Assert.False(result.ClarificationRequired);
+    }
     [Theory]
     [InlineData("I meant the first one.", "part-17")]
     [InlineData("I meant the second one.", "part-18")]

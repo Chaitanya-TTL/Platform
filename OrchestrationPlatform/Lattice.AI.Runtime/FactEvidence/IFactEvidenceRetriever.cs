@@ -9,6 +9,9 @@ public interface IFactEvidenceRetriever
         CancellationToken cancellationToken);
 }
 
-public sealed class FactEvidenceUnavailableException(string message) : InvalidOperationException(message)
+public sealed class FactEvidenceUnavailableException(
+    string message,
+    string reasonCode = "FACT_PROVIDER_UNAVAILABLE") : InvalidOperationException(message)
 {
+    public string ReasonCode { get; } = reasonCode;
 }

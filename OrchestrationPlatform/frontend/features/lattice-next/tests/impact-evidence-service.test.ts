@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { InvestigationSnapshot } from "../kernel/contracts/investigation-snapshot";
+import {
+  isEngineeringIntelligenceInvestigationV1,
+  type IntelligenceEntity,
+} from "../contracts/intelligence-v1";
 import type { InvestigationKnowledgeGraph } from "../plm-brain/contracts/relationship-ontology";
 import {
   createImpactEvidenceService,
@@ -285,6 +289,299 @@ describe("private PLM impact evidence service", () => {
 
     expect(result.disposition).toBe("Unresolved");
     expect(result.candidateIds).toEqual([]);
+  });
+
+  it("resolves a unique accepted Windchill subject representative when no part ID is named", async () => {
+    const published = snapshot.canonical;
+    const canonical = published?.value;
+    if (!published || !isEngineeringIntelligenceInvestigationV1(canonical)) {
+      throw new Error("The test snapshot must contain a valid canonical investigation.");
+    }
+    const source = {
+      id: "part-canonical-1",
+      kind: "source-representation",
+      displayName: "Steering Part",
+      identityQuality: "native" as const,
+      assertion: "fact" as const,
+      properties: {},
+      provenance: {
+        source: "windchill" as const,
+        provider: "windchill-test",
+        nativeId: "OR:wt.part.WTPart:1717121",
+        observedAt: "2026-11-17T10:00:00Z",
+        authority: "source-authoritative" as const,
+      },
+      temporal: {
+        capturedAt: "2026-11-17T10:00:00Z",
+        assembledAt: "2026-11-17T10:00:00Z",
+        freshness: "current" as const,
+      },
+    };
+    const typedSnapshot: InvestigationSnapshot = {
+      ...snapshot,
+      canonical: {
+        ...published,
+        value: {
+          ...canonical,
+          subject: {
+            id: "subject:steering",
+            displayName: "Steering",
+            candidateIds: [source.provenance.nativeId],
+            confidence: "verified",
+            reasons: ["Accepted Windchill representative"],
+            provenance: source.provenance,
+            temporal: source.temporal,
+          },
+          entities: [source],
+          knowledgeGraph: {
+            ...graph,
+            entities: [{
+              ...graph.entities[0],
+              id: source.id,
+              kind: source.kind,
+              application: "windchill",
+              nativeId: source.provenance.nativeId,
+            }],
+          },
+        },
+      },
+    };
+    const service = createImpactEvidenceService(async () => typedSnapshot, (value) => value);
+
+    const result = await service.resolveEntity(
+      "investigation-1",
+      "",
+      authorization,
+      "Windchill",
+      "Part",
+    );
+
+    expect(result.disposition).toBe("Resolved");
+    expect(result.entity).toMatchObject({
+      system: "windchill",
+      canonicalId: source.id,
+    });
+    expect(result.candidateIds).toEqual([source.id]);
+  });
+
+  it("filters by requested application and type, then collapses canonical representations", async () => {
+    const nativeId = "OR:wt.part.WTPart:1717121";
+    const sourcePart = {
+      ...graph.entities[0],
+      id: "subject:steering",
+      kind: "source-representation",
+      application: "windchill",
+      nativeId,
+    };
+    const occurrence = {
+      ...sourcePart,
+      id: "windchill:part-occurrence:1",
+      kind: "part-occurrence",
+    };
+    const published = snapshot.canonical;
+    const canonical = published?.value;
+    if (!published || !isEngineeringIntelligenceInvestigationV1(canonical)) {
+      throw new Error("The test snapshot must contain a valid canonical investigation.");
+    }
+    const typedSnapshot: InvestigationSnapshot = {
+      ...snapshot,
+      canonical: {
+        ...published,
+        value: {
+          ...canonical,
+          identityClusters: [{
+            id: "part-identity",
+            preferredEntityId: sourcePart.id,
+            entityIds: [sourcePart.id, occurrence.id],
+            confidence: "deterministic",
+            reasons: ["same canonical business entity"],
+            evidenceIds: [],
+          }],
+          knowledgeGraph: {
+            ...graph,
+            entities: [
+              sourcePart,
+              occurrence,
+              { ...sourcePart, id: "part-attribute", kind: "physical-attribute" },
+              { ...sourcePart, id: "participation", kind: "application-participation" },
+              { ...sourcePart, id: "sap-material", kind: "material", application: "sap" },
+            ],
+          },
+        },
+      },
+    };
+    const service = createImpactEvidenceService(async () => typedSnapshot, (value) => value);
+
+    const result = await service.resolveEntity(
+      "investigation-1",
+      nativeId,
+      authorization,
+      "Windchill",
+      "Part",
+    );
+
+    expect(result.disposition).toBe("Resolved");
+    expect(result.entity).toMatchObject({
+      system: "windchill",
+      entityType: "source-representation",
+      canonicalId: "subject:steering",
+    });
+    expect(result.candidateIds).toEqual(["subject:steering"]);
+  });
+
+  it("resolves a Windchill Part ID to its source-authoritative canonical occurrence", async () => {
+    const nativeId = "OR:wt.part.WTPart:1717121";
+    const subjectId = "subject:steering";
+    const occurrenceId = "windchill:part-occurrence:1";
+    const sourceRepresentation = {
+      ...graph.entities[0],
+      id: subjectId,
+      kind: "source-representation",
+      application: "windchill",
+      nativeId,
+      provenance: {
+        ...graph.entities[0].provenance,
+        authority: "backend-derived",
+      },
+    };
+    const occurrence = {
+      ...sourceRepresentation,
+      id: occurrenceId,
+      kind: "part-occurrence",
+      nativeId: "0000003874/0000003874#0",
+      provenance: {
+        ...sourceRepresentation.provenance,
+        authority: "source-authoritative",
+      },
+    };
+    const temporal = {
+      capturedAt: "2026-11-17T10:00:00Z",
+      assembledAt: "2026-11-17T10:00:00Z",
+      freshness: "current" as const,
+    };
+    const canonicalSubject: IntelligenceEntity = {
+      id: subjectId,
+      kind: "source-representation",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {},
+      provenance: {
+        source: "windchill",
+        provider: "lattice-test",
+        nativeId,
+        observedAt: temporal.capturedAt,
+        authority: "backend-derived",
+      },
+      temporal,
+    };
+    const canonicalOccurrence: IntelligenceEntity = {
+      id: occurrenceId,
+      kind: "part-occurrence",
+      displayName: "Steering",
+      identityQuality: "native",
+      assertion: "fact",
+      properties: {
+        "Part ID": { type: "text", text: nativeId },
+      },
+      provenance: {
+        source: "windchill",
+        provider: "windchill-test",
+        nativeId: occurrence.nativeId,
+        observedAt: temporal.capturedAt,
+        authority: "source-authoritative",
+      },
+      temporal,
+    };
+    const published = snapshot.canonical;
+    const canonical = published?.value;
+    if (!published || !isEngineeringIntelligenceInvestigationV1(canonical)) {
+      throw new Error("The test snapshot must contain a valid canonical investigation.");
+    }
+    const typedSnapshot: InvestigationSnapshot = {
+      ...snapshot,
+      canonical: {
+        ...published,
+        value: {
+          ...canonical,
+          entities: [canonicalSubject, canonicalOccurrence],
+          identityClusters: [],
+          knowledgeGraph: {
+            ...graph,
+            entities: [sourceRepresentation, occurrence],
+          },
+        },
+      },
+    };
+    const service = createImpactEvidenceService(async () => typedSnapshot, (value) => value);
+
+    const result = await service.resolveEntity(
+      "investigation-1",
+      nativeId,
+      authorization,
+      "windchill",
+      "Part",
+    );
+
+    expect(result.disposition).toBe("Resolved");
+    expect(result.entity).toMatchObject({
+      system: "windchill",
+      entityType: "part-occurrence",
+      canonicalId: occurrenceId,
+    });
+    expect(result.candidateIds).toEqual([occurrenceId]);
+  });
+
+  it("keeps ambiguity when exact identifiers match distinct canonical business entities", async () => {
+    const nativeId = "OR:wt.part.WTPart:1717121";
+    const first = { ...graph.entities[0], id: "part-a", kind: "part", application: "windchill", nativeId };
+    const second = { ...first, id: "part-b" };
+    const published = snapshot.canonical;
+    const canonical = published?.value;
+    if (!published || !isEngineeringIntelligenceInvestigationV1(canonical)) {
+      throw new Error("The test snapshot must contain a valid canonical investigation.");
+    }
+    const typedSnapshot: InvestigationSnapshot = {
+      ...snapshot,
+      canonical: {
+        ...published,
+        value: {
+          ...canonical,
+          identityClusters: [
+            {
+              id: "cluster-a",
+              preferredEntityId: first.id,
+              entityIds: [first.id],
+              confidence: "verified",
+              reasons: [],
+              evidenceIds: [],
+            },
+            {
+              id: "cluster-b",
+              preferredEntityId: second.id,
+              entityIds: [second.id],
+              confidence: "verified",
+              reasons: [],
+              evidenceIds: [],
+            },
+          ],
+          knowledgeGraph: { ...graph, entities: [first, second] },
+        },
+      },
+    };
+    const service = createImpactEvidenceService(async () => typedSnapshot, (value) => value);
+
+    const result = await service.resolveEntity(
+      "investigation-1",
+      nativeId,
+      authorization,
+      "windchill",
+      "Part",
+    );
+
+    expect(result.disposition).toBe("Ambiguous");
+    expect(result.entity).toBeUndefined();
+    expect(result.candidateIds).toEqual(["part-a", "part-b"]);
   });
 
   it("returns existing path/chain IDs, provenance, source version, and ontology version unchanged", async () => {

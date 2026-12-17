@@ -16,6 +16,10 @@ type Context = { params: Promise<{ investigationId: string }> };
 
 const service = createImpactEvidenceService((id) => serverKernel.load(id));
 
+function isOptionalString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
 export async function POST(request: Request, context: Context) {
   try {
     const { investigationId } = await context.params;
@@ -25,15 +29,24 @@ export async function POST(request: Request, context: Context) {
       "investigation:resolve-entity",
       { configuration: loadImpactEvidenceAuthorizationConfiguration() },
     );
-    const body = await request.json() as { candidateEntityId?: unknown };
+    const body = await request.json() as {
+      candidateEntityId?: unknown;
+      requestedApplication?: unknown;
+      requestedEntityType?: unknown;
+    };
     if (typeof body.candidateEntityId !== "string") {
       return NextResponse.json({ message: "A candidate entity ID is required." }, { status: 400 });
+    }
+    if (!isOptionalString(body.requestedApplication) || !isOptionalString(body.requestedEntityType)) {
+      return NextResponse.json({ message: "Entity scope filters must be strings when provided." }, { status: 400 });
     }
 
     return NextResponse.json(await service.resolveEntity(
       investigationId,
       body.candidateEntityId,
       authorization,
+      body.requestedApplication,
+      body.requestedEntityType,
     ));
   } catch (error) {
     if (error instanceof ImpactEvidenceAuthorizationError) {

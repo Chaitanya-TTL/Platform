@@ -93,9 +93,17 @@ public static class CompactApplicationAnswerPackSerializer
                     .Where(fact => fact.NormalizedValue.HasValue &&
                                    fact.NormalizedValue.Value.ValueKind == JsonValueKind.Null)
                     .Select(fact => fact.FactId)
-                    .ToHashSet(StringComparer.Ordinal)),
+                    .ToHashSet(StringComparer.Ordinal),
+                pack.FactIdAliases),
             ["ap"] = EncodeRows(source.GetProperty("applicationParticipation"), "candidateId", "participation", aliases, fieldCodes, metadataCatalog),
-            ["pa"] = EncodeRows(source.GetProperty("sourceEvidencePassages"), "passageId", "passage", aliases, fieldCodes, metadataCatalog),
+            ["pa"] = EncodeRows(
+                source.GetProperty("sourceEvidencePassages"),
+                "passageId",
+                "passage",
+                aliases,
+                fieldCodes,
+                metadataCatalog,
+                identityAliasesById: pack.PassageIdAliases),
             ["sr"] = EncodeRows(source.GetProperty("sources"), "evidenceId", "evidence", aliases, fieldCodes, metadataCatalog)
         };
         var packageFields = new JsonObject();
@@ -160,7 +168,8 @@ public static class CompactApplicationAnswerPackSerializer
         AliasRegistry aliases,
         IReadOnlyDictionary<string, string> fieldCodes,
         MetadataCatalog metadataCatalog,
-        IReadOnlySet<string>? preserveNullNormalizedValues = null)
+        IReadOnlySet<string>? preserveNullNormalizedValues = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? identityAliasesById = null)
     {
         var groupedRows = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var result = new JsonArray();
@@ -187,6 +196,11 @@ public static class CompactApplicationAnswerPackSerializer
                 result.Add(shared);
             }
             ((JsonArray)shared["i"]!).Add(aliases.Get(aliasType, identity));
+            if (identityAliasesById is not null && identityAliasesById.TryGetValue(identity, out var identityAliases))
+            {
+                foreach (var identityAlias in identityAliases)
+                    ((JsonArray)shared["i"]!).Add(aliases.Get(aliasType, identityAlias));
+            }
         }
 
         return result;
@@ -285,8 +299,12 @@ public static class CompactApplicationAnswerPackSerializer
 
         RegisterRows(package, "claims", "claimId", "claim", ids);
         RegisterRows(package, "engineeringFacts", "factId", "fact", ids);
+        foreach (var factAliases in pack.FactIdAliases.Values)
+            ids["fact"].UnionWith(factAliases);
         RegisterRows(package, "applicationParticipation", "candidateId", "participation", ids);
         RegisterRows(package, "sourceEvidencePassages", "passageId", "passage", ids);
+        foreach (var passageAliases in pack.PassageIdAliases.Values)
+            ids["passage"].UnionWith(passageAliases);
         RegisterRows(package, "sources", "evidenceId", "evidence", ids);
 
         RegisterArrayIds(package, "claims", "evidenceIds", "evidence", ids);
