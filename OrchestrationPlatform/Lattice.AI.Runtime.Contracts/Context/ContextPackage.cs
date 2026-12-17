@@ -37,6 +37,8 @@ public sealed record ContextPackage(
         Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
     public WindchillCodebeamerRelationshipResolutionEvidence? WindchillCodebeamerRelationshipResolution { get; init; }
     public WindchillCodebeamerRelationshipContextBlock? WindchillCodebeamerRelationshipContext { get; init; }
+    public IReadOnlyList<WindchillConfigitRelationshipMappingEvidence> WindchillConfigitRelationshipMappings { get; init; } =
+        Array.Empty<WindchillConfigitRelationshipMappingEvidence>();
     public WindchillConfigitRelationshipResolutionEvidence? WindchillConfigitRelationshipResolution { get; init; }
     public WindchillConfigitRelationshipContextBlock? WindchillConfigitRelationshipContext { get; init; }
     public SourceEvidenceRetrievalDiagnostics? SourceEvidenceDiagnostics { get; init; }

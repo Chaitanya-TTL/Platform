@@ -1112,6 +1112,9 @@ public sealed class ImpactAnswerService(
             var codebeamerRelationshipMappings = GetBoundCodebeamerRelationshipMappings(
                 factEvidence,
                 codebeamerRelationshipResolution);
+            var configitRelationshipMappings = GetBoundConfigitRelationshipMappings(
+                factEvidence,
+                configitRelationshipResolution);
             return new ContextCompilationInput(
                 requestContext,
                 request.InvestigationId,
@@ -1129,6 +1132,7 @@ public sealed class ImpactAnswerService(
                 WindchillSapRelationshipResolution = sapRelationshipResolution,
                 WindchillCodebeamerRelationshipMappings = codebeamerRelationshipMappings,
                 WindchillCodebeamerRelationshipResolution = codebeamerRelationshipResolution,
+                WindchillConfigitRelationshipMappings = configitRelationshipMappings,
                 WindchillConfigitRelationshipResolution = configitRelationshipResolution,
                 RelationshipResolution = relationshipResolution
             };
@@ -7609,11 +7613,12 @@ public sealed class ImpactAnswerService(
             resolution.CandidateEntityIds is null ||
             string.IsNullOrWhiteSpace(resolution.CatalogVersion) ||
             string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
-            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.ResolutionState is not ("resolved" or "ambiguous" or "assumed" or "unresolved" or "not-applicable") ||
             resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
             resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
             !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
-            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0) ||
+            (resolution.ResolutionState is "assumed" or "resolved" or "ambiguous") !=
+            (resolution.TargetEntityIds.Count > 0) ||
             (resolution.InvestigationId is not null && resolution.InvestigationId != result.InvestigationId) ||
             (resolution.SnapshotRevision is not null && resolution.SnapshotRevision != result.SnapshotRevision) ||
             (resolution.AuthorizationDecisionId is not null &&
@@ -7622,6 +7627,17 @@ public sealed class ImpactAnswerService(
             (resolution.TraceId is not null && resolution.TraceId != result.TraceId))
         {
             return null;
+        }
+
+        if (resolution.ResolutionState is "resolved" or "ambiguous")
+        {
+            var mappings = GetBoundCodebeamerRelationshipMappings(result, resolution);
+            if (mappings.Count == 0 ||
+                !resolution.TargetEntityIds.All(targetId =>
+                    mappings.Any(mapping => mapping.TargetEntityId == targetId)))
+            {
+                return null;
+            }
         }
 
         return resolution with
@@ -7637,8 +7653,61 @@ public sealed class ImpactAnswerService(
     private static IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence>
         GetBoundCodebeamerRelationshipMappings(
             FactEvidenceRetrievalResult? result,
-            WindchillCodebeamerRelationshipResolutionEvidence? resolution) =>
-        Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
+            WindchillCodebeamerRelationshipResolutionEvidence? resolution)
+    {
+        if (result?.Facts is not { } facts ||
+            resolution is null ||
+            resolution.ResolutionState is not ("resolved" or "ambiguous") ||
+            resolution.TargetEntityIds is not { Count: > 0 } targetEntityIds)
+        {
+            return Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
+        }
+
+        return (result.WindchillCodebeamerRelationshipMappings ??
+                Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>())
+            .Where(mapping =>
+                mapping is not null &&
+                HasBoundRelationshipMapping(
+                    result,
+                    facts,
+                    result.AuthoritativeEntityIds,
+                    mapping.MappingId,
+                    mapping.RuleId,
+                    mapping.CanonicalType,
+                    mapping.SourceApplication,
+                    mapping.SourceEntityId,
+                    mapping.TargetApplication,
+                    mapping.TargetEntityId,
+                    mapping.ResolutionMethod,
+                    mapping.SourceFieldPath,
+                    mapping.TargetFieldPath,
+                    mapping.SourceValue,
+                    mapping.TargetValue,
+                    mapping.SourceEvidenceIds,
+                    mapping.TargetEvidenceIds,
+                    mapping.SourceCitationIds,
+                    mapping.TargetCitationIds,
+                    mapping.EvidenceIds,
+                    mapping.CitationIds,
+                    mapping.CatalogVersion,
+                    mapping.ResolverVersion,
+                    mapping.InvestigationId,
+                    mapping.SnapshotRevision,
+                    mapping.SourceVersion,
+                    mapping.OntologyVersion,
+                    mapping.AuthorizationDecisionId,
+                    mapping.RequestId,
+                    mapping.TraceId,
+                    "WC_CODEBEAMER_PART_REQUIREMENT",
+                    "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
+                    "windchill",
+                    "codebeamer",
+                    "windchill-codebeamer-v2",
+                    resolution.CatalogVersion,
+                    resolution.ResolverVersion) &&
+                targetEntityIds.Contains(mapping.TargetEntityId, StringComparer.Ordinal))
+            .ToArray();
+    }
 
     private static WindchillConfigitRelationshipResolutionEvidence?
         GetBoundConfigitRelationshipResolution(
@@ -7663,11 +7732,14 @@ public sealed class ImpactAnswerService(
             resolution.CandidateEntityIds is null ||
             resolution.CatalogVersion != "windchill-configit-v1" ||
             string.IsNullOrWhiteSpace(resolution.ResolverVersion) ||
-            resolution.ResolutionState is not ("assumed" or "unresolved" or "not-applicable") ||
+            resolution.ResolutionState is not ("resolved" or "ambiguous" or "assumed" or "unresolved" or "not-applicable") ||
             resolution.TargetEntityIds.Any(string.IsNullOrWhiteSpace) ||
             resolution.CandidateEntityIds.Any(string.IsNullOrWhiteSpace) ||
             !resolution.TargetEntityIds.All(resolution.CandidateEntityIds.Contains) ||
-            (resolution.ResolutionState == "assumed") != (resolution.TargetEntityIds.Count > 0) ||
+            (resolution.ResolutionState is "assumed" or "resolved" or "ambiguous") !=
+            (resolution.TargetEntityIds.Count > 0) ||
+            (resolution.ResolutionState is "unresolved" or "not-applicable") &&
+            resolution.TargetEntityIds.Count != 0 ||
             (resolution.InvestigationId is not null && resolution.InvestigationId != result.InvestigationId) ||
             (resolution.SnapshotRevision is not null && resolution.SnapshotRevision != result.SnapshotRevision) ||
             (resolution.AuthorizationDecisionId is not null &&
@@ -7676,6 +7748,17 @@ public sealed class ImpactAnswerService(
             (resolution.TraceId is not null && resolution.TraceId != result.TraceId))
         {
             return null;
+        }
+
+        if (resolution.ResolutionState is "resolved" or "ambiguous")
+        {
+            var mappings = GetBoundConfigitRelationshipMappings(result, resolution);
+            if (mappings.Count == 0 ||
+                !resolution.TargetEntityIds.All(targetId =>
+                    mappings.Any(mapping => mapping.TargetEntityId == targetId)))
+            {
+                return null;
+            }
         }
 
         return resolution with
@@ -7687,6 +7770,196 @@ public sealed class ImpactAnswerService(
             TraceId = result.TraceId
         };
     }
+
+    private static IReadOnlyList<WindchillConfigitRelationshipMappingEvidence>
+        GetBoundConfigitRelationshipMappings(
+            FactEvidenceRetrievalResult? result,
+            WindchillConfigitRelationshipResolutionEvidence? resolution)
+    {
+        if (result?.Facts is not { } facts ||
+            resolution is null ||
+            resolution.ResolutionState is not ("resolved" or "ambiguous") ||
+            resolution.TargetEntityIds is not { Count: > 0 } targetEntityIds)
+        {
+            return Array.Empty<WindchillConfigitRelationshipMappingEvidence>();
+        }
+
+        return (result.WindchillConfigitRelationshipMappings ??
+                Array.Empty<WindchillConfigitRelationshipMappingEvidence>())
+            .Where(mapping =>
+                mapping is not null &&
+                HasBoundRelationshipMapping(
+                    result,
+                    facts,
+                    result.AuthoritativeEntityIds,
+                    mapping.MappingId,
+                    mapping.RuleId,
+                    mapping.CanonicalType,
+                    mapping.SourceApplication,
+                    mapping.SourceEntityId,
+                    mapping.TargetApplication,
+                    mapping.TargetEntityId,
+                    mapping.ResolutionMethod,
+                    mapping.SourceFieldPath,
+                    mapping.TargetFieldPath,
+                    mapping.SourceValue,
+                    mapping.TargetValue,
+                    mapping.SourceEvidenceIds,
+                    mapping.TargetEvidenceIds,
+                    mapping.SourceCitationIds,
+                    mapping.TargetCitationIds,
+                    mapping.EvidenceIds,
+                    mapping.CitationIds,
+                    mapping.CatalogVersion,
+                    mapping.ResolverVersion,
+                    mapping.InvestigationId,
+                    mapping.SnapshotRevision,
+                    mapping.SourceVersion,
+                    mapping.OntologyVersion,
+                    mapping.AuthorizationDecisionId,
+                    mapping.RequestId,
+                    mapping.TraceId,
+                    "WC_CONFIGIT_PART_FACT_SCOPE",
+                    "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+                    "windchill",
+                    "configit",
+                    "windchill-configit-v1",
+                    resolution.CatalogVersion,
+                    resolution.ResolverVersion) &&
+                targetEntityIds.Contains(mapping.TargetEntityId, StringComparer.Ordinal))
+            .ToArray();
+    }
+
+    private static bool HasBoundRelationshipMapping(
+        FactEvidenceRetrievalResult result,
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        IReadOnlyList<string> authoritativeEntityIds,
+        string? mappingId,
+        string? ruleId,
+        string? canonicalType,
+        string? sourceApplication,
+        string? sourceEntityId,
+        string? targetApplication,
+        string? targetEntityId,
+        string? resolutionMethod,
+        string? sourceFieldPath,
+        string? targetFieldPath,
+        string? sourceValue,
+        string? targetValue,
+        IReadOnlyList<string>? sourceEvidenceIds,
+        IReadOnlyList<string>? targetEvidenceIds,
+        IReadOnlyList<string>? sourceCitationIds,
+        IReadOnlyList<string>? targetCitationIds,
+        IReadOnlyList<string>? evidenceIds,
+        IReadOnlyList<string>? citationIds,
+        string? catalogVersion,
+        string? resolverVersion,
+        string? investigationId,
+        int? snapshotRevision,
+        string? sourceVersion,
+        string? ontologyVersion,
+        string? authorizationDecisionId,
+        string? requestId,
+        string? traceId,
+        string expectedRuleId,
+        string expectedCanonicalType,
+        string expectedSourceApplication,
+        string expectedTargetApplication,
+        string expectedCatalogVersion,
+        string resolutionCatalogVersion,
+        string resolutionResolverVersion) =>
+        !string.IsNullOrWhiteSpace(mappingId) &&
+        ruleId == expectedRuleId &&
+        canonicalType == expectedCanonicalType &&
+        string.Equals(sourceApplication, expectedSourceApplication, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(targetApplication, expectedTargetApplication, StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(sourceEntityId) &&
+        !string.IsNullOrWhiteSpace(targetEntityId) &&
+        !string.IsNullOrWhiteSpace(resolutionMethod) &&
+        resolutionMethod == "approved-field-wiring" &&
+        !string.IsNullOrWhiteSpace(sourceFieldPath) &&
+        !string.IsNullOrWhiteSpace(targetFieldPath) &&
+        !string.IsNullOrWhiteSpace(sourceValue) &&
+        !string.IsNullOrWhiteSpace(targetValue) &&
+        catalogVersion == expectedCatalogVersion &&
+        catalogVersion == resolutionCatalogVersion &&
+        !string.IsNullOrWhiteSpace(resolverVersion) &&
+        resolverVersion == resolutionResolverVersion &&
+        (investigationId is null || investigationId == result.InvestigationId) &&
+        (snapshotRevision is null || snapshotRevision == result.SnapshotRevision) &&
+        (sourceVersion is null || sourceVersion == result.SourceVersion) &&
+        (ontologyVersion is null || ontologyVersion == result.OntologyVersion) &&
+        (authorizationDecisionId is null || authorizationDecisionId == result.AuthorizationDecisionId) &&
+        (requestId is null || requestId == result.RequestId) &&
+        (traceId is null || traceId == result.TraceId) &&
+        HasMappingEvidence(evidenceIds, citationIds) &&
+        HasMappingEvidence(sourceEvidenceIds, sourceCitationIds) &&
+        HasMappingEvidence(targetEvidenceIds, targetCitationIds) &&
+        sourceEvidenceIds!.All(evidenceIds!.Contains) &&
+        targetEvidenceIds!.All(evidenceIds!.Contains) &&
+        sourceCitationIds!.All(citationIds!.Contains) &&
+        targetCitationIds!.All(citationIds!.Contains) &&
+        evidenceIds!.All(id => sourceEvidenceIds!.Contains(id) || targetEvidenceIds!.Contains(id)) &&
+        citationIds!.All(id => sourceCitationIds!.Contains(id) || targetCitationIds!.Contains(id)) &&
+        HasRelationshipMappingEndpoint(
+            facts,
+            result,
+            authoritativeEntityIds,
+            sourceApplication!,
+            sourceEntityId!,
+            sourceFieldPath!,
+            sourceValue!,
+            sourceEvidenceIds!,
+            sourceCitationIds!) &&
+        HasRelationshipMappingEndpoint(
+            facts,
+            result,
+            authoritativeEntityIds,
+            targetApplication!,
+            targetEntityId!,
+            targetFieldPath!,
+            targetValue!,
+            targetEvidenceIds!,
+            targetCitationIds!);
+
+    private static bool HasRelationshipMappingEndpoint(
+        IReadOnlyList<EngineeringFactEvidence> facts,
+        FactEvidenceRetrievalResult result,
+        IReadOnlyList<string> authoritativeEntityIds,
+        string application,
+        string entityId,
+        string fieldPath,
+        string value,
+        IReadOnlyList<string> evidenceIds,
+        IReadOnlyList<string> citationIds) =>
+        authoritativeEntityIds is not null &&
+        authoritativeEntityIds.Contains(entityId, StringComparer.Ordinal) &&
+        facts.Any(fact =>
+            fact is not null &&
+            string.Equals(fact.SourceApplication, application, StringComparison.OrdinalIgnoreCase) &&
+            fact.SourceEntityId == entityId &&
+            fact.SourceFieldName == fieldPath &&
+            fact.InvestigationId == result.InvestigationId &&
+            fact.SnapshotRevision == result.SnapshotRevision &&
+            fact.AuthorizationDecisionId == result.AuthorizationDecisionId &&
+            fact.CitationEligible &&
+            fact.SourceAuthority == EngineeringFactAuthority.SourceAuthoritative &&
+            fact.Provenance?.Authority == EngineeringFactAuthority.SourceAuthoritative &&
+            string.Equals(fact.Provenance.Source, application, StringComparison.OrdinalIgnoreCase) &&
+            fact.ExactSourceValue.ValueKind == JsonValueKind.String &&
+            fact.ExactSourceValue.GetString() == value &&
+            fact.EvidenceIds is not null &&
+            fact.CitationIds is not null &&
+            evidenceIds.All(fact.EvidenceIds.Contains) &&
+            citationIds.All(fact.CitationIds.Contains));
+
+    private static bool HasMappingEvidence(
+        IReadOnlyList<string>? evidenceIds,
+        IReadOnlyList<string>? citationIds) =>
+        evidenceIds is { Count: > 0 } &&
+        citationIds is { Count: > 0 } &&
+        evidenceIds.All(id => !string.IsNullOrWhiteSpace(id)) &&
+        citationIds.All(id => !string.IsNullOrWhiteSpace(id));
 
     private static object? BuildConfigitResolutionDiagnostics(
         WindchillConfigitRelationshipResolutionEvidence? resolution) =>

@@ -516,6 +516,277 @@ public sealed class ContextCompilerTests
     }
 
     [Fact]
+    public void Compile_DoesNotPromoteAssumedCodebeamerCandidatesWithMappingEvidence()
+    {
+        var fixture = CodebeamerEvidence("assumed");
+        var source = fixture.Result.Facts.Single(fact => fact.FactId == "windchill-uri-fact");
+        var target = fixture.Result.Facts.Single(fact => fact.FactId == "codebeamer-uri-fact");
+        var resolution = fixture.Resolution;
+        var mapping = CodebeamerMapping(source, target, "candidate-map");
+        var result = fixture.Result with
+        {
+            WindchillCodebeamerRelationshipMappings = [mapping],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = CodebeamerWorkload(),
+            WindchillCodebeamerRelationshipMappings = [mapping],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Equal("assumed", package.WindchillCodebeamerRelationshipResolution?.ResolutionState);
+        Assert.Empty(package.WindchillCodebeamerRelationshipMappings);
+        Assert.Empty(package.WindchillCodebeamerRelationshipContext?.Mappings ?? []);
+    }
+
+    [Theory]
+    [InlineData("resolved")]
+    [InlineData("ambiguous")]
+    public void Compile_BindsCodebeamerMappingsForVerifiedRelationshipStates(string state)
+    {
+        var fixture = CodebeamerEvidence(state);
+        var source = fixture.Result.Facts.Single(fact => fact.FactId == "windchill-uri-fact");
+        var target = fixture.Result.Facts.Single(fact => fact.FactId == "codebeamer-uri-fact");
+        var targets = state == "ambiguous"
+            ? new[]
+            {
+                target,
+                CodebeamerFact(
+                    "codebeamer-uri-fact-2",
+                    "codebeamer",
+                    "REQ-456",
+                    "relationship.uri",
+                    "properties.oslcTraceLinkTargetUris",
+                    JsonSerializer.Deserialize<string>(target.ExactSourceValue.GetRawText())!,
+                    "codebeamer-uri-evidence-2",
+                    "codebeamer-uri-citation-2")
+            }
+            : [target];
+        var resolution = fixture.Resolution with
+        {
+            ResolutionState = state,
+            TargetEntityIds = targets.Select(fact => fact.SourceEntityId).ToArray(),
+            CandidateEntityIds = targets.Select(fact => fact.SourceEntityId).ToArray()
+        };
+        var mappings = targets.Select((targetFact, index) =>
+            CodebeamerMapping(source, targetFact, $"mapping-{index + 1}")).ToArray();
+        var result = fixture.Result with
+        {
+            Facts = [.. fixture.Result.Facts, .. targets.Skip(1)],
+            AuthoritativeEntityIds = ["PART-1", .. targets.Select(fact => fact.SourceEntityId)],
+            WindchillCodebeamerRelationshipMappings = mappings,
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = CodebeamerWorkload(),
+            WindchillCodebeamerRelationshipMappings = mappings,
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+        var context = Assert.IsType<WindchillCodebeamerRelationshipContextBlock>(
+            package.WindchillCodebeamerRelationshipContext);
+
+        Assert.Equal(state, context.Resolution.ResolutionState);
+        Assert.Equal(mappings.Select(mapping => mapping.MappingId), context.Mappings.Select(mapping => mapping.MappingId));
+        Assert.Equal(targets.Select(fact => fact.SourceEntityId).Order(StringComparer.Ordinal),
+            context.Mappings.Select(mapping => mapping.TargetEntityId).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("investigation")]
+    [InlineData("snapshot")]
+    [InlineData("authorization")]
+    [InlineData("request")]
+    [InlineData("trace")]
+    [InlineData("endpoint")]
+    public void Compile_RejectsInvalidlyBoundCodebeamerMappings(string invalidBinding)
+    {
+        var fixture = CodebeamerEvidence("resolved");
+        var source = fixture.Result.Facts.Single(fact => fact.FactId == "windchill-uri-fact");
+        var target = fixture.Result.Facts.Single(fact => fact.FactId == "codebeamer-uri-fact");
+        var resolution = fixture.Resolution with
+        {
+            ResolutionState = "resolved",
+            TargetEntityIds = ["REQ-123"],
+            CandidateEntityIds = ["REQ-123"]
+        };
+        var mapping = CodebeamerMapping(source, target, "mapping-1");
+        mapping = invalidBinding switch
+        {
+            "investigation" => mapping with { InvestigationId = "other-investigation" },
+            "snapshot" => mapping with { SnapshotRevision = 2 },
+            "authorization" => mapping with { AuthorizationDecisionId = "other-decision" },
+            "request" => mapping with { RequestId = "other-request" },
+            "trace" => mapping with { TraceId = "other-trace" },
+            "endpoint" => mapping with { TargetEvidenceIds = ["missing-target-evidence"] },
+            _ => mapping
+        };
+        var result = fixture.Result with
+        {
+            WindchillCodebeamerRelationshipMappings = [mapping],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = CodebeamerWorkload(),
+            WindchillCodebeamerRelationshipMappings = [mapping],
+            WindchillCodebeamerRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Empty(package.WindchillCodebeamerRelationshipMappings);
+        Assert.Null(package.WindchillCodebeamerRelationshipResolution);
+    }
+
+    [Fact]
+    public void FactEvidenceRetrievalResult_ExposesConfigitRelationshipMappings()
+    {
+        Assert.NotNull(typeof(FactEvidenceRetrievalResult)
+            .GetProperty("WindchillConfigitRelationshipMappings"));
+    }
+
+    [Theory]
+    [InlineData("resolved")]
+    [InlineData("ambiguous")]
+    public void Compile_BindsConfigitMappingsForVerifiedRelationshipStates(string state)
+    {
+        var targetIds = state == "ambiguous"
+            ? new[] { "configit-rule-1", "configit-rule-2" }
+            : ["configit-rule-1"];
+        var source = CodebeamerFact(
+            "windchill-identity",
+            "windchill",
+            "WT-PART-1",
+            "windchill.part.identity",
+            "properties.number",
+            "P-100",
+            "windchill-identity-evidence",
+            "windchill-identity-citation");
+        var targetFacts = targetIds.Select((targetId, index) =>
+        new EngineeringFactEvidence[]
+        {
+            CodebeamerFact(
+                $"configit-identity-{index + 1}",
+                "configit",
+                targetId,
+                "configit.rule.identity",
+                "properties.partNumber",
+                "P-100",
+                $"configit-identity-evidence-{index + 1}",
+                $"configit-identity-citation-{index + 1}"),
+            CodebeamerFact(
+                $"configit-expression-{index + 1}",
+                "configit",
+                targetId,
+                "configit.rule.expression",
+                "properties.ruleText",
+                $"RULE-{index + 1}",
+                $"configit-expression-evidence-{index + 1}",
+                $"configit-expression-citation-{index + 1}")
+        }).SelectMany(facts => facts).ToArray();
+        var mappings = targetFacts
+            .Where(fact => fact.FieldId == "configit.rule.identity")
+            .Select((target, index) => ConfigitMapping(source, target, $"configit-mapping-{index + 1}"))
+            .ToArray();
+        var resolution = ConfigitResolution(state, targetIds);
+        var result = FactEvidence([source, .. targetFacts]) with
+        {
+            AuthoritativeEntityIds = ["WT-PART-1", .. targetIds],
+            WindchillConfigitRelationshipMappings = mappings,
+            WindchillConfigitRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = ConfigitWorkload(),
+            WindchillConfigitRelationshipMappings = mappings,
+            WindchillConfigitRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+        var context = Assert.IsType<WindchillConfigitRelationshipContextBlock>(
+            package.WindchillConfigitRelationshipContext);
+
+        Assert.Equal(state, context.Resolution.ResolutionState);
+        Assert.Equal(mappings.Select(mapping => mapping.MappingId), context.Mappings.Select(mapping => mapping.MappingId));
+        Assert.Equal(mappings.Select(mapping => mapping.TargetEntityId).Order(StringComparer.Ordinal),
+            context.Mappings.Select(mapping => mapping.TargetEntityId).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("investigation")]
+    [InlineData("snapshot")]
+    [InlineData("authorization")]
+    [InlineData("request")]
+    [InlineData("trace")]
+    [InlineData("endpoint")]
+    public void Compile_RejectsInvalidlyBoundConfigitMappings(string invalidBinding)
+    {
+        var source = CodebeamerFact(
+            "windchill-identity",
+            "windchill",
+            "WT-PART-1",
+            "windchill.part.identity",
+            "properties.number",
+            "P-100",
+            "windchill-identity-evidence",
+            "windchill-identity-citation");
+        var target = CodebeamerFact(
+            "configit-identity",
+            "configit",
+            "configit-rule-1",
+            "configit.rule.identity",
+            "properties.partNumber",
+            "P-100",
+            "configit-identity-evidence",
+            "configit-identity-citation");
+        var mapping = ConfigitMapping(source, target, "configit-mapping-1");
+        mapping = invalidBinding switch
+        {
+            "investigation" => mapping with { InvestigationId = "other-investigation" },
+            "snapshot" => mapping with { SnapshotRevision = 2 },
+            "authorization" => mapping with { AuthorizationDecisionId = "other-decision" },
+            "request" => mapping with { RequestId = "other-request" },
+            "trace" => mapping with { TraceId = "other-trace" },
+            "endpoint" => mapping with { TargetEvidenceIds = ["missing-evidence"] },
+            _ => mapping
+        };
+        var resolution = ConfigitResolution("resolved", ["configit-rule-1"]);
+        var result = FactEvidence([source, target]) with
+        {
+            AuthoritativeEntityIds = ["WT-PART-1", "configit-rule-1"],
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = ConfigitWorkload(),
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Empty(package.WindchillConfigitRelationshipMappings);
+        Assert.Null(package.WindchillConfigitRelationshipResolution);
+    }
+
+    [Fact]
     public void Compile_PreservesCodebeamerFactsForUnresolvedWindchillLinks()
     {
         var fixture = CodebeamerEvidence("unresolved");
@@ -642,6 +913,51 @@ public sealed class ContextCompilerTests
         Assert.Contains(package.EngineeringFacts, fact => fact.FactId == "windchill-number");
         Assert.Equal(["configit-expression"], relationshipContext.Facts.Select(fact => fact.FactId));
         Assert.Equal("assumed", relationshipContext.Resolution.ResolutionState);
+    }
+
+    [Fact]
+    public void Compile_DoesNotPromoteAssumedConfigitCandidatesWithMappingEvidence()
+    {
+        var source = CodebeamerFact(
+            "windchill-number",
+            "windchill",
+            "WT-PART-1",
+            "windchill.part.number",
+            "properties.number",
+            "P-100",
+            "windchill-number-evidence",
+            "windchill-number-citation");
+        var target = CodebeamerFact(
+            "configit-identity",
+            "configit",
+            "configit-rule-1",
+            "configit.rule.identity",
+            "properties.partNumber",
+            "P-100",
+            "configit-identity-evidence",
+            "configit-identity-citation");
+        var resolution = ConfigitResolution("assumed", ["configit-rule-1"]);
+        var mapping = ConfigitMapping(source, target, "candidate-map");
+        var result = FactEvidence([source, target]) with
+        {
+            AuthoritativeEntityIds = ["WT-PART-1", "configit-rule-1"],
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+        var input = Input(
+            Evidence() with { Relationships = [], Paths = [], Chains = [] },
+            factEvidence: result) with
+        {
+            WorkloadPlan = ConfigitWorkload(),
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution = resolution
+        };
+
+        var package = Assert.IsType<ContextPackage>(new ContextCompiler().Compile(input).Package);
+
+        Assert.Equal("assumed", package.WindchillConfigitRelationshipResolution?.ResolutionState);
+        Assert.Empty(package.WindchillConfigitRelationshipMappings);
+        Assert.Empty(package.WindchillConfigitRelationshipContext?.Mappings ?? []);
     }
 
     [Fact]
@@ -2510,6 +2826,66 @@ public sealed class ContextCompilerTests
             RequestId = "request-1",
             TraceId = "trace-1"
         };
+
+    private static WindchillCodebeamerRelationshipMappingEvidence CodebeamerMapping(
+        EngineeringFactEvidence source,
+        EngineeringFactEvidence target,
+        string mappingId)
+    {
+        var evidenceIds = source.EvidenceIds.Concat(target.EvidenceIds).Distinct(StringComparer.Ordinal).ToArray();
+        var citationIds = source.CitationIds.Concat(target.CitationIds).Distinct(StringComparer.Ordinal).ToArray();
+        return new WindchillCodebeamerRelationshipMappingEvidence(
+            mappingId,
+            "WC_CODEBEAMER_PART_REQUIREMENT",
+            "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
+            "windchill",
+            source.SourceEntityId,
+            "codebeamer",
+            target.SourceEntityId,
+            "approved-field-wiring",
+            source.SourceFieldName,
+            target.SourceFieldName,
+            JsonSerializer.Deserialize<string>(source.ExactSourceValue.GetRawText())!,
+            JsonSerializer.Deserialize<string>(target.ExactSourceValue.GetRawText())!,
+            source.EvidenceIds,
+            target.EvidenceIds,
+            source.CitationIds,
+            target.CitationIds,
+            evidenceIds,
+            citationIds,
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2");
+    }
+
+    private static WindchillConfigitRelationshipMappingEvidence ConfigitMapping(
+        EngineeringFactEvidence source,
+        EngineeringFactEvidence target,
+        string mappingId)
+    {
+        var evidenceIds = source.EvidenceIds.Concat(target.EvidenceIds).Distinct(StringComparer.Ordinal).ToArray();
+        var citationIds = source.CitationIds.Concat(target.CitationIds).Distinct(StringComparer.Ordinal).ToArray();
+        return new WindchillConfigitRelationshipMappingEvidence(
+            mappingId,
+            "WC_CONFIGIT_PART_FACT_SCOPE",
+            "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+            "windchill",
+            source.SourceEntityId,
+            "configit",
+            target.SourceEntityId,
+            "approved-field-wiring",
+            source.SourceFieldName,
+            target.SourceFieldName,
+            JsonSerializer.Deserialize<string>(source.ExactSourceValue.GetRawText())!,
+            JsonSerializer.Deserialize<string>(target.ExactSourceValue.GetRawText())!,
+            source.EvidenceIds,
+            target.EvidenceIds,
+            source.CitationIds,
+            target.CitationIds,
+            evidenceIds,
+            citationIds,
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1");
+    }
 
     private static (
         FactEvidenceRetrievalResult Result,

@@ -26,5 +26,7 @@ public sealed record ContextCompilationInput(
     public IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> WindchillCodebeamerRelationshipMappings { get; init; } =
         Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
     public WindchillCodebeamerRelationshipResolutionEvidence? WindchillCodebeamerRelationshipResolution { get; init; }
+    public IReadOnlyList<WindchillConfigitRelationshipMappingEvidence> WindchillConfigitRelationshipMappings { get; init; } =
+        Array.Empty<WindchillConfigitRelationshipMappingEvidence>();
     public WindchillConfigitRelationshipResolutionEvidence? WindchillConfigitRelationshipResolution { get; init; }
 }

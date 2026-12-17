@@ -189,6 +189,8 @@ public sealed record FactEvidenceRetrievalResult(
     public IReadOnlyList<WindchillCodebeamerRelationshipMappingEvidence> WindchillCodebeamerRelationshipMappings { get; init; } =
         Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>();
     public WindchillCodebeamerRelationshipResolutionEvidence? WindchillCodebeamerRelationshipResolution { get; init; }
+    public IReadOnlyList<WindchillConfigitRelationshipMappingEvidence> WindchillConfigitRelationshipMappings { get; init; } =
+        Array.Empty<WindchillConfigitRelationshipMappingEvidence>();
     public WindchillConfigitRelationshipResolutionEvidence? WindchillConfigitRelationshipResolution { get; init; }
     public IReadOnlyList<WindchillSapRelationshipTraversalEvidence> RelationshipTraversals { get; init; } =
         Array.Empty<WindchillSapRelationshipTraversalEvidence>();
