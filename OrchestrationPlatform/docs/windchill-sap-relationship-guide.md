@@ -45,17 +45,17 @@ The historical destination policy below allowed every fuzzy candidate. The
 active resolver instead follows the bounded catalog order described later and
 uses the configured confidence and ambiguity rules.
 
- 
+
 **Superseded guidance:** `project-assumption`; see the bounded resolver policy below.
 
 Use a shared `preferredProductId` to connect Windchill and SAP product records. Preserve all records with the shared value; do not assume uniqueness where the data shows multiple matches.
- 
+
 Broad Part questions use the same relationship result: the resolver runs once,
 all registered SAP fields are requested for its selected Materials, and the
 existing engineering graph context is retrieved independently. An unavailable
 SAP result does not discard the resolved Material or block an answer from
 available engineering context.
- 
+
 
 ## Relationship-resolution response
 
@@ -464,4 +464,4 @@ demonstrates the remaining data precondition. Do not use the example
 `investigation-1` for a live replay unless that investigation snapshot exists
 in the local store; an unknown investigation cannot resolve its source entity.
 Production behavior and timings remain unmeasured.
- 
+
