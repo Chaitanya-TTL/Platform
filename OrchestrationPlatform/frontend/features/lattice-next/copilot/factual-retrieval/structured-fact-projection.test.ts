@@ -3840,7 +3840,7 @@ describe("structured snapshot projection", () => {
         mechanism: "governed-enterprise-identity" as const,
         approvalBasis: "domain-owner-confirmed" as const,
         reason: "Accepted SAP edge",
-        source: { entityId: sourceEntityId, application: "windchill" as const, attributePath: "properties.partNumber", value: sourceEntityId, provider: "fixture", observedAt: capturedAt },
+        source: { entityId: sourceEntityId, application: "windchill" as const, attributePath: "properties.partNumber", value: index === 0 ? "P-A" : "P-B", provider: "fixture", observedAt: capturedAt },
         target: { entityId: "sap-material-42", application: "sap" as const, attributePath: "properties.materialNumber", value: "P-42", provider: "fixture", observedAt: capturedAt },
         technicalContext: { integrationName: "fixture", protocol: "fixture", direction: "windchill-to-sap", sourceObjectType: "WTPart", targetObjectType: "Material", documentation: [] },
         evaluatedAt: capturedAt,
@@ -3877,6 +3877,12 @@ describe("structured snapshot projection", () => {
     expect(response.evidence.relationshipResolution.resolutionState).toBe("ambiguous");
     expect(response.evidence.relationshipMappings.map((mapping) => mapping.sourceEntityId))
       .toEqual(expect.arrayContaining(["windchill-part-a", "windchill-part-b"]));
+    expect(response.evidence.relationshipMappings.map((mapping) =>
+      [mapping.sourceEntityId, mapping.sourceValue],
+    )).toEqual([
+      ["windchill-part-a", "P-A"],
+      ["windchill-part-b", "P-B"],
+    ]);
   });
 
   it("does not map or return counterpart facts for a missing or unaccepted relationship edge", async () => {
@@ -3986,7 +3992,7 @@ describe("structured snapshot projection", () => {
         kind: "work-item",
         nativeId: "CFG-42",
         fields: [
-          { name: "plmComponentReference", value: "P-42" },
+          { name: "plmComponentReferences", value: ["P-42"] },
           { name: "expression", value: "Configit requested fact" },
         ],
       },
@@ -3996,6 +4002,7 @@ describe("structured snapshot projection", () => {
         kind: "requirement",
         nativeId: "REQ-42",
         fields: [
+          { name: "oslcTraceLinkTargetUris", value: ["https://windchill.example/part/42"] },
           { name: "title", value: "Codebeamer requested fact" },
           { name: "requirementId", value: "CRS-42" },
         ],
@@ -4033,7 +4040,7 @@ describe("structured snapshot projection", () => {
         approvalBasis: "domain-owner-confirmed",
         reason: "Accepted Configit edge",
         source: { entityId: "windchill-part-42", application: "windchill", attributePath: "properties.partNumber", value: "P-42", provider: "fixture", observedAt: capturedAt },
-        target: { entityId: "configit-work-item-42", application: "configit", attributePath: "properties.plmComponentReference", value: "P-42", provider: "fixture", observedAt: capturedAt },
+        target: { entityId: "configit-work-item-42", application: "configit", attributePath: "properties.plmComponentReferences", value: "P-42", provider: "fixture", observedAt: capturedAt },
         technicalContext,
         evaluatedAt: capturedAt,
       },
@@ -4112,8 +4119,561 @@ describe("structured snapshot projection", () => {
               ? ["windchill-part-42", "configit-work-item-42"]
               : ["windchill-part-42", "codebeamer-requirement-42"],
         );
+      const pairMappings = target.app === "configit"
+        ? response.evidence.windchillConfigitRelationshipMappings
+        : target.app === "codebeamer"
+          ? response.evidence.windchillCodebeamerRelationshipMappings
+          : response.evidence.relationshipMappings;
+      const mapping = pairMappings.find((candidate) =>
+        candidate.sourceEntityId === "windchill-part-42" &&
+        candidate.targetEntityId === target.id);
+      expect(mapping).toMatchObject({
+        sourceFieldPath: target.app === "codebeamer"
+          ? "properties.windchillResourceUri"
+          : "properties.partNumber",
+        targetFieldPath: target.app === "sap"
+          ? "properties.materialNumber"
+          : target.app === "configit"
+            ? "properties.plmComponentReferences"
+            : "properties.oslcTraceLinkTargetUris",
+        sourceValue: target.app === "codebeamer"
+          ? "https://windchill.example/part/42"
+          : "P-42",
+        targetValue: target.app === "codebeamer"
+          ? "https://windchill.example/part/42"
+          : "P-42",
+      });
+      expect(mapping?.sourceEntityId).toBe("windchill-part-42");
+      expect(mapping?.targetEntityId).toBe(target.id);
+      expect(mapping?.evidenceIds.length).toBeGreaterThan(0);
+      expect(mapping?.citationIds.length).toBeGreaterThan(0);
+      expect(mapping?.sourceEvidenceIds.length).toBeGreaterThan(0);
+      expect(mapping?.targetEvidenceIds.length).toBeGreaterThan(0);
+      expect(mapping?.sourceCitationIds.length).toBeGreaterThan(0);
+      expect(mapping?.targetCitationIds.length).toBeGreaterThan(0);
       expect(response.evidence.facts.some((fact) =>
         fact.sourceApplication === "windchill")).toBe(true);
+    }
+  });
+
+  it("rejects reverse mappings and counterpart facts when accepted edges have invalid fields or authority", async () => {
+    const pairs = [
+      {
+        app: "sap",
+        id: "sap-material-42",
+        kind: "material",
+        traversalRuleId: "WC_SAP_PART_MATERIAL",
+        edgeRuleId: "WC_PART_TO_SAP_MATERIAL",
+        targetFields: [{ name: "materialNumber", value: "P-42" }],
+        targetPath: "properties.materialNumber",
+        targetValue: "P-42",
+        requestedField: "sap.material.material-number",
+      },
+      {
+        app: "configit",
+        id: "configit-work-item-42",
+        kind: "work-item",
+        traversalRuleId: "WC_CONFIGIT_PART_FACT_SCOPE",
+        edgeRuleId: "WC_PART_TO_CONFIGIT_MODEL",
+        targetFields: [
+          { name: "plmComponentReferences", value: ["P-42"] },
+          { name: "expression", value: "Requested expression" },
+        ],
+        targetPath: "properties.plmComponentReferences",
+        targetValue: "P-42",
+        requestedField: "configit.rule.expression",
+      },
+      {
+        app: "codebeamer",
+        id: "codebeamer-requirement-42",
+        kind: "requirement",
+        traversalRuleId: "WC_CODEBEAMER_PART_REQUIREMENT",
+        edgeRuleId: "WC_PART_TO_CB_REQUIREMENT",
+        targetFields: [
+          { name: "oslcTraceLinkTargetUris", value: ["https://windchill.example/part/42"] },
+          { name: "title", value: "Requested title" },
+        ],
+        targetPath: "properties.oslcTraceLinkTargetUris",
+        targetValue: "https://windchill.example/part/42",
+        requestedField: "requirement.title",
+      },
+    ] as const;
+    const failures = [
+      "wrong-source-path",
+      "wrong-target-path",
+      "wrong-source-value",
+      "wrong-target-value",
+      "missing-source-field",
+      "missing-target-field",
+      "invalid-source-authority",
+      "invalid-target-authority",
+      "invalid-target-field-authority",
+    ] as const;
+
+    for (const pair of pairs) {
+      for (const failure of failures) {
+        const targetFields = failure === "missing-target-field"
+          ? pair.targetFields.filter((field) => field.name !== pair.targetPath.split(".").pop())
+          : pair.targetFields;
+        const sourceFields = [
+          { name: "partNumber", value: "P-42" },
+          { name: "windchillResourceUri", value: "https://windchill.example/part/42" },
+        ].filter((field) =>
+          failure !== "missing-source-field" ||
+          field.name !== (pair.app === "codebeamer" ? "windchillResourceUri" : "partNumber"));
+        const acceptedSnapshot = windchillSapRelationshipSnapshot([
+          {
+            id: "windchill-part-42",
+            source: "windchill",
+            kind: "part",
+            nativeId: "WT-PART-42",
+            fields: sourceFields,
+          },
+          {
+            id: pair.id,
+            source: pair.app,
+            kind: pair.kind,
+            nativeId: `${pair.app}-42`,
+            fields: targetFields,
+          },
+        ]);
+        const canonicalSnapshot = acceptedSnapshot.canonical;
+        if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+        const canonical = canonicalSnapshot.value;
+        if (failure === "invalid-target-authority" || failure === "invalid-source-authority") {
+          const entityId = failure === "invalid-target-authority" ? pair.id : "windchill-part-42";
+          const endpoint = canonical.entities.find((entity) => entity.id === entityId);
+          if (!endpoint) throw new Error("Fixture requires an endpoint entity.");
+          endpoint.provenance = { ...endpoint.provenance, authority: "backend-derived" };
+        }
+        if (failure === "invalid-target-field-authority") {
+          const target = canonical.entities.find((entity) => entity.id === pair.id);
+          if (!target) throw new Error("Fixture requires a target entity.");
+          const fieldName = pair.targetPath.split(".").pop() ?? "";
+          const fieldCandidates = target.sourceFieldMetadata?.[fieldName];
+          if (!fieldCandidates?.[0]) throw new Error("Fixture requires target field evidence.");
+          fieldCandidates[0].sourceAuthority = "backend-derived";
+        }
+        const sourceValue = pair.app === "codebeamer"
+          ? "https://windchill.example/part/42"
+          : "P-42";
+        const sourcePath = pair.app === "codebeamer"
+          ? "properties.windchillResourceUri"
+          : "properties.partNumber";
+        const edge = {
+          id: `accepted-${pair.app}-42`,
+          ruleId: pair.edgeRuleId,
+          status: pair.app === "codebeamer" ? "source-explicit" : "confirmed",
+          mechanism: pair.app === "sap"
+            ? "governed-enterprise-identity"
+            : pair.app === "configit"
+              ? "configit-plm-component-reference"
+              : "codebeamer-oslc-trace-link",
+          approvalBasis: "domain-owner-confirmed",
+          reason: "Accepted reverse test edge",
+          source: {
+            entityId: "windchill-part-42",
+            application: "windchill",
+            attributePath: failure === "wrong-source-path" ? "properties.unapproved" : sourcePath,
+            value: failure === "wrong-source-value" ? "P-INVALID" : sourceValue,
+            provider: "fixture",
+            observedAt: capturedAt,
+          },
+          target: {
+            entityId: pair.id,
+            application: pair.app,
+            attributePath: failure === "wrong-target-path" ? "properties.unapproved" : pair.targetPath,
+            value: failure === "wrong-target-value" ? "P-INVALID" : pair.targetValue,
+            provider: "fixture",
+            observedAt: capturedAt,
+          },
+          technicalContext: {
+            integrationName: "Reverse relationship fixture",
+            protocol: "fixture",
+            direction: "windchill-to-partner",
+            sourceObjectType: "WTPart",
+            targetObjectType: "Partner record",
+            documentation: [],
+          },
+          evaluatedAt: capturedAt,
+        };
+        canonical.universalRelationshipEvidence = [edge] as typeof canonical.universalRelationshipEvidence;
+        acceptedSnapshot.acceptedEvidenceIds = [...acceptedSnapshot.acceptedEvidenceIds, edge.id];
+        const response = await createFactualEvidenceService(async () => acceptedSnapshot).retrieveFacts(
+          String(investigationId),
+          {
+            requested: true,
+            linkedEntityIds: [pair.id],
+            sourceApplications: ["windchill", pair.app],
+            fieldIds: ["windchill.part.identity", pair.requestedField],
+            exactIdentifiers: [],
+            reasonCode: `invalid-reverse-edge-${failure}`,
+            relationshipTraversal: {
+              ruleId: pair.traversalRuleId,
+              sourceEntityId: pair.id,
+              sourceEntityType: pair.kind,
+              sourceApplication: pair.app,
+              targetApplication: "windchill",
+              targetEntityType: "part",
+              requestedFieldIds: [pair.requestedField],
+            },
+          },
+          undefined,
+          { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+        );
+
+        expect(pair.app === "configit"
+          ? response.evidence.windchillConfigitRelationshipMappings
+          : pair.app === "codebeamer"
+            ? response.evidence.windchillCodebeamerRelationshipMappings
+            : response.evidence.relationshipMappings).toEqual([]);
+        expect(response.evidence.facts).toEqual([]);
+      }
+    }
+  });
+
+  it("uses trimmed but case-sensitive values for reverse field matching", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      { id: "windchill-part-42", source: "windchill", kind: "part", nativeId: "WT-42", fields: [{ name: "partNumber", value: "P-42" }] },
+      { id: "sap-material-42", source: "sap", kind: "material", nativeId: "MAT-42", fields: [{ name: "materialNumber", value: "P-42" }] },
+    ]);
+    const canonicalSnapshot = acceptedSnapshot.canonical;
+    if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+    const edge = {
+      id: "accepted-windchill-sap-42",
+      ruleId: "WC_PART_TO_SAP_MATERIAL",
+      status: "confirmed",
+      mechanism: "governed-enterprise-identity",
+      approvalBasis: "domain-owner-confirmed",
+      reason: "Accepted SAP edge",
+      source: { entityId: "windchill-part-42", application: "windchill", attributePath: "properties.partNumber", value: " P-42 ", provider: "fixture", observedAt: capturedAt },
+      target: { entityId: "sap-material-42", application: "sap", attributePath: "properties.materialNumber", value: "P-42\t", provider: "fixture", observedAt: capturedAt },
+      technicalContext: { integrationName: "fixture", protocol: "fixture", direction: "windchill-to-sap", sourceObjectType: "WTPart", targetObjectType: "Material", documentation: [] },
+      evaluatedAt: capturedAt,
+    };
+    canonicalSnapshot.value.universalRelationshipEvidence = [edge];
+    acceptedSnapshot.acceptedEvidenceIds = [...acceptedSnapshot.acceptedEvidenceIds, edge.id];
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+    const plan: FactEvidencePlan = {
+      requested: true,
+      linkedEntityIds: ["sap-material-42"],
+      sourceApplications: ["windchill", "sap"],
+      fieldIds: ["windchill.part.identity", "sap.material.material-number"],
+      exactIdentifiers: [],
+      reasonCode: "trimmed-exact-reverse-values",
+      relationshipTraversal: {
+        ruleId: "WC_SAP_PART_MATERIAL",
+        sourceEntityId: "sap-material-42",
+        sourceEntityType: "material",
+        sourceApplication: "sap",
+        targetApplication: "windchill",
+        targetEntityType: "part",
+        requestedFieldIds: ["windchill.part.identity", "sap.material.material-number"],
+      },
+    };
+    const accepted = await service.retrieveFacts(
+      String(investigationId),
+      plan,
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    expect(accepted.evidence.relationshipMappings).toHaveLength(1);
+    expect(accepted.evidence.relationshipMappings[0]).toMatchObject({
+      sourceValue: " P-42 ",
+      targetValue: "P-42\t",
+    });
+
+    canonicalSnapshot.value.universalRelationshipEvidence = [{
+      ...edge,
+      source: { ...edge.source, value: "p-42" },
+    }];
+    const rejected = await service.retrieveFacts(
+      String(investigationId),
+      plan,
+      undefined,
+      { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+    );
+    expect(rejected.evidence.relationshipMappings).toEqual([]);
+    expect(rejected.evidence.facts).toEqual([]);
+  });
+
+  it("does not select reverse edges when the query traversal rule or entity kind conflicts with its application", async () => {
+    const acceptedSnapshot = windchillSapRelationshipSnapshot([
+      { id: "windchill-part-42", source: "windchill", kind: "part", nativeId: "WT-42", fields: [{ name: "partNumber", value: "P-42" }] },
+      { id: "sap-material-42", source: "sap", kind: "material", nativeId: "MAT-42", fields: [{ name: "materialNumber", value: "P-42" }] },
+    ]);
+    const canonicalSnapshot = acceptedSnapshot.canonical;
+    if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+    canonicalSnapshot.value.universalRelationshipEvidence = [{
+      id: "accepted-windchill-sap-42",
+      ruleId: "WC_PART_TO_SAP_MATERIAL",
+      status: "confirmed",
+      mechanism: "governed-enterprise-identity",
+      approvalBasis: "domain-owner-confirmed",
+      reason: "Accepted SAP edge",
+      source: { entityId: "windchill-part-42", application: "windchill", attributePath: "properties.partNumber", value: "P-42", provider: "fixture", observedAt: capturedAt },
+      target: { entityId: "sap-material-42", application: "sap", attributePath: "properties.materialNumber", value: "P-42", provider: "fixture", observedAt: capturedAt },
+      technicalContext: { integrationName: "fixture", protocol: "fixture", direction: "windchill-to-sap", sourceObjectType: "WTPart", targetObjectType: "Material", documentation: [] },
+      evaluatedAt: capturedAt,
+    }];
+    acceptedSnapshot.acceptedEvidenceIds = [...acceptedSnapshot.acceptedEvidenceIds, "accepted-windchill-sap-42"];
+    const service = createFactualEvidenceService(async () => acceptedSnapshot);
+
+    for (const mismatch of [
+      { ruleId: "WC_CONFIGIT_PART_FACT_SCOPE", sourceEntityType: "material" },
+      { ruleId: "WC_SAP_PART_MATERIAL", sourceEntityType: "work-item" },
+    ]) {
+      const response = await service.retrieveFacts(
+        String(investigationId),
+        {
+          requested: true,
+          linkedEntityIds: ["sap-material-42"],
+          sourceApplications: ["windchill", "sap"],
+          fieldIds: ["windchill.part.identity", "sap.material.material-number"],
+          exactIdentifiers: [],
+          reasonCode: "mismatched-reverse-pair-plan",
+          relationshipTraversal: {
+            ruleId: mismatch.ruleId,
+            sourceEntityId: "sap-material-42",
+            sourceEntityType: mismatch.sourceEntityType,
+            sourceApplication: "sap",
+            targetApplication: "windchill",
+            targetEntityType: "part",
+            requestedFieldIds: ["sap.material.material-number"],
+          },
+        },
+        undefined,
+        { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+      );
+      expect(response.evidence.relationshipMappings).toEqual([]);
+      expect(response.evidence.facts).toEqual([]);
+    }
+  });
+
+  it("requires the approved reverse rule and entity kind for Configit and Codebeamer traversal plans", async () => {
+    const pairs = [
+      {
+        app: "configit",
+        id: "configit-work-item-42",
+        kind: "work-item",
+        ruleId: "WC_CONFIGIT_PART_FACT_SCOPE",
+        edgeRuleId: "WC_PART_TO_CONFIGIT_MODEL",
+        targetFields: [{ name: "plmComponentReferences", value: ["P-42"] }],
+        targetPath: "properties.plmComponentReferences",
+        targetValue: "P-42",
+        sourcePath: "properties.partNumber",
+        sourceValue: "P-42",
+        mechanism: "configit-plm-component-reference",
+        requestedField: "configit.rule.expression",
+      },
+      {
+        app: "codebeamer",
+        id: "codebeamer-requirement-42",
+        kind: "requirement",
+        ruleId: "WC_CODEBEAMER_PART_REQUIREMENT",
+        edgeRuleId: "WC_PART_TO_CB_REQUIREMENT",
+        targetFields: [{
+          name: "oslcTraceLinkTargetUris",
+          value: ["https://windchill.example/part/42"],
+        }],
+        targetPath: "properties.oslcTraceLinkTargetUris",
+        targetValue: "https://windchill.example/part/42",
+        sourcePath: "properties.windchillResourceUri",
+        sourceValue: "https://windchill.example/part/42",
+        mechanism: "codebeamer-oslc-trace-link",
+        requestedField: "requirement.title",
+      },
+    ] as const;
+    for (const pair of pairs) {
+      const acceptedSnapshot = windchillSapRelationshipSnapshot([
+        {
+          id: "windchill-part-42",
+          source: "windchill",
+          kind: "part",
+          nativeId: "WT-PART-42",
+          fields: [
+            { name: "partNumber", value: "P-42" },
+            { name: "windchillResourceUri", value: "https://windchill.example/part/42" },
+          ],
+        },
+        {
+          id: pair.id,
+          source: pair.app,
+          kind: pair.kind,
+          nativeId: `${pair.app}-42`,
+          fields: pair.targetFields,
+        },
+      ]);
+      const canonicalSnapshot = acceptedSnapshot.canonical;
+      if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+      const edge = {
+        id: `accepted-${pair.app}-42`,
+        ruleId: pair.edgeRuleId,
+        status: pair.app === "codebeamer" ? "source-explicit" : "confirmed",
+        mechanism: pair.mechanism,
+        approvalBasis: "domain-owner-confirmed",
+        reason: "Accepted reverse pair edge",
+        source: {
+          entityId: "windchill-part-42",
+          application: "windchill",
+          attributePath: pair.sourcePath,
+          value: pair.sourceValue,
+          provider: "fixture",
+          observedAt: capturedAt,
+        },
+        target: {
+          entityId: pair.id,
+          application: pair.app,
+          attributePath: pair.targetPath,
+          value: pair.targetValue,
+          provider: "fixture",
+          observedAt: capturedAt,
+        },
+        technicalContext: {
+          integrationName: "Reverse pair fixture",
+          protocol: "fixture",
+          direction: "windchill-to-partner",
+          sourceObjectType: "WTPart",
+          targetObjectType: "Partner record",
+          documentation: [],
+        },
+        evaluatedAt: capturedAt,
+      };
+      canonicalSnapshot.value.universalRelationshipEvidence = [edge] as typeof canonicalSnapshot.value.universalRelationshipEvidence;
+      acceptedSnapshot.acceptedEvidenceIds = [...acceptedSnapshot.acceptedEvidenceIds, edge.id];
+
+      for (const mismatch of [
+        { ruleId: "WC_SAP_PART_MATERIAL", sourceEntityType: pair.kind },
+        { ruleId: pair.ruleId, sourceEntityType: pair.app === "configit" ? "requirement" : "work-item" },
+      ]) {
+        const response = await createFactualEvidenceService(async () => acceptedSnapshot).retrieveFacts(
+          String(investigationId),
+          {
+            requested: true,
+            linkedEntityIds: [pair.id],
+            sourceApplications: ["windchill", pair.app],
+            fieldIds: ["windchill.part.identity", pair.requestedField],
+            exactIdentifiers: [],
+            reasonCode: "mismatched-reverse-pair-plan",
+            relationshipTraversal: {
+              ruleId: mismatch.ruleId,
+              sourceEntityId: pair.id,
+              sourceEntityType: mismatch.sourceEntityType,
+              sourceApplication: pair.app,
+              targetApplication: "windchill",
+              targetEntityType: "part",
+              requestedFieldIds: [pair.requestedField],
+            },
+          },
+          undefined,
+          { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+        );
+        expect(pair.app === "configit"
+          ? response.evidence.windchillConfigitRelationshipMappings
+          : response.evidence.windchillCodebeamerRelationshipMappings).toEqual([]);
+        expect(response.evidence.facts).toEqual([]);
+      }
+    }
+  });
+
+  it("marks Configit and Codebeamer reverse results ambiguous when multiple Parts have accepted evidence", async () => {
+    for (const pair of [
+      {
+        app: "configit",
+        id: "configit-work-item-42",
+        kind: "work-item",
+        ruleId: "WC_CONFIGIT_PART_FACT_SCOPE",
+        edgeRuleId: "WC_PART_TO_CONFIGIT_MODEL",
+        targetFields: [{ name: "plmComponentReferences", value: ["P-A", "P-B"] }],
+        targetPath: "properties.plmComponentReferences",
+        values: ["P-A", "P-B"],
+      },
+      {
+        app: "codebeamer",
+        id: "codebeamer-requirement-42",
+        kind: "requirement",
+        ruleId: "WC_CODEBEAMER_PART_REQUIREMENT",
+        edgeRuleId: "WC_PART_TO_CB_REQUIREMENT",
+        targetFields: [{
+          name: "oslcTraceLinkTargetUris",
+          value: ["https://windchill.example/part/A", "https://windchill.example/part/B"],
+        }],
+        targetPath: "properties.oslcTraceLinkTargetUris",
+        values: ["https://windchill.example/part/A", "https://windchill.example/part/B"],
+      },
+    ] as const) {
+      const acceptedSnapshot = windchillSapRelationshipSnapshot([
+        { id: "windchill-part-a", source: "windchill", kind: "part", nativeId: "WT-A", fields: [{ name: "partNumber", value: "P-A" }, { name: "windchillResourceUri", value: "https://windchill.example/part/A" }] },
+        { id: "windchill-part-b", source: "windchill", kind: "part", nativeId: "WT-B", fields: [{ name: "partNumber", value: "P-B" }, { name: "windchillResourceUri", value: "https://windchill.example/part/B" }] },
+        { id: pair.id, source: pair.app, kind: pair.kind, nativeId: "PARTNER-42", fields: pair.targetFields },
+      ]);
+      const canonicalSnapshot = acceptedSnapshot.canonical;
+      if (!canonicalSnapshot) throw new Error("Fixture requires a canonical snapshot.");
+      canonicalSnapshot.value.universalRelationshipEvidence = pair.values.map((value, index) => ({
+        id: `accepted-${pair.app}-${index}`,
+        ruleId: pair.edgeRuleId,
+        status: pair.app === "codebeamer" ? "source-explicit" : "confirmed",
+        mechanism: pair.app === "codebeamer"
+          ? "codebeamer-oslc-trace-link"
+          : "configit-plm-component-reference",
+        approvalBasis: "domain-owner-confirmed",
+        reason: "Accepted ambiguous reverse edge",
+        source: {
+          entityId: index === 0 ? "windchill-part-a" : "windchill-part-b",
+          application: "windchill",
+          attributePath: pair.app === "codebeamer"
+            ? "properties.windchillResourceUri"
+            : "properties.partNumber",
+          value: value,
+          provider: "fixture",
+          observedAt: capturedAt,
+        },
+        target: {
+          entityId: pair.id,
+          application: pair.app,
+          attributePath: pair.targetPath,
+          value,
+          provider: "fixture",
+          observedAt: capturedAt,
+        },
+        technicalContext: { integrationName: "fixture", protocol: "fixture", direction: "windchill-to-partner", sourceObjectType: "WTPart", targetObjectType: "Partner record", documentation: [] },
+        evaluatedAt: capturedAt,
+      }));
+      acceptedSnapshot.acceptedEvidenceIds = [
+        ...acceptedSnapshot.acceptedEvidenceIds,
+        ...canonicalSnapshot.value.universalRelationshipEvidence.map((edge) => edge.id),
+      ];
+      const response = await createFactualEvidenceService(async () => acceptedSnapshot).retrieveFacts(
+        String(investigationId),
+        {
+          requested: true,
+          linkedEntityIds: [pair.id],
+          sourceApplications: ["windchill", pair.app],
+          fieldIds: ["windchill.part.identity", "requirement.title", "configit.rule.expression"],
+          exactIdentifiers: [],
+          reasonCode: "ambiguous-reverse-pair",
+          relationshipTraversal: {
+            ruleId: pair.ruleId,
+            sourceEntityId: pair.id,
+            sourceEntityType: pair.kind,
+            sourceApplication: pair.app,
+            targetApplication: "windchill",
+            targetEntityType: "part",
+            requestedFieldIds: ["requirement.title", "configit.rule.expression"],
+          },
+        },
+        undefined,
+        { decisionId: "decision-42", requestId: "request-42", traceId: "trace-42" },
+      );
+      const mappings = pair.app === "configit"
+        ? response.evidence.windchillConfigitRelationshipMappings
+        : response.evidence.windchillCodebeamerRelationshipMappings;
+      const resolution = pair.app === "configit"
+        ? response.evidence.windchillConfigitRelationshipResolution
+        : response.evidence.windchillCodebeamerRelationshipResolution;
+      expect(mappings.map((mapping) => mapping.sourceEntityId).sort())
+        .toEqual(["windchill-part-a", "windchill-part-b"]);
+      expect(resolution.resolutionState).toBe("ambiguous");
     }
   });
 

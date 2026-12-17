@@ -299,6 +299,7 @@ function endpointLineage(
 ) {
   const facts = projectedFacts.filter((fact) =>
     fact.sourceEntityId === entity?.id &&
+    hasAuthoritativeFactEvidence(fact) &&
     String(fact.exactSourceValue).trim() === observationValue.trim());
   const metadata = entity
     ? Object.values(entity.sourceFieldMetadata ?? {}).flat().filter((candidate) =>
@@ -332,6 +333,13 @@ const scalarString = (value: unknown): string | undefined =>
   typeof value === "string" || typeof value === "number"
     ? String(value)
     : undefined;
+
+function containsTrimmedExactValue(value: unknown, expected: string): boolean {
+  if (Array.isArray(value)) {
+    return value.some((item) => containsTrimmedExactValue(item, expected));
+  }
+  return scalarString(value)?.trim() === expected.trim();
+}
 
 function referenceValues(value: unknown): readonly string[] {
   if (Array.isArray(value)) {
@@ -517,6 +525,149 @@ function relationshipEvidenceFor(
 type AcceptedUniversalEdge = NonNullable<
   EngineeringIntelligenceInvestigationV1["universalRelationshipEvidence"]
 >[number];
+
+type UniversalEdgeFieldWiring = {
+  sourcePath: string;
+  targetPath: string;
+  sourceFieldNames: readonly string[];
+  targetFieldNames: readonly string[];
+};
+
+function approvedUniversalEdgeFieldWiring(
+  edge: AcceptedUniversalEdge,
+): UniversalEdgeFieldWiring | undefined {
+  if (edge.ruleId === "WC_PART_TO_SAP_MATERIAL") {
+    if (edge.mechanism === "windchill-esi-material-publication") {
+      return {
+        sourcePath: "properties.esiMaterialNumber",
+        targetPath: "properties.materialNumber",
+        sourceFieldNames: ["esiMaterialNumber"],
+        targetFieldNames: ["materialNumber"],
+      };
+    }
+    if (edge.mechanism === "governed-enterprise-identity") {
+      const sourceFieldName = edge.source.attributePath === "properties.partNumber"
+        ? "partNumber"
+        : edge.source.attributePath === "properties.preferredProductId"
+          ? "preferredProductId"
+          : edge.source.attributePath === "properties.enterpriseIdentity"
+            ? "enterpriseIdentity"
+            : undefined;
+      const targetFieldName = sourceFieldName === "partNumber"
+        ? "materialNumber"
+        : sourceFieldName;
+      if (!sourceFieldName || edge.target.attributePath !== `properties.${targetFieldName}`) {
+        return undefined;
+      }
+      return {
+        sourcePath: `properties.${sourceFieldName}`,
+        targetPath: `properties.${targetFieldName}`,
+        sourceFieldNames: sourceFieldName === "partNumber"
+          ? ["partNumber", "number", "requirements.part.number", "versions.number", "windchill.sourceMetadata.partNumber"]
+          : [sourceFieldName],
+        targetFieldNames: [targetFieldName],
+      };
+    }
+  }
+  if (edge.ruleId === "WC_PART_TO_CONFIGIT_MODEL") {
+    if (edge.mechanism === "configit-plm-component-reference" &&
+        edge.source.attributePath === "properties.partNumber" &&
+        edge.target.attributePath === "properties.plmComponentReferences") {
+      return {
+        sourcePath: "properties.partNumber",
+        targetPath: "properties.plmComponentReferences",
+        sourceFieldNames: ["partNumber", "number", "requirements.part.number", "versions.number", "windchill.sourceMetadata.partNumber"],
+        targetFieldNames: ["plmComponentReferences"],
+      };
+    }
+    if (edge.mechanism === "governed-product-context" &&
+        edge.source.attributePath === "properties.productContextId" &&
+        edge.target.attributePath === "properties.productContextId") {
+      return {
+        sourcePath: "properties.productContextId",
+        targetPath: "properties.productContextId",
+        sourceFieldNames: ["productContextId"],
+        targetFieldNames: ["productContextId"],
+      };
+    }
+  }
+  if (edge.ruleId === "WC_PART_TO_CB_REQUIREMENT" &&
+      edge.source.attributePath === "properties.windchillResourceUri") {
+    const targetFieldName = edge.mechanism === "codebeamer-oslc-trace-link"
+      ? "oslcTraceLinkTargetUris"
+      : edge.mechanism === "codebeamer-reference-field"
+        ? "externalReferences"
+        : undefined;
+    if (!targetFieldName || edge.target.attributePath !== `properties.${targetFieldName}`) {
+      return undefined;
+    }
+    return {
+      sourcePath: "properties.windchillResourceUri",
+      targetPath: `properties.${targetFieldName}`,
+      sourceFieldNames: ["windchillResourceUri"],
+      targetFieldNames: [targetFieldName],
+    };
+  }
+  return undefined;
+}
+
+function endpointHasExactAuthoritativeFieldValue(
+  entity: IntelligenceEntity | undefined,
+  fieldNames: readonly string[],
+  value: string,
+  facts: readonly GenericFactV1[],
+): boolean {
+  if (!entity || !sourceAuthoritative(entity) || !value.trim()) return false;
+  const expectedValue = value.trim();
+  const fieldCandidates = Object.values(entity.sourceFieldMetadata ?? {})
+    .flat()
+    .filter((candidate) =>
+      fieldNames.includes(candidate.sourceFieldName) &&
+      candidate.sourceAuthority === "source-authoritative" &&
+      candidate.sourceProvenance?.source === entity.provenance.source &&
+      candidate.sourceProvenance?.authority === "source-authoritative" &&
+      containsTrimmedExactValue(candidate.sourceValue, expectedValue));
+  if (fieldCandidates.length === 0) return false;
+
+  const projectedFieldFacts = facts.filter((fact) =>
+    fact.sourceEntityId === entity.id &&
+    fact.sourceApplication === entity.provenance.source &&
+    fieldNames.includes(fact.sourceFieldName));
+  const matchingAuthoritativeFact = projectedFieldFacts.some((fact) =>
+    hasAuthoritativeFactEvidence(fact) &&
+    containsTrimmedExactValue(fact.exactSourceValue, expectedValue));
+  return fieldCandidates.some((candidate) =>
+    projectedFieldFacts.length > 0
+      ? matchingAuthoritativeFact
+      : Boolean(candidate.citationIds?.length));
+}
+
+function isVerifiedUniversalEdge(
+  edge: AcceptedUniversalEdge,
+  entityById: ReadonlyMap<string, IntelligenceEntity>,
+  facts: readonly GenericFactV1[],
+): boolean {
+  const wiring = approvedUniversalEdgeFieldWiring(edge);
+  const source = entityById.get(edge.source.entityId);
+  const target = entityById.get(edge.target.entityId);
+  return wiring !== undefined &&
+    edge.source.attributePath === wiring.sourcePath &&
+    edge.target.attributePath === wiring.targetPath &&
+    source?.provenance.source === edge.source.application &&
+    target?.provenance.source === edge.target.application &&
+    endpointHasExactAuthoritativeFieldValue(
+      source,
+      wiring.sourceFieldNames,
+      edge.source.value,
+      facts,
+    ) &&
+    endpointHasExactAuthoritativeFieldValue(
+      target,
+      wiring.targetFieldNames,
+      edge.target.value,
+      facts,
+    );
+}
 
 function acceptedUniversalEdges(
   canonical: EngineeringIntelligenceInvestigationV1,
@@ -1022,8 +1173,23 @@ export function createFactualEvidenceService(
       const reverseStartingApplication = reverseTraversal
         ? plan.relationshipTraversal?.sourceApplication.toLowerCase()
         : undefined;
+      const reverseSapPairSelected = reverseStartingApplication === "sap" &&
+        plan.relationshipTraversal?.ruleId === "WC_SAP_PART_MATERIAL" &&
+        plan.relationshipTraversal.sourceEntityType.toLowerCase() === "material" &&
+        plan.relationshipTraversal.targetApplication.toLowerCase() === "windchill" &&
+        plan.relationshipTraversal.targetEntityType.toLowerCase() === "part";
+      const reverseConfigitPairSelected = reverseStartingApplication === "configit" &&
+        plan.relationshipTraversal?.ruleId === "WC_CONFIGIT_PART_FACT_SCOPE" &&
+        plan.relationshipTraversal.sourceEntityType.toLowerCase() === "work-item" &&
+        plan.relationshipTraversal.targetApplication.toLowerCase() === "windchill" &&
+        plan.relationshipTraversal.targetEntityType.toLowerCase() === "part";
+      const reverseCodebeamerPairSelected = reverseStartingApplication === "codebeamer" &&
+        plan.relationshipTraversal?.ruleId === "WC_CODEBEAMER_PART_REQUIREMENT" &&
+        plan.relationshipTraversal.sourceEntityType.toLowerCase() === "requirement" &&
+        plan.relationshipTraversal.targetApplication.toLowerCase() === "windchill" &&
+        plan.relationshipTraversal.targetEntityType.toLowerCase() === "part";
       const reverseSapEdges = acceptedCanonical && reverseStartingEntityId &&
-        (reverseStartingApplication === "sap")
+        reverseSapPairSelected
         ? acceptedUniversalEdges(
             acceptedCanonical,
             snapshot.acceptedEvidenceIds,
@@ -1031,10 +1197,10 @@ export function createFactualEvidenceService(
             "sap",
             "sap",
             reverseStartingEntityId,
-          )
+          ).filter((edge) => isVerifiedUniversalEdge(edge, graphEntityById, projection.facts))
         : [];
       const reverseConfigitEdges = acceptedCanonical && reverseStartingEntityId &&
-        (reverseStartingApplication === "configit")
+        reverseConfigitPairSelected
         ? acceptedUniversalEdges(
             acceptedCanonical,
             snapshot.acceptedEvidenceIds,
@@ -1042,10 +1208,10 @@ export function createFactualEvidenceService(
             "configit",
             "configit",
             reverseStartingEntityId,
-          )
+          ).filter((edge) => isVerifiedUniversalEdge(edge, graphEntityById, projection.facts))
         : [];
       const reverseCodebeamerEdges = acceptedCanonical && reverseStartingEntityId &&
-        (reverseStartingApplication === "codebeamer")
+        reverseCodebeamerPairSelected
         ? acceptedUniversalEdges(
             acceptedCanonical,
             snapshot.acceptedEvidenceIds,
@@ -1053,7 +1219,7 @@ export function createFactualEvidenceService(
             "codebeamer",
             "codebeamer",
             reverseStartingEntityId,
-          )
+          ).filter((edge) => isVerifiedUniversalEdge(edge, graphEntityById, projection.facts))
         : [];
       const resolvedTargetIds = new Set(rawResolution.targetEntityIds.filter((entityId) =>
         graphEntityIds.has(entityId) &&
@@ -1173,7 +1339,7 @@ export function createFactualEvidenceService(
               "codebeamer",
               "windchill",
               sourceEntityId,
-            ))
+            ).filter((edge) => isVerifiedUniversalEdge(edge, graphEntityById, projection.facts)))
         : [];
       const evidencedCodebeamerEdges = reverseStartingApplication === "codebeamer"
         ? reverseCodebeamerEdges
@@ -1277,7 +1443,7 @@ export function createFactualEvidenceService(
               "configit",
               "windchill",
               sourceEntityId,
-            ))
+            ).filter((edge) => isVerifiedUniversalEdge(edge, graphEntityById, projection.facts)))
         : [];
       const evidencedConfigitEdges = reverseStartingApplication === "configit"
         ? reverseConfigitEdges
@@ -1825,9 +1991,9 @@ export function createFactualEvidenceService(
       const reverseCounterpartIds = new Set(
         reverseTraversal
           ? [
-              ...reverseSapEdges.map((edge) => edge.source.entityId),
-              ...reverseConfigitEdges.map((edge) => edge.source.entityId),
-              ...reverseCodebeamerEdges.map((edge) => edge.source.entityId),
+              ...acceptedMatches.map((match) => match.sourceEntityId),
+              ...windchillConfigitMappings.map((mapping) => mapping.sourceEntityId),
+              ...windchillCodebeamerMappings.map((mapping) => mapping.sourceEntityId),
             ]
           : [],
       );
@@ -1872,8 +2038,9 @@ export function createFactualEvidenceService(
                 plan.sourceApplications,
                 fact.sourceApplication,
               ) &&
-              (reverseCounterpartIds.has(fact.sourceEntityId) ||
-               plan.linkedEntityIds.includes(fact.sourceEntityId)))
+              reverseCounterpartIds.has(fact.sourceEntityId) &&
+              hasAuthoritativeFactEvidence(fact) &&
+              sourceAuthoritative(graphEntityById.get(fact.sourceEntityId)))
         : projection.facts.filter((fact) => {
             const isChangeFact =
               fact.fieldId.startsWith("windchill.change-notice.") ||

@@ -76,7 +76,7 @@ describe("versioned factual evidence contracts", () => {
       targetEntityId: "configit-work-item-42",
       resolutionMethod: "approved-field-wiring",
       sourceFieldPath: "properties.partNumber",
-      targetFieldPath: "properties.plmComponentReference",
+      targetFieldPath: "properties.plmComponentReferences",
       sourceValue: "P-42",
       targetValue: "P-42",
       sourceEvidenceIds: ["accepted-windchill-configit-42"],
