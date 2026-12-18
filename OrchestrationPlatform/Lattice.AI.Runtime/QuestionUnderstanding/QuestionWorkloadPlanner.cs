@@ -135,6 +135,8 @@ public static class QuestionWorkloadPlanner
         var historyIntent = SapHistoryIntent.IsMatch(question);
         var retainRelationshipFields =
             FactFieldNeedResolver.IsWindchillCodebeamerRelationshipQuestion(question);
+        var supportedCrossApplicationPair =
+            FactFieldNeedResolver.IsSupportedCrossApplicationRelationshipPairQuestion(question);
         FactualFieldDefinition[] fields = isBroadEvidenceQuestion && !retainRelationshipFields
             ? []
             : (historyIntent ? SapHistoryFieldIds : requestedFieldIds)
@@ -143,14 +145,21 @@ public static class QuestionWorkloadPlanner
                 .Where(group => group.Count() == 1)
                 .Select(group => group.Single())
                 .ToArray();
-        var relationshipExplanation =
-            hasSubject &&
+        var crossApplicationPairRelationship =
+            supportedCrossApplicationPair &&
             !isBroadEvidenceQuestion &&
             !subjectImpact &&
             !followUpOrClarification &&
-            fields.Length == 0 &&
-            requestedApplications.Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 2 &&
-            RelationshipExplanationIntent.IsMatch(question);
+            fields.All(field => FactFieldNeedResolver.IsCrossApplicationRelationshipIdentityFieldId(field.FieldId));
+        var relationshipExplanation =
+            crossApplicationPairRelationship ||
+            (hasSubject &&
+             !isBroadEvidenceQuestion &&
+             !subjectImpact &&
+             !followUpOrClarification &&
+             fields.Length == 0 &&
+             requestedApplications.Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 2 &&
+             RelationshipExplanationIntent.IsMatch(question));
         var sourcePassageConcepts = SourcePassageIntent.IsMatch(question);
         var capturedTopic = string.Empty;
         var explicitCrossApplicationTopic = !sourcePassageConcepts &&
@@ -168,7 +177,8 @@ public static class QuestionWorkloadPlanner
             !relationshipExplanation &&
             !explicitCrossApplicationTopic;
         var categories = new List<QuestionWorkloadCategory>();
-        if (fields.Length > 0 || changeIntent || materialMovementIntent || accountingIntent || historyIntent)
+        if (!crossApplicationPairRelationship &&
+            (fields.Length > 0 || changeIntent || materialMovementIntent || accountingIntent || historyIntent))
         {
             categories.Add(QuestionWorkloadCategory.ExactStructuredFact);
         }
@@ -205,6 +215,10 @@ public static class QuestionWorkloadPlanner
 
         var sourceApplications = requestedApplications
             .Concat(fields.Select(field => field.SourceApplication))
+            .Concat(crossApplicationPairRelationship
+                ? new[] { "windchill" }.Concat(
+                    FactFieldNeedResolver.GetSupportedCrossApplicationRelationshipApplications(question))
+                : Array.Empty<string>())
             .Where(application => !string.IsNullOrWhiteSpace(application))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -229,7 +243,8 @@ public static class QuestionWorkloadPlanner
             Array.AsReadOnly(temporalFields),
             OnePerApplicationIntent.IsMatch(question) && requestedApplications.Count > 0)
         {
-            IsExplicitCrossApplicationTopic = explicitCrossApplicationTopic
+            IsExplicitCrossApplicationTopic = explicitCrossApplicationTopic,
+            RequiresRelationshipTraversal = relationshipExplanation
         };
     }
 

@@ -1350,6 +1350,71 @@ public sealed class QuestionPlanningTests
         Assert.Contains("sap", result.WorkloadPlan.SourceApplications, StringComparer.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("How are Configit work items and SAP materials related?", "configit", "sap", "windchill.part.identity,configit.work-item.native-id,sap.material.material-number")]
+    [InlineData("How are SAP materials and Configit work items related?", "sap", "configit", "windchill.part.identity,sap.material.material-number,configit.work-item.native-id")]
+    [InlineData("How are Configit work items and Codebeamer requirements connected?", "configit", "codebeamer", "windchill.part.identity,configit.work-item.native-id,codebeamer.requirement.requirement-id,requirement.native-id")]
+    [InlineData("How are Codebeamer requirements and Configit work items connected?", "codebeamer", "configit", "windchill.part.identity,requirement.native-id,codebeamer.requirement.requirement-id,configit.work-item.native-id")]
+    [InlineData("How are SAP materials and Codebeamer requirements linked?", "sap", "codebeamer", "windchill.part.identity,sap.material.material-number,codebeamer.requirement.requirement-id,requirement.native-id")]
+    [InlineData("How are Codebeamer requirements and SAP materials linked?", "codebeamer", "sap", "windchill.part.identity,codebeamer.requirement.requirement-id,requirement.native-id,sap.material.material-number")]
+    [InlineData("For Configit Work Item 305 and SAP Material M-200, how are they connected?", "configit", "sap", "windchill.part.identity,configit.work-item.native-id,sap.material.material-number")]
+    [InlineData("For SAP Material M-200 and Configit Work Item 305, what relationship connects them?", "sap", "configit", "windchill.part.identity,sap.material.material-number,configit.work-item.native-id")]
+    [InlineData("For Configit Work Item 305 and Codebeamer Requirement 1190, how are they related?", "configit", "codebeamer", "windchill.part.identity,configit.work-item.native-id,codebeamer.requirement.requirement-id,requirement.native-id")]
+    [InlineData("For Codebeamer Requirement 1190 and Configit Work Item 305, what link exists between them?", "codebeamer", "configit", "windchill.part.identity,requirement.native-id,codebeamer.requirement.requirement-id,configit.work-item.native-id")]
+    [InlineData("For SAP Material M-200 and Codebeamer Requirement 1190, how are they linked?", "sap", "codebeamer", "windchill.part.identity,sap.material.material-number,codebeamer.requirement.requirement-id,requirement.native-id")]
+    [InlineData("For Codebeamer Requirement 1190 and SAP Material M-200, what relationship connects them?", "codebeamer", "sap", "windchill.part.identity,codebeamer.requirement.requirement-id,requirement.native-id,sap.material.material-number")]
+    public void Plan_PlansSupportedCrossApplicationRelationshipPairs(
+        string question,
+        string firstApplication,
+        string secondApplication,
+        string expectedFieldIdsCsv)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.ExactStructuredFact,
+            workload.Categories);
+        Assert.True(workload.RequiresRelationshipTraversal);
+        Assert.Contains("windchill", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(firstApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(secondApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        foreach (var fieldId in expectedFieldIdsCsv.Split(','))
+        {
+            Assert.Contains(fieldId, workload.FieldIds);
+        }
+    }
+
+    [Theory]
+    [InlineData("SAP and Configit are both used in this investigation.")]
+    [InlineData("How are SAP materials and Teamcenter objects connected?")]
+    [InlineData("How are Configit work items and SAP materials related, and what is the SAP unrestricted stock?")]
+    public void Plan_DoesNotBroadenUnsupportedCoMentionOrMixedFactRequests(string question)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.False(workload.RequiresRelationshipTraversal);
+
+        if (question.Contains("unrestricted stock", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains(
+                QuestionWorkloadCategory.ExactStructuredFact,
+                workload.Categories);
+            Assert.Contains("sap.stock.unrestricted", workload.FieldIds);
+        }
+    }
+
     [Fact]
     public void Interpret_ExtractsExplicitTopicForCrossApplicationRepresentationQuestion()
     {
