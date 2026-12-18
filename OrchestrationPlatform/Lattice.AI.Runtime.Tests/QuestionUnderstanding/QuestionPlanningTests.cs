@@ -1415,6 +1415,90 @@ public sealed class QuestionPlanningTests
         }
     }
 
+    [Theory]
+    [InlineData("Compare SAP materials and Configit work items.")]
+    [InlineData("What cause relates SAP materials to Configit work items?")]
+    [InlineData("Prove that SAP materials and Configit work items are connected.")]
+    [InlineData("Do SAP materials share identifiers with Configit work items?")]
+    public void Plan_DoesNotBroadenNonRelationshipCompareCauseProveOrShareWording(string question)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.False(workload.RequiresRelationshipTraversal);
+    }
+
+    [Theory]
+    [InlineData("How is the SAP material related to the Configit work item through Windchill?", "sap", "configit")]
+    [InlineData("How are Configit work items and Codebeamer requirements connected through the Windchill bridge?", "configit", "codebeamer")]
+    [InlineData("How are SAP materials and Codebeamer requirements linked through the Windchill bridge?", "sap", "codebeamer")]
+    [InlineData("What is the relationship between SAP materials and Codebeamer requirements through the Windchill bridge?", "sap", "codebeamer")]
+    public void Plan_AllowsExplicitWindchillBridgeForSupportedEndpointPair(
+        string question,
+        string firstApplication,
+        string secondApplication)
+    {
+        var result = _interpreter.Interpret(
+            new ImpactAnswerRequest("investigation-1", question),
+            RequestContext());
+        var workload = Assert.IsType<QuestionWorkloadPlan>(result.WorkloadPlan);
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.True(workload.RequiresRelationshipTraversal);
+        Assert.Contains("windchill", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(firstApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(secondApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("sap", "configit", "sap.material.material-number", "configit.work-item.native-id")]
+    [InlineData("configit", "codebeamer", "configit.work-item.native-id", "codebeamer.requirement.requirement-id")]
+    [InlineData("sap", "codebeamer", "sap.material.material-number", "codebeamer.requirement.requirement-id")]
+    public void Plan_UsesEndpointApplicationsFromRequestedSourceApplications(
+        string firstApplication,
+        string secondApplication,
+        string firstFieldId,
+        string secondFieldId)
+    {
+        const string question = "How are they linked through the common bridge?";
+        var requestedApplications = new[] { firstApplication, secondApplication };
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(
+            question,
+            requestedApplications);
+        var interpretation = new QuestionInterpretation(
+            ImpactQuestionType.InvestigationQuestion,
+            question,
+            null,
+            null,
+            null,
+            Array.Empty<string>())
+        {
+            RequestedFactFieldIds = fieldIds,
+            RequestedSourceApplications = requestedApplications
+        };
+        var workload = QuestionWorkloadPlanner.Plan(
+            question,
+            interpretation,
+            FactFieldNeedResolver.Registry);
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.True(workload.RequiresRelationshipTraversal);
+        Assert.Contains("windchill", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(firstApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(secondApplication, workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(firstFieldId, workload.FieldIds);
+        Assert.Contains(secondFieldId, workload.FieldIds);
+    }
+
     [Fact]
     public void Interpret_ExtractsExplicitTopicForCrossApplicationRepresentationQuestion()
     {

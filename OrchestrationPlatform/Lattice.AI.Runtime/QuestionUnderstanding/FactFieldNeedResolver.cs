@@ -19,6 +19,10 @@ internal static class FactFieldNeedResolver
         @"\b(?:map(?:ped|ping)?|link(?:ed)?|connect(?:ed|ing)?|connection|associate(?:d|s)?|match(?:es|ed|ing)?|relationship|relat(?:ed|ion)|share(?:d)?|prove|caus(?:e|ed|es|ality)|compar(?:e|ed|ison))\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex CrossApplicationPairRelationshipIntent = new(
+        @"\b(?:link(?:s|ed|ing)?|connect(?:s|ed|ing)?|connection|relationship|relationships|related|relation)\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly Regex ExplicitWindchillSapMaterialRelationship = new(
         @"\bSAP\s+materials?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bWindchill\s+parts?\b|\bWindchill\s+parts?\b.{0,100}\b(?:connected|linked|related|associated)\b.{0,100}\bSAP\s+materials?\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
@@ -434,11 +438,11 @@ internal static class FactFieldNeedResolver
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
         }
-        if (IsSupportedCrossApplicationRelationshipPairQuestion(question) &&
+        if (IsSupportedCrossApplicationRelationshipPairQuestion(question, requestedApplications) &&
             resolvedFieldIds.All(IsCrossApplicationRelationshipIdentityFieldId))
         {
             resolvedFieldIds = resolvedFieldIds
-                .Concat(GetSupportedCrossApplicationRelationshipIdentityFieldIds(question))
+                .Concat(GetSupportedCrossApplicationRelationshipIdentityFieldIds(question, requestedApplications))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
         }
@@ -462,6 +466,14 @@ internal static class FactFieldNeedResolver
     public static IReadOnlyList<string> ResolveApplications(
         string question,
         FactualFieldRegistry registry)
+    {
+        return ResolveApplications(question, registry, null);
+    }
+
+    public static IReadOnlyList<string> ResolveApplications(
+        string question,
+        FactualFieldRegistry registry,
+        IReadOnlyList<string>? requestedApplications)
     {
         ArgumentNullException.ThrowIfNull(question);
         ArgumentNullException.ThrowIfNull(registry);
@@ -500,11 +512,11 @@ internal static class FactFieldNeedResolver
             if (!applications.Contains("configit", StringComparer.OrdinalIgnoreCase))
                 applications.Add("configit");
         }
-        if (IsSupportedCrossApplicationRelationshipPairQuestion(question))
+        if (IsSupportedCrossApplicationRelationshipPairQuestion(question, requestedApplications))
         {
             if (!applications.Contains("windchill", StringComparer.OrdinalIgnoreCase))
                 applications.Add("windchill");
-            foreach (var application in GetSupportedCrossApplicationRelationshipApplications(question))
+            foreach (var application in GetSupportedCrossApplicationRelationshipApplications(question, requestedApplications))
             {
                 if (!applications.Contains(application, StringComparer.OrdinalIgnoreCase))
                     applications.Add(application);
@@ -515,44 +527,67 @@ internal static class FactFieldNeedResolver
 
     internal static bool IsSupportedCrossApplicationRelationshipPairQuestion(string question)
     {
+        return IsSupportedCrossApplicationRelationshipPairQuestion(question, null);
+    }
+
+    internal static bool IsSupportedCrossApplicationRelationshipPairQuestion(
+        string question,
+        IReadOnlyList<string>? requestedApplications)
+    {
         ArgumentNullException.ThrowIfNull(question);
-        if (!CrossApplicationRelationshipIntent.IsMatch(question) ||
-            ContainsPhrase(question, "windchill") ||
-            ContainsPhrase(question, "teamcenter"))
+        if (!CrossApplicationPairRelationshipIntent.IsMatch(question) ||
+            ContainsPhrase(question, "teamcenter") ||
+            Regex.IsMatch(
+                question,
+                @"\b(?:compare|compared|comparison|cause|causes|caused|prove|proves|proved|share|shared|sharing)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             return false;
         }
 
-        var mentionsConfigit = ContainsPhrase(question, "configit");
-        var mentionsSap = ContainsPhrase(question, "sap");
-        var mentionsCodebeamer = ContainsPhrase(question, "codebeamer");
-        var supportedApplicationCount =
-            (mentionsConfigit ? 1 : 0) +
-            (mentionsSap ? 1 : 0) +
-            (mentionsCodebeamer ? 1 : 0);
-        return supportedApplicationCount == 2 &&
-               (mentionsConfigit && mentionsSap ||
-                mentionsConfigit && mentionsCodebeamer ||
-                mentionsSap && mentionsCodebeamer);
+        var applications = GetSupportedCrossApplicationRelationshipApplications(
+            question,
+            requestedApplications);
+        return applications.Count == 2;
     }
 
     internal static IReadOnlyList<string> GetSupportedCrossApplicationRelationshipApplications(string question)
     {
+        return GetSupportedCrossApplicationRelationshipApplications(question, null);
+    }
+
+    internal static IReadOnlyList<string> GetSupportedCrossApplicationRelationshipApplications(
+        string question,
+        IReadOnlyList<string>? requestedApplications)
+    {
         ArgumentNullException.ThrowIfNull(question);
         var applications = new List<string>();
-        if (ContainsPhrase(question, "configit"))
+        var mentionsConfigit = ContainsPhrase(question, "configit") ||
+            requestedApplications?.Contains("configit", StringComparer.OrdinalIgnoreCase) == true;
+        var mentionsSap = ContainsPhrase(question, "sap") ||
+            requestedApplications?.Contains("sap", StringComparer.OrdinalIgnoreCase) == true;
+        var mentionsCodebeamer = ContainsPhrase(question, "codebeamer") ||
+            requestedApplications?.Contains("codebeamer", StringComparer.OrdinalIgnoreCase) == true;
+        if (mentionsConfigit)
             applications.Add("configit");
-        if (ContainsPhrase(question, "sap"))
+        if (mentionsSap)
             applications.Add("sap");
-        if (ContainsPhrase(question, "codebeamer"))
+        if (mentionsCodebeamer)
             applications.Add("codebeamer");
         return applications.ToArray();
     }
 
     internal static IReadOnlyList<string> GetSupportedCrossApplicationRelationshipIdentityFieldIds(string question)
     {
+        return GetSupportedCrossApplicationRelationshipIdentityFieldIds(question, null);
+    }
+
+    internal static IReadOnlyList<string> GetSupportedCrossApplicationRelationshipIdentityFieldIds(
+        string question,
+        IReadOnlyList<string>? requestedApplications)
+    {
         ArgumentNullException.ThrowIfNull(question);
-        var applications = GetSupportedCrossApplicationRelationshipApplications(question)
+        var applications = GetSupportedCrossApplicationRelationshipApplications(question, requestedApplications)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var fieldIds = new List<string> { "windchill.part.identity" };
         if (applications.Contains("sap"))

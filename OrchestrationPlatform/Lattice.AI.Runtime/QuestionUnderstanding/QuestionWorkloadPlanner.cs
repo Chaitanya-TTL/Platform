@@ -136,7 +136,9 @@ public static class QuestionWorkloadPlanner
         var retainRelationshipFields =
             FactFieldNeedResolver.IsWindchillCodebeamerRelationshipQuestion(question);
         var supportedCrossApplicationPair =
-            FactFieldNeedResolver.IsSupportedCrossApplicationRelationshipPairQuestion(question);
+            FactFieldNeedResolver.IsSupportedCrossApplicationRelationshipPairQuestion(
+                question,
+                requestedApplications);
         FactualFieldDefinition[] fields = isBroadEvidenceQuestion && !retainRelationshipFields
             ? []
             : (historyIntent ? SapHistoryFieldIds : requestedFieldIds)
@@ -217,7 +219,9 @@ public static class QuestionWorkloadPlanner
             .Concat(fields.Select(field => field.SourceApplication))
             .Concat(crossApplicationPairRelationship
                 ? new[] { "windchill" }.Concat(
-                    FactFieldNeedResolver.GetSupportedCrossApplicationRelationshipApplications(question))
+                    FactFieldNeedResolver.GetSupportedCrossApplicationRelationshipApplications(
+                        question,
+                        requestedApplications))
                 : Array.Empty<string>())
             .Where(application => !string.IsNullOrWhiteSpace(application))
             .Distinct(StringComparer.OrdinalIgnoreCase)

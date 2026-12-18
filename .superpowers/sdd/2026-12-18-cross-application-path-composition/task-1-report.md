@@ -35,3 +35,32 @@ Completed.
 ## Concerns
 
 - None for the requested Task 1 scope. Frontend Responses-v1 and other pre-existing workspace edits were not modified.
+
+## Fix Round — 2026-12-18
+
+### Fixes
+
+- Replaced the cross-pair relationship trigger's legacy broad term set with a pair-specific relationship/link/connection intent.
+- Added explicit negative handling for `compare`, `cause`, `prove`, and `share` so those terms do not broaden pair workloads.
+- Allowed an explicitly named Windchill bridge when exactly two supported endpoint applications remain (Configit/SAP, Configit/Codebeamer, or SAP/Codebeamer).
+- Added an overload path that combines endpoint applications from the question and `RequestedSourceApplications`, including requests where the question itself names no applications.
+- Preserved mixed relationship-plus-structured-fact handling and existing one-hop behavior.
+
+### Covering Tests
+
+- Added false-positive coverage for compare, cause, prove, and share wording.
+- Added explicit Windchill bridge coverage for Configit-SAP, Configit-Codebeamer, and SAP-Codebeamer endpoint pairs.
+- Added `RequestedSourceApplications` coverage for Configit-SAP, Configit-Codebeamer, and SAP-Codebeamer when the question names no endpoint applications.
+- Retained the existing mixed-fact and supported-pair assertions in `QuestionPlanningTests`.
+
+### Exact Command
+
+```powershell
+$env:DOTNET_ROLL_FORWARD='Major'; dotnet test OrchestrationPlatform\Lattice.AI.Runtime.Tests\Lattice.AI.Runtime.Tests.csproj --filter "FullyQualifiedName~QuestionPlanningTests" --logger "console;verbosity=minimal"
+```
+
+### Output
+
+```text
+Passed!  - Failed:     0, Passed:   132, Skipped:     0, Total: 132, Duration: 3 s
+```
