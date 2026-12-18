@@ -158,6 +158,67 @@ public sealed class RuntimeContractTests
     }
 
     [Fact]
+    public void ContextPackage_RoundTripsCrossApplicationPathsAndDefaultsMissingPathsToEmpty()
+    {
+        var path = new CrossApplicationRelationshipPath(
+            "configit",
+            "rule-1",
+            "sap",
+            "material-1",
+            "part-1",
+            [
+                new CrossApplicationRelationshipPathStep(
+                    "WC_CONFIGIT_PART_TO_RULE",
+                    "reverse",
+                    ["configit-evidence"],
+                    ["configit-citation"]),
+                new CrossApplicationRelationshipPathStep(
+                    "WC_SAP_PART_TO_MATERIAL",
+                    "forward",
+                    ["sap-evidence"],
+                    ["sap-citation"])
+            ]);
+        var original = new ContextPackage(
+            CreateRequestContext(),
+            "investigation-1",
+            "package-12",
+            "context-v3",
+            "compiler-v5",
+            "decision-9",
+            null,
+            new ImpactScope(new HashSet<string>(), 1, new HashSet<string>(), null),
+            [],
+            [],
+            [])
+        {
+            CrossApplicationRelationshipPaths = [path]
+        };
+
+        var json = JsonSerializer.Serialize(original, ApiJsonOptions);
+        var roundTripped = Deserialize<ContextPackage>(json);
+        var withoutPathProperty = JsonSerializer.Serialize(
+            original with { CrossApplicationRelationshipPaths = null! },
+            ApiJsonOptions);
+        var legacy = Deserialize<ContextPackage>(withoutPathProperty);
+
+        var roundTrippedPath = Assert.Single(roundTripped.CrossApplicationRelationshipPaths);
+        Assert.Equal(path.SourceApplication, roundTrippedPath.SourceApplication);
+        Assert.Equal(path.SourceEntityId, roundTrippedPath.SourceEntityId);
+        Assert.Equal(path.TargetApplication, roundTrippedPath.TargetApplication);
+        Assert.Equal(path.TargetEntityId, roundTrippedPath.TargetEntityId);
+        Assert.Equal(path.WindchillEntityId, roundTrippedPath.WindchillEntityId);
+        Assert.Equal(path.Steps.Count, roundTrippedPath.Steps.Count);
+        for (var index = 0; index < path.Steps.Count; index++)
+        {
+            Assert.Equal(path.Steps[index].RuleId, roundTrippedPath.Steps[index].RuleId);
+            Assert.Equal(path.Steps[index].Direction, roundTrippedPath.Steps[index].Direction);
+            Assert.Equal(path.Steps[index].EvidenceIds, roundTrippedPath.Steps[index].EvidenceIds);
+            Assert.Equal(path.Steps[index].CitationIds, roundTrippedPath.Steps[index].CitationIds);
+        }
+        Assert.Empty(legacy.CrossApplicationRelationshipPaths);
+    }
+
+    [Fact]
     public void EngineeringFactEvidence_RoundTripsExactValuesLineageAndAuthorization()
     {
         using var exactValueDocument = JsonDocument.Parse("""{"amount":12.50,"currency":"USD"}""");

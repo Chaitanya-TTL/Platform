@@ -33,6 +33,75 @@ namespace Lattice.AI.Runtime.Tests.Application;
 public sealed class ImpactAnswerServiceTests
 {
     [Fact]
+    public async Task AnswerAsync_ComposesValidatedPairContextsWithoutAddingAModelCall()
+    {
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.RelationshipExplanation],
+            [],
+            ["configit", "windchill", "sap"],
+            [],
+            [],
+            false)
+        {
+            RequiresRelationshipTraversal = true
+        };
+        var compiler = new CrossApplicationPathContextCompiler();
+        var fixture = new Fixture(
+            resolution: new EntityResolutionResult(
+                EntityResolutionDisposition.Resolved,
+                new ResolvedEntity("windchill", "Part", "part-1", "Windchill Part PART-1"),
+                ["part-1"],
+                []),
+            contextCompiler: compiler,
+            questionInterpreter: new StubQuestionInterpreter(new QuestionInterpretation(
+                ImpactQuestionType.InvestigationQuestion,
+                "How is Configit related to SAP for Windchill Part PART-1?",
+                "Part",
+                "part-1",
+                null,
+                [])
+            {
+                CandidateApplication = "windchill",
+                RequestedSourceApplications = ["configit", "sap"],
+                WorkloadPlan = workload
+            }),
+            conversationTurnInterpreter: new StubNewQuestionConversationTurnInterpreter(),
+            scopePlanTransform: scope => scope with
+            {
+                WorkloadPlan = workload
+            });
+
+        var answer = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "How is Configit related to SAP for Windchill Part PART-1?"),
+            Authorization(),
+            new RuntimeRequestContext("request-1", "trace-1", null, null),
+            CancellationToken.None);
+
+        Assert.True(
+            answer.Disposition == AnswerDisposition.Answer,
+            $"{answer.Disposition}: {string.Join("; ", answer.Issues.Select(issue => $"{issue.Code}: {issue.Message}"))}");
+        Assert.Single(fixture.Gateway.Requests);
+        var userMessage = Assert.Single(
+            fixture.Gateway.Requests[0].Messages,
+            message => message.Role == "user");
+        Assert.Contains("WC_CONFIGIT_PART_FACT_SCOPE", userMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("WC_SAP_PART_MATERIAL", userMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("configit-citation", userMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("sap-citation", userMessage.Content, StringComparison.Ordinal);
+        Assert.Contains("path through Windchill", fixture.Gateway.Requests[0].Messages[0].Content, StringComparison.OrdinalIgnoreCase);
+        using var requestJson = JsonDocument.Parse(userMessage.Content);
+        var path = Assert.Single(requestJson.RootElement.GetProperty("contextPackage")
+            .GetProperty("crossApplicationRelationshipPaths").EnumerateArray());
+        var steps = path.GetProperty("steps").EnumerateArray().ToArray();
+        Assert.Equal(2, steps.Length);
+        Assert.Equal("part-1", path.GetProperty("windchillEntityId").GetString());
+        Assert.Equal("configit-citation", Assert.Single(
+            steps[0].GetProperty("citationIds").EnumerateArray()).GetString());
+        Assert.Equal("sap-citation", Assert.Single(
+            steps[1].GetProperty("citationIds").EnumerateArray()).GetString());
+    }
+
+    [Fact]
     public async Task AnswerAsync_ReportsExplicitWindchillCodebeamerRoute()
     {
         const string question = "What is the Windchill Part identity and Codebeamer requirement ID and title? RAW-QUESTION-SECRET";
@@ -8514,6 +8583,135 @@ public sealed class ImpactAnswerServiceTests
         Assert.DoesNotContain("private", issue.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    private sealed class CrossApplicationPathContextCompiler : IContextCompiler
+    {
+        private readonly ContextCompiler _inner = new();
+
+        public ContextCompilationResult Compile(ContextCompilationInput input)
+        {
+            var result = _inner.Compile(input);
+            if (result.Package is not { } package)
+                return result;
+
+            var configitMapping = new WindchillConfigitRelationshipMappingEvidence(
+                "configit-map",
+                "WC_CONFIGIT_PART_FACT_SCOPE",
+                "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+                "windchill",
+                "part-1",
+                "configit",
+                "rule-1",
+                "approved-field-wiring",
+                "windchill.part.number",
+                "configit.rule.identity",
+                "PART-1",
+                "RULE-1",
+                ["configit-evidence"],
+                ["configit-evidence"],
+                ["configit-citation"],
+                ["configit-citation"],
+                ["configit-evidence"],
+                ["configit-citation"],
+                "windchill-configit-v1",
+                "resolver-v1")
+            {
+                InvestigationId = package.InvestigationId,
+                SnapshotRevision = 1,
+                SourceVersion = "source-v1",
+                OntologyVersion = "ontology-v1",
+                AuthorizationDecisionId = package.AuthorizationDecisionId,
+                RequestId = input.RequestContext.RequestId,
+                TraceId = input.RequestContext.TraceId
+            };
+            var configitResolution = new WindchillConfigitRelationshipResolutionEvidence(
+                "resolved",
+                ["rule-1"],
+                ["rule-1"],
+                "windchill-configit-v1",
+                "resolver-v1")
+            {
+                InvestigationId = package.InvestigationId,
+                SnapshotRevision = 1,
+                AuthorizationDecisionId = package.AuthorizationDecisionId,
+                RequestId = input.RequestContext.RequestId,
+                TraceId = input.RequestContext.TraceId
+            };
+            var sapMapping = new WindchillSapRelationshipMappingEvidence(
+                "sap-map",
+                "WC_SAP_PART_MATERIAL",
+                "windchill",
+                "part-1",
+                "sap",
+                "material-1",
+                ["sap-evidence"],
+                ["sap-citation"],
+                new EngineeringFactProvenance(
+                    "windchill",
+                    "runtime-test",
+                    "part-1",
+                    "A",
+                    null,
+                    null,
+                    null,
+                    DateTimeOffset.UnixEpoch,
+                    EngineeringFactAuthority.SourceAuthoritative))
+            {
+                InvestigationId = package.InvestigationId,
+                SnapshotRevision = 1,
+                AuthorizationDecisionId = package.AuthorizationDecisionId,
+                RequestId = input.RequestContext.RequestId,
+                TraceId = input.RequestContext.TraceId
+            };
+            var updatedPackage = package with
+            {
+                FactEvidenceSnapshotRevision = 1,
+                Sources = package.Sources.Concat(
+                [
+                    new EvidenceSourceReference(
+                        "configit-evidence", "relationship", "configit", "rule-1",
+                        null, null, null, "configit-provenance", package.AuthorizationDecisionId,
+                        CitationId: "configit-citation", Authority: "source-authoritative", Provider: "configit"),
+                    new EvidenceSourceReference(
+                        "sap-evidence", "relationship", "sap", "material-1",
+                        null, null, null, "sap-provenance", package.AuthorizationDecisionId,
+                        CitationId: "sap-citation", Authority: "source-authoritative", Provider: "sap")
+                ]).ToArray(),
+                WindchillConfigitRelationshipResolution = configitResolution,
+                WindchillConfigitRelationshipMappings = [configitMapping],
+                WindchillConfigitRelationshipContext = new WindchillConfigitRelationshipContextBlock(
+                    "windchill-configit-v1",
+                    configitResolution,
+                    [],
+                    "complete",
+                    [],
+                    [])
+                {
+                    Mappings = [configitMapping]
+                },
+                RelationshipContext = new WindchillSapRelationshipContextBlock(
+                    "windchill-sap-v2",
+                    [
+                        new WindchillSapRelationshipRuleContext(
+                            WindchillSapRelationshipCatalogProvider.GetRequired().Rules
+                                .Single(rule => rule.RuleId == "WC_SAP_PART_MATERIAL"),
+                            "resolved",
+                            [sapMapping],
+                            [])
+                    ])
+            };
+            var plan = result.ApprovedPlan is null
+                ? null
+                : result.ApprovedPlan with
+                {
+                    Ledger = updatedPackage,
+                    Stages = result.ApprovedPlan.Stages
+                        .Select(stage => stage with { Package = updatedPackage })
+                        .ToArray()
+                };
+            return result with { Package = updatedPackage, ApprovedPlan = plan };
+        }
+    }
+
     private sealed class TrackingContextCompiler : IContextCompiler
     {
         private readonly ContextCompiler _inner = new();
@@ -9432,6 +9630,23 @@ public sealed class ImpactAnswerServiceTests
         public QuestionInterpretation Interpret(
             ImpactAnswerRequest request,
             RuntimeRequestContext requestContext) => interpretation;
+    }
+
+    private sealed class StubNewQuestionConversationTurnInterpreter : IConversationTurnInterpreter
+    {
+        public Task<ConversationTurnInterpretation> InterpretAsync(
+            ConversationTurnInput input,
+            RuntimeRequestContext requestContext,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new ConversationTurnInterpretation(
+                ConversationTurnType.NewImpactQuestion,
+                [],
+                [],
+                new ConversationFilterDelta([], [], [], null, null),
+                null,
+                false,
+                [],
+                false));
     }
 
     private sealed class AuthorizationFilteringContextCompiler(string applicationKey) : IContextCompiler

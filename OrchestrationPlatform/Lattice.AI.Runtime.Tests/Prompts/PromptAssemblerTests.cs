@@ -426,6 +426,66 @@ public sealed class PromptAssemblerTests
     }
 
     [Fact]
+    public void AssembleAndReduce_PreserveBothEvidenceBearingCrossApplicationPathSteps()
+    {
+        var path = new CrossApplicationRelationshipPath(
+            "configit",
+            "rule-1",
+            "sap",
+            "material-1",
+            "part-1",
+            [
+                new CrossApplicationRelationshipPathStep(
+                    "WC_CONFIGIT_PART_TO_RULE",
+                    "reverse",
+                    ["configit-evidence"],
+                    ["configit-citation"]),
+                new CrossApplicationRelationshipPathStep(
+                    "WC_SAP_PART_TO_MATERIAL",
+                    "forward",
+                    ["sap-evidence"],
+                    ["sap-citation"])
+            ]);
+        var context = ContextPackage() with { CrossApplicationRelationshipPaths = [path] };
+        var request = new ImpactAnswerRequest("investigation-1", "How is this Configit rule linked to SAP?");
+        var prompt = PromptBundle();
+        var configuration = new ModelConfiguration("model-config", "azure-openai", "gpt", "deployment", 512, 16_384);
+        var assembler = new PromptAssembler();
+        var normal = assembler.Assemble(request, context, prompt, configuration);
+        var reduce = assembler.AssembleReduce(
+            request,
+            context,
+            [],
+            new RelationshipAnswerCoverage([], []),
+            new PromptBundle(
+                "engineering-impact-reduce",
+                "v1",
+                "answer-v2",
+                "Reduce policy.",
+                "Reduce domain guidance.",
+                "Reduce task."),
+            configuration);
+
+        foreach (var modelRequest in new[] { normal, reduce })
+        {
+            var userMessage = Assert.Single(modelRequest.Messages, message => message.Role == "user");
+            Assert.Contains("WC_CONFIGIT_PART_TO_RULE", userMessage.Content, StringComparison.Ordinal);
+            Assert.Contains("WC_SAP_PART_TO_MATERIAL", userMessage.Content, StringComparison.Ordinal);
+            Assert.Contains("configit-citation", userMessage.Content, StringComparison.Ordinal);
+            Assert.Contains("sap-citation", userMessage.Content, StringComparison.Ordinal);
+            Assert.Contains("part-1", userMessage.Content, StringComparison.Ordinal);
+            Assert.Contains(
+                "path through Windchill",
+                modelRequest.Messages[0].Content,
+                StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(
+                "causation",
+                modelRequest.Messages[0].Content,
+                StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void AssembleMap_IncludesRelationshipContextGuidanceForCompactPacks()
     {
         var context = ContextPackage() with { RelationshipContext = RelationshipContextBlock() };

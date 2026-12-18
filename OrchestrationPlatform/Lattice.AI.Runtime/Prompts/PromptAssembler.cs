@@ -87,7 +87,8 @@ public sealed class PromptAssembler : IPromptAssembler
         var instructions = BuildInstructions(
             prompt,
             context.RelationshipContext is not null,
-            context.RelationshipContext?.RelationshipTraversals.Count > 0);
+            context.RelationshipContext?.RelationshipTraversals.Count > 0,
+            context.CrossApplicationRelationshipPaths.Count > 0);
 
         var structuredContext = JsonSerializer.Serialize(
             new
@@ -192,6 +193,7 @@ public sealed class PromptAssembler : IPromptAssembler
                         }
                     }),
                     relationshipContext = context.RelationshipContext,
+                    context.CrossApplicationRelationshipPaths,
                     SourceEvidencePassages = context.SourceEvidencePassages.Select(passage => new
                     {
                         passage.PassageId,
@@ -736,6 +738,7 @@ public sealed class PromptAssembler : IPromptAssembler
             },
             schemaVersion = ledger.SchemaVersion,
             compilerVersion = ledger.CompilerVersion,
+            ledger.CrossApplicationRelationshipPaths,
             relationshipCoverage,
             mapResults
         };
@@ -762,7 +765,8 @@ public sealed class PromptAssembler : IPromptAssembler
             prompt,
             configuration,
             userContext,
-            hasRelationshipContext: reduceRelationshipContext is not null);
+            hasRelationshipContext: reduceRelationshipContext is not null,
+            hasCrossApplicationPaths: ledger.CrossApplicationRelationshipPaths.Count > 0);
     }
 
     public int EstimateFixedPromptTokens(
@@ -871,7 +875,8 @@ public sealed class PromptAssembler : IPromptAssembler
             configuration,
             userContext,
             context.RelationshipContext is not null,
-            includeRelationshipEvidencePolicy);
+            includeRelationshipEvidencePolicy,
+            context.CrossApplicationRelationshipPaths.Count > 0);
 
     private static ModelRequest BuildCompactModelRequest(
         RuntimeRequestContext requestContext,
@@ -880,14 +885,19 @@ public sealed class PromptAssembler : IPromptAssembler
         ModelConfiguration configuration,
         object userContext,
         bool hasRelationshipContext = false,
-        bool includeRelationshipEvidencePolicy = false)
+        bool includeRelationshipEvidencePolicy = false,
+        bool hasCrossApplicationPaths = false)
     {
         var messages = Array.AsReadOnly(
             new[]
             {
                 new ModelMessage(
                     "system",
-                    BuildInstructions(prompt, hasRelationshipContext, includeRelationshipEvidencePolicy)),
+                    BuildInstructions(
+                        prompt,
+                        hasRelationshipContext,
+                        includeRelationshipEvidencePolicy,
+                        hasCrossApplicationPaths)),
                 new ModelMessage("user", JsonSerializer.Serialize(userContext, ContextJsonOptions))
             });
         return new ModelRequest(
@@ -1092,7 +1102,8 @@ public sealed class PromptAssembler : IPromptAssembler
     private static string BuildInstructions(
         PromptBundle prompt,
         bool hasRelationshipContext = false,
-        bool includeRelationshipEvidencePolicy = false)
+        bool includeRelationshipEvidencePolicy = false,
+        bool hasCrossApplicationPaths = false)
     {
         var (authorityHeading, authorityPolicy) = prompt.Id switch
         {
@@ -1144,6 +1155,12 @@ public sealed class PromptAssembler : IPromptAssembler
         {
             instructionSections.Add(
                 $"## Windchill-SAP relationship guidance{Environment.NewLine}{WindchillSapRelationshipPolicy}");
+        }
+        if (hasCrossApplicationPaths)
+        {
+            instructionSections.Add(
+                "## Cross-application path guidance" + Environment.NewLine +
+                "Describe each cross-application connection only as a path through Windchill. Traceability is not proof of direct identity or causation.");
         }
         instructionSections.Add(
             $"## Output schema{Environment.NewLine}Use schema version '{prompt.OutputSchemaVersion}'. {outputSchema}");

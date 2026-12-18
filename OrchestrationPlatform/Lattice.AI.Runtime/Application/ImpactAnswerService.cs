@@ -3937,6 +3937,14 @@ public sealed class ImpactAnswerService(
             };
         }
 
+        var crossApplicationPaths = plannedScope.WorkloadPlan is { } relationshipWorkload
+            ? new CrossApplicationRelationshipPathBuilder().Build(relationshipWorkload, context)
+            : [];
+        if (crossApplicationPaths.Count > 0)
+        {
+            context = context with { CrossApplicationRelationshipPaths = crossApplicationPaths };
+        }
+
         var codebeamerRelationshipExplanation = CreateCodebeamerRelationshipEvidenceExplanation(
             codebeamerRelationshipContext,
             context.EngineeringFacts
@@ -4003,6 +4011,25 @@ public sealed class ImpactAnswerService(
                 {
                     WindchillCodebeamerRelationshipContext = codebeamerRelationshipContext
                 }
+            };
+        }
+        if (context.CrossApplicationRelationshipPaths.Count > 0)
+        {
+            approvedPlan = approvedPlan with
+            {
+                Ledger = approvedPlan.Ledger with
+                {
+                    CrossApplicationRelationshipPaths = context.CrossApplicationRelationshipPaths
+                },
+                Stages = approvedPlan.Stages
+                    .Select(stage => stage with
+                    {
+                        Package = stage.Package with
+                        {
+                            CrossApplicationRelationshipPaths = context.CrossApplicationRelationshipPaths
+                        }
+                    })
+                    .ToArray()
             };
         }
 

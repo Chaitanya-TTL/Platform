@@ -41,6 +41,8 @@ public sealed record ContextPackage(
         Array.Empty<WindchillConfigitRelationshipMappingEvidence>();
     public WindchillConfigitRelationshipResolutionEvidence? WindchillConfigitRelationshipResolution { get; init; }
     public WindchillConfigitRelationshipContextBlock? WindchillConfigitRelationshipContext { get; init; }
+    public IReadOnlyList<CrossApplicationRelationshipPath> CrossApplicationRelationshipPaths { get; init; } =
+        Array.Empty<CrossApplicationRelationshipPath>();
     public SourceEvidenceRetrievalDiagnostics? SourceEvidenceDiagnostics { get; init; }
 }
 
