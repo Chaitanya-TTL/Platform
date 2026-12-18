@@ -30,6 +30,186 @@ public sealed class WindchillConfigitRelationshipContextBuilderTests
         Assert.Equal(
             ["configit-expression", "configit-identity"],
             relationshipContext.Facts.Select(fact => fact.FactId));
+        Assert.Empty(relationshipContext.Mappings);
+    }
+
+    [Fact]
+    public void Build_IncludesVerifiedMappingsAndOnlyRequestedWindchillCounterpartFacts()
+    {
+        var (context, _) = Fixture();
+        var mapping = Mapping("windchill-part-1", "0000003874");
+        var sourceFact = Fact(
+            "windchill-number",
+            "windchill-part-1",
+            "windchill.part.number",
+            "0000003874",
+            EngineeringFactAuthority.SourceAuthoritative,
+            "windchill") with
+        {
+            EvidenceIds = ["windchill-evidence"],
+            CitationIds = ["windchill-citation"]
+        };
+        var unrequestedSourceFact = Fact(
+            "windchill-state",
+            "windchill-part-1",
+            "windchill.part.state",
+            "Released",
+            EngineeringFactAuthority.SourceAuthoritative,
+            "windchill");
+        var verifiedContext = context with
+        {
+            EngineeringFacts =
+            [
+                .. context.EngineeringFacts.Select(fact =>
+                    fact.FactId == "configit-identity"
+                        ? fact with
+                        {
+                            ExactSourceValue = JsonDocument.Parse("\"0000003874\"").RootElement.Clone(),
+                            EvidenceIds = ["configit-evidence"],
+                            CitationIds = ["configit-citation"]
+                        }
+                        : fact.FactId == "windchill-number"
+                            ? sourceFact
+                        : fact),
+                unrequestedSourceFact
+            ],
+            Sources = MappingSources(mapping),
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution =
+                context.WindchillConfigitRelationshipResolution! with
+                {
+                    ResolutionState = "resolved",
+                    TargetEntityIds = ["0000003874"]
+                }
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            [
+                "windchill.part.identity",
+                "windchill.part.number",
+                "configit.rule.identity",
+                "configit.rule.expression"
+            ],
+            ["windchill", "configit"],
+            [],
+            [],
+            false);
+
+        var relationshipContext = Assert.IsType<WindchillConfigitRelationshipContextBlock>(
+            new WindchillConfigitRelationshipContextBuilder().Build(workload, verifiedContext));
+
+        Assert.Equal("resolved", relationshipContext.Resolution.ResolutionState);
+        Assert.Equal([mapping], relationshipContext.Mappings);
+        Assert.Equal(["windchill-number"], relationshipContext.Facts
+            .Where(fact => fact.SourceApplication == "windchill")
+            .Select(fact => fact.FactId));
+        Assert.Contains(relationshipContext.Facts, fact => fact.FactId == "configit-expression");
+        Assert.DoesNotContain(relationshipContext.Facts, fact => fact.FactId == "windchill-state");
+        Assert.Equal(
+            ["configit.rule.expression", "windchill.part.number"],
+            relationshipContext.RequestedFactFieldIds);
+        Assert.Equal(["configit-evidence", "windchill-evidence"], relationshipContext.Mappings
+            .SelectMany(item => item.EvidenceIds).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Build_PreservesEveryMappingWhenResolutionIsAmbiguous()
+    {
+        var (context, _) = Fixture();
+        var firstMapping = Mapping("windchill-part-1", "0000003874");
+        var secondMapping = Mapping("windchill-part-1", "0000003875") with
+        {
+            MappingId = "mapping-2",
+            TargetEvidenceIds = ["configit-evidence-2"],
+            TargetCitationIds = ["configit-citation-2"],
+            EvidenceIds = ["windchill-evidence", "configit-evidence-2"],
+            CitationIds = ["windchill-citation", "configit-citation-2"]
+        };
+        var sourceFact = Fact(
+            "windchill-number",
+            "windchill-part-1",
+            "windchill.part.number",
+            "0000003874",
+            EngineeringFactAuthority.SourceAuthoritative,
+            "windchill") with
+        {
+            EvidenceIds = ["windchill-evidence"],
+            CitationIds = ["windchill-citation"]
+        };
+        var secondConfigitFact = Fact(
+            "configit-expression-2",
+            "0000003875",
+            "configit.rule.expression",
+            "if OTHER then enabled",
+            EngineeringFactAuthority.SourceAuthoritative) with
+        {
+            EvidenceIds = ["configit-expression-evidence-2"],
+            CitationIds = ["configit-expression-citation-2"]
+        };
+        var secondIdentityFact = Fact(
+            "configit-identity-2",
+            "0000003875",
+            "configit.rule.identity",
+            "0000003874",
+            EngineeringFactAuthority.SourceAuthoritative,
+            factRole: EngineeringFactRole.EntityIdentity) with
+        {
+            EvidenceIds = ["configit-evidence-2"],
+            CitationIds = ["configit-citation-2"]
+        };
+        var mappings = new[] { firstMapping, secondMapping };
+        var verifiedContext = context with
+        {
+            EngineeringFacts =
+            [
+                .. context.EngineeringFacts.Select(fact =>
+                    fact.FactId == "configit-identity"
+                        ? fact with
+                        {
+                            ExactSourceValue = JsonDocument.Parse("\"0000003874\"").RootElement.Clone(),
+                            EvidenceIds = ["configit-evidence"],
+                            CitationIds = ["configit-citation"]
+                        }
+                        : fact.FactId == "windchill-number"
+                            ? sourceFact
+                        : fact),
+                secondIdentityFact,
+                secondConfigitFact
+            ],
+            Sources = [.. MappingSources(firstMapping), .. MappingSources(secondMapping)],
+            WindchillConfigitRelationshipMappings = mappings,
+            WindchillConfigitRelationshipResolution =
+                context.WindchillConfigitRelationshipResolution! with
+                {
+                    ResolutionState = "ambiguous",
+                    TargetEntityIds = ["0000003874", "0000003875"],
+                    CandidateEntityIds = ["0000003874", "0000003875"]
+                }
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            [
+                "windchill.part.identity",
+                "windchill.part.number",
+                "configit.rule.identity",
+                "configit.rule.expression"
+            ],
+            ["windchill", "configit"],
+            [],
+            [],
+            false);
+
+        var relationshipContext = Assert.IsType<WindchillConfigitRelationshipContextBlock>(
+            new WindchillConfigitRelationshipContextBuilder().Build(workload, verifiedContext));
+
+        Assert.Equal("ambiguous", relationshipContext.Resolution.ResolutionState);
+        Assert.Equal(["mapping-1", "mapping-2"], relationshipContext.Mappings
+            .Select(mapping => mapping.MappingId));
+        Assert.Equal(
+            ["0000003874", "0000003875"],
+            relationshipContext.Mappings.Select(mapping => mapping.TargetEntityId));
+        Assert.Contains(relationshipContext.Facts, fact => fact.FactId == "windchill-number");
+        Assert.Contains(relationshipContext.Facts, fact => fact.FactId == "configit-expression-2");
     }
 
     [Fact]
@@ -137,6 +317,55 @@ public sealed class WindchillConfigitRelationshipContextBuilderTests
 
         return (context, workload);
     }
+
+    private static WindchillConfigitRelationshipMappingEvidence Mapping(
+        string sourceEntityId,
+        string targetEntityId) =>
+        new(
+            "mapping-1",
+            "WC_CONFIGIT_PART_FACT_SCOPE",
+            "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+            "windchill",
+            sourceEntityId,
+            "configit",
+            targetEntityId,
+            "trimmed-exact",
+            "windchill.part.number",
+            "configit.rule.identity",
+            "0000003874",
+            "0000003874",
+            ["windchill-evidence"],
+            ["configit-evidence"],
+            ["windchill-citation"],
+            ["configit-citation"],
+            ["windchill-evidence", "configit-evidence"],
+            ["windchill-citation", "configit-citation"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1")
+        {
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            SourceVersion = "source-v1",
+            OntologyVersion = "ontology-v1",
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
+
+    private static IReadOnlyList<EvidenceSourceReference> MappingSources(
+        WindchillConfigitRelationshipMappingEvidence mapping) =>
+        mapping.EvidenceIds.Select((evidenceId, index) =>
+            new EvidenceSourceReference(
+                evidenceId,
+                "relationship-mapping",
+                "windchill-configit",
+                mapping.MappingId,
+                null,
+                null,
+                null,
+                "mapping-provenance",
+                "decision-1",
+                mapping.CitationIds[index])).ToArray();
 
     private static EngineeringFactEvidence Fact(
         string factId,

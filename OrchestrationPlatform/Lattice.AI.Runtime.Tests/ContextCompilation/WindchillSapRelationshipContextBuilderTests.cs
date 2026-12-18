@@ -104,6 +104,44 @@ public sealed class WindchillSapRelationshipContextBuilderTests
     }
 
     [Fact]
+    public void Build_PreservesCanonicalMappingsAndRequestedWindchillFactsForTargetRootedQueries()
+    {
+        var mapping = Mapping("mapping-1", "material-1", "mapping-evidence-1", "mapping-citation-1") with
+        {
+            RuleId = "WC_SAP_PART_MATERIAL",
+            SourceEvidenceIds = ["windchill-evidence"],
+            TargetEvidenceIds = ["sap-evidence"],
+            SourceCitationIds = ["windchill-citation"],
+            TargetCitationIds = ["sap-citation"],
+            EvidenceIds = ["windchill-evidence", "sap-evidence"],
+            CitationIds = ["windchill-citation", "sap-citation"]
+        };
+        var windchillFact = Fact("Windchill", "part-1", "windchill.part.number", "windchill-number");
+        var unrequestedFact = Fact("Windchill", "part-1", "windchill.part.state", "windchill-state");
+        var context = Context(
+            [windchillFact, unrequestedFact],
+            [mapping]);
+        var workload = Workload(
+            ["SAP", "Windchill"],
+            ["sap.material.material-number", "windchill.part.number"]);
+
+        var relationshipContext = Assert.IsType<WindchillSapRelationshipContextBlock>(
+            new WindchillSapRelationshipContextBuilder().Build(workload, context));
+        var rule = Assert.Single(
+            relationshipContext.Rules,
+            candidate => candidate.Rule.RuleId == "WC_SAP_PART_MATERIAL");
+        var returnedMapping = Assert.Single(rule.Mappings);
+
+        Assert.Equal("resolved", rule.ResolutionStatus);
+        Assert.Equal(("Windchill", "part-1", "SAP", "material-1"),
+            (returnedMapping.SourceApplication, returnedMapping.SourceEntityId,
+                returnedMapping.TargetApplication, returnedMapping.TargetEntityId));
+        Assert.Equal(["windchill-evidence"], returnedMapping.SourceEvidenceIds);
+        Assert.Equal(["sap-evidence"], returnedMapping.TargetEvidenceIds);
+        Assert.Equal(["windchill-number"], rule.Facts.Select(fact => fact.FactId));
+    }
+
+    [Fact]
     public void Build_PreservesTraversalBindingAndOnlyRequestedSapFactsPerTarget()
     {
         var requested = Fact("SAP", "stock-metric-1", "sap.stock.blocked", "blocked-1");

@@ -35,6 +35,102 @@ public sealed class WindchillCodebeamerRelationshipContextBuilderTests
     }
 
     [Fact]
+    public void Build_IncludesVerifiedMappingsAndRequestedWindchillFactsForTargetRootedQueries()
+    {
+        var (context, _) = Fixture();
+        var sourceFact = Fact(
+            "windchill-number",
+            "part-1",
+            "windchill.part.number",
+            "REQ-123",
+            "windchill") with
+        {
+            EvidenceIds = ["windchill-evidence"],
+            CitationIds = ["windchill-citation"]
+        };
+        var targetIdentityFact = Fact(
+            "cb-native-id-123",
+            "REQ-123",
+            "requirement.native-id",
+            "REQ-123") with
+        {
+            EvidenceIds = ["codebeamer-evidence"],
+            CitationIds = ["codebeamer-citation"]
+        };
+        var firstMapping = Mapping("part-1", "REQ-123");
+        var secondMapping = Mapping("part-1", "REQ-456") with
+        {
+            MappingId = "mapping-2",
+            TargetValue = "REQ-123",
+            TargetEvidenceIds = ["codebeamer-evidence-2"],
+            TargetCitationIds = ["codebeamer-citation-2"],
+            EvidenceIds = ["windchill-evidence", "codebeamer-evidence-2"],
+            CitationIds = ["windchill-citation", "codebeamer-citation-2"]
+        };
+        var targetIdentityFact2 = Fact(
+            "cb-native-id-456",
+            "REQ-456",
+            "requirement.native-id",
+            "REQ-123") with
+        {
+            EvidenceIds = ["codebeamer-evidence-2"],
+            CitationIds = ["codebeamer-citation-2"]
+        };
+        var mappings = new[] { firstMapping, secondMapping };
+        var verifiedContext = context with
+        {
+            FactEvidenceSnapshotRevision = 1,
+            EngineeringFacts =
+            [
+                .. context.EngineeringFacts,
+                sourceFact,
+                Fact(
+                    "windchill-state",
+                    "part-1",
+                    "windchill.part.state",
+                    "Released",
+                    "windchill"),
+                targetIdentityFact,
+                targetIdentityFact2
+            ],
+            Sources = [.. MappingSources(firstMapping), .. MappingSources(secondMapping)],
+            WindchillCodebeamerRelationshipMappings = mappings,
+            WindchillCodebeamerRelationshipResolution =
+                context.WindchillCodebeamerRelationshipResolution! with
+                {
+                    ResolutionState = "ambiguous",
+                    TargetEntityIds = ["REQ-123", "REQ-456"],
+                    CandidateEntityIds = ["REQ-123", "REQ-456"]
+                }
+        };
+        var workload = new QuestionWorkloadPlan(
+            [QuestionWorkloadCategory.ExactStructuredFact],
+            [.. RelationshipFieldIds, "windchill.part.number"],
+            ["windchill", "codebeamer"],
+            [],
+            [],
+            false);
+
+        var relationshipContext = Assert.IsType<WindchillCodebeamerRelationshipContextBlock>(
+            new WindchillCodebeamerRelationshipContextBuilder().Build(workload, verifiedContext));
+
+        Assert.Equal("ambiguous", relationshipContext.Resolution.ResolutionState);
+        Assert.Equal(["mapping-1", "mapping-2"], relationshipContext.Mappings
+            .Select(mapping => mapping.MappingId));
+        Assert.Contains(relationshipContext.Facts, fact => fact.FactId == "windchill-number");
+        Assert.Contains(relationshipContext.Facts, fact => fact.FactId == "cb-title-123");
+        Assert.DoesNotContain(relationshipContext.Facts, fact => fact.FactId == "windchill-state");
+        var returnedMapping = Assert.Single(
+            relationshipContext.Mappings,
+            mapping => mapping.TargetEntityId == "REQ-123");
+        Assert.Equal(("windchill", "part-1", "codebeamer", "REQ-123"),
+            (returnedMapping.SourceApplication, returnedMapping.SourceEntityId,
+                returnedMapping.TargetApplication, returnedMapping.TargetEntityId));
+        Assert.Equal(["windchill-evidence"], returnedMapping.SourceEvidenceIds);
+        Assert.Equal(["codebeamer-evidence"], returnedMapping.TargetEvidenceIds);
+    }
+
+    [Fact]
     public void Build_ExcludesFactsOutsideAssumedCandidateSetAndNonAuthoritativeFacts()
     {
         var (context, workload) = Fixture();
@@ -128,6 +224,7 @@ public sealed class WindchillCodebeamerRelationshipContextBuilderTests
             [],
             [])
         {
+            FactEvidenceSnapshotRevision = 1,
             EngineeringFacts = facts,
             WindchillCodebeamerRelationshipMappings = [],
             WindchillCodebeamerRelationshipResolution = resolution
@@ -143,13 +240,64 @@ public sealed class WindchillCodebeamerRelationshipContextBuilderTests
         return (context, workload);
     }
 
+    private static WindchillCodebeamerRelationshipMappingEvidence Mapping(
+        string sourceEntityId,
+        string targetEntityId) =>
+        new(
+            "mapping-1",
+            "WC_CODEBEAMER_PART_REQUIREMENT",
+            "ENGINEERING_PART_GOVERNED_BY_REQUIREMENT",
+            "windchill",
+            sourceEntityId,
+            "codebeamer",
+            targetEntityId,
+            "trimmed-exact",
+            "windchill.part.number",
+            "requirement.native-id",
+            "REQ-123",
+            "REQ-123",
+            ["windchill-evidence"],
+            ["codebeamer-evidence"],
+            ["windchill-citation"],
+            ["codebeamer-citation"],
+            ["windchill-evidence", "codebeamer-evidence"],
+            ["windchill-citation", "codebeamer-citation"],
+            "windchill-codebeamer-v2",
+            "windchill-codebeamer-relationship-resolver-v2")
+        {
+            InvestigationId = "investigation-1",
+            SnapshotRevision = 1,
+            SourceVersion = "source-v1",
+            OntologyVersion = "ontology-v1",
+            AuthorizationDecisionId = "decision-1",
+            RequestId = "request-1",
+            TraceId = "trace-1"
+        };
+
+    private static IReadOnlyList<EvidenceSourceReference> MappingSources(
+        WindchillCodebeamerRelationshipMappingEvidence mapping) =>
+        mapping.EvidenceIds.Select((evidenceId, index) =>
+            new EvidenceSourceReference(
+                evidenceId,
+                "relationship-mapping",
+                "windchill-codebeamer",
+                mapping.MappingId,
+                null,
+                null,
+                null,
+                "mapping-provenance",
+                "decision-1",
+                mapping.CitationIds[index])).ToArray();
+
     private static EngineeringFactEvidence Fact(
         string factId,
         string entityId,
         string fieldId,
-        string value) =>
+        string value,
+        string source = "codebeamer") =>
         new(
-            "1.0", factId, "investigation-1", 1, "codebeamer", entityId, "requirement",
+            "1.0", factId, "investigation-1", 1, source, entityId,
+            source == "codebeamer" ? "requirement" : "part",
             fieldId, fieldId, fieldId, EngineeringFactRole.EntityAttribute,
             JsonDocument.Parse(JsonSerializer.Serialize(value)).RootElement.Clone(),
             EngineeringFactValueType.Text, EngineeringFactValueType.Text, null, null, null, null, null, [],
@@ -157,7 +305,7 @@ public sealed class WindchillCodebeamerRelationshipContextBuilderTests
             EngineeringFactFreshness.Current, EngineeringFactCompleteness.Complete,
             EngineeringFactDerivationStatus.Raw, null, [], [$"evidence:{factId}"], [$"citation:{factId}"], true,
             EngineeringFactAuthority.SourceAuthoritative,
-            new EngineeringFactProvenance("codebeamer", "codebeamer-provider", factId, "A",
+            new EngineeringFactProvenance(source, $"{source}-provider", factId, "A",
                 "execution-1", factId, null, DateTimeOffset.Parse("2026-11-18T10:00:00Z"),
                 EngineeringFactAuthority.SourceAuthoritative),
             "decision-1");

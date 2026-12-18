@@ -261,6 +261,130 @@ public sealed class ApplicationAnswerPackBuilderTests
     }
 
     [Fact]
+    public void Build_CarriesVerifiedConfigitMappingsAndOnlyTheirRequestedWindchillFacts()
+    {
+        var windchillFact = Fact(
+            "windchill-requested",
+            "Windchill",
+            ["windchill-fact-evidence"],
+            ["windchill-fact-citation"],
+            "\"PART-1\"") with
+        {
+            SourceEntityId = "windchill-part-1",
+            FieldId = "windchill.part.number"
+        };
+        var unrequestedWindchillFact = Fact(
+            "windchill-unrequested",
+            "Windchill",
+            ["windchill-unrequested-evidence"],
+            ["windchill-unrequested-citation"],
+            "\"Released\"") with
+        {
+            SourceEntityId = "windchill-part-1",
+            FieldId = "windchill.part.state"
+        };
+        var configitFact = Fact(
+            "configit-expression",
+            "Configit",
+            ["configit-fact-evidence"],
+            ["configit-fact-citation"],
+            "\"A && B\"") with
+        {
+            SourceEntityId = "configit-rule-1",
+            FieldId = "configit.rule.expression"
+        };
+        var mapping = new WindchillConfigitRelationshipMappingEvidence(
+            "mapping-1",
+            "WC_CONFIGIT_PART_FACT_SCOPE",
+            "ENGINEERING_PART_CONFIGURED_BY_WORK_ITEM",
+            "windchill",
+            "windchill-part-1",
+            "configit",
+            "configit-rule-1",
+            "trimmed-exact",
+            "windchill.part.number",
+            "configit.rule.identity",
+            "PART-1",
+            "PART-1",
+            ["windchill-mapping-evidence"],
+            ["configit-mapping-evidence"],
+            ["windchill-mapping-citation"],
+            ["configit-mapping-citation"],
+            ["windchill-mapping-evidence", "configit-mapping-evidence"],
+            ["windchill-mapping-citation", "configit-mapping-citation"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1");
+        var resolution = new WindchillConfigitRelationshipResolutionEvidence(
+            "resolved",
+            ["configit-rule-1"],
+            ["configit-rule-1"],
+            "windchill-configit-v1",
+            "windchill-configit-relationship-resolver-v1");
+        var relationshipContext = new WindchillConfigitRelationshipContextBlock(
+            "windchill-configit-v1",
+            resolution,
+            [windchillFact, configitFact],
+            "complete",
+            ["windchill.part.number", "configit.rule.expression"],
+            [])
+        {
+            Mappings = [mapping]
+        };
+        var ledger = Ledger(
+            facts: [windchillFact, unrequestedWindchillFact, configitFact],
+            passages:
+            [
+                Passage("windchill-mapping-passage", "Windchill-Configit") with
+                {
+                    EvidenceIds = ["windchill-mapping-evidence"],
+                    CitationIds = ["windchill-mapping-citation"]
+                }
+            ],
+            sources: [
+                Source("windchill-fact-evidence", "Windchill"),
+                Source("windchill-unrequested-evidence", "Windchill"),
+                Source("configit-fact-evidence", "Configit"),
+                Source("windchill-mapping-evidence", "Windchill-Configit") with
+                {
+                    CitationId = "windchill-mapping-citation"
+                },
+                Source("configit-mapping-evidence", "Windchill-Configit") with
+                {
+                    CitationId = "configit-mapping-citation"
+                }
+            ]) with
+        {
+            WindchillConfigitRelationshipMappings = [mapping],
+            WindchillConfigitRelationshipResolution = resolution,
+            WindchillConfigitRelationshipContext = relationshipContext
+        };
+
+        var relationshipPack = Assert.Single(
+            new ApplicationAnswerPackBuilder().Build(ledger),
+            pack => pack.ApplicationKey == ApplicationAnswerPackBuilder.CrossApplicationKey);
+
+        Assert.Equal([mapping], relationshipPack.Package.WindchillConfigitRelationshipMappings);
+        Assert.Equal([mapping], relationshipPack.Package.WindchillConfigitRelationshipContext!.Mappings);
+        Assert.Contains(
+            relationshipPack.Package.EngineeringFacts,
+            fact => fact.FactId == "windchill-requested");
+        Assert.DoesNotContain(
+            relationshipPack.Package.EngineeringFacts,
+            fact => fact.FactId == "windchill-unrequested");
+        Assert.Contains(
+            relationshipPack.Package.Sources,
+            source => source.EvidenceId == "windchill-mapping-evidence" &&
+                      source.CitationId == "windchill-mapping-citation");
+        Assert.Contains(
+            relationshipPack.Package.Sources,
+            source => source.EvidenceId == "configit-mapping-evidence" &&
+                      source.CitationId == "configit-mapping-citation");
+        Assert.Contains(
+            relationshipPack.Package.SourceEvidencePassages,
+            passage => passage.PassageId == "windchill-mapping-passage");
+    }
+
+    [Fact]
     public void Partition_RepeatsRelationshipRulesAndRetainsFactOrderAcrossPartitions()
     {
         var facts = new[]

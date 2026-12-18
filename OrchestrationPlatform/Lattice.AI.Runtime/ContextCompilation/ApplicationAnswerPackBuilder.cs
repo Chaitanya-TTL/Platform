@@ -246,13 +246,23 @@ public sealed class ApplicationAnswerPackBuilder
                 bucket.CandidateIds.Add($"fact:{fact.FactId}");
             }
 
-            var windchillFacts = ledger.EngineeringFacts
-                .Where(fact => string.Equals(
-                    fact.SourceApplication,
-                    "windchill",
-                    StringComparison.OrdinalIgnoreCase))
+            var hasVerifiedRelationship = configitContext.Resolution.ResolutionState is "resolved" or "ambiguous";
+            var windchillFacts = (hasVerifiedRelationship
+                    ? relationshipFacts.Where(fact => string.Equals(
+                        fact.SourceApplication,
+                        "windchill",
+                        StringComparison.OrdinalIgnoreCase))
+                    : ledger.EngineeringFacts.Where(fact => string.Equals(
+                        fact.SourceApplication,
+                        "windchill",
+                        StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(fact => fact.FactId, StringComparer.Ordinal)
                 .ToArray();
+
+            bucket.RelationshipEvidenceIds.UnionWith(
+                configitContext.Mappings.SelectMany(mapping => mapping.EvidenceIds));
+            bucket.RelationshipCitationIds.UnionWith(
+                configitContext.Mappings.SelectMany(mapping => mapping.CitationIds));
             foreach (var fact in windchillFacts)
             {
                 if (!bucket.Facts.Any(candidate => candidate.FactId == fact.FactId))
@@ -269,8 +279,12 @@ public sealed class ApplicationAnswerPackBuilder
                 .SelectMany(fact => fact.CitationIds)
                 .ToHashSet(StringComparer.Ordinal);
             foreach (var passage in ledger.SourceEvidencePassages.Where(passage =>
-                         passage.EvidenceIds.Any(selectedFactEvidenceIds.Contains) ||
-                         passage.CitationIds.Any(selectedFactCitationIds.Contains)))
+                         passage.EvidenceIds.Any(id =>
+                             bucket.RelationshipEvidenceIds.Contains(id) ||
+                             selectedFactEvidenceIds.Contains(id)) ||
+                         passage.CitationIds.Any(id =>
+                             bucket.RelationshipCitationIds.Contains(id) ||
+                             selectedFactCitationIds.Contains(id))))
             {
                 if (!bucket.Passages.Any(candidate => candidate.PassageId == passage.PassageId))
                     bucket.Passages.Add(passage);
@@ -340,6 +354,10 @@ public sealed class ApplicationAnswerPackBuilder
                         ledger.WindchillCodebeamerRelationshipContext is { } selectedCodebeamerContext
                         ? selectedCodebeamerContext.Mappings
                         : Array.Empty<WindchillCodebeamerRelationshipMappingEvidence>(),
+                    WindchillConfigitRelationshipMappings = key == CrossApplicationKey &&
+                        ledger.WindchillConfigitRelationshipContext is { } selectedConfigitContext
+                        ? selectedConfigitContext.Mappings
+                        : Array.Empty<WindchillConfigitRelationshipMappingEvidence>(),
                     WindchillCodebeamerRelationshipResolution = key == CrossApplicationKey
                         ? ledger.WindchillCodebeamerRelationshipResolution
                         : null,
