@@ -1381,7 +1381,10 @@ public sealed class ImpactAnswerServiceTests
             modelContentFactory: CreateStageAnswer);
 
         var result = await fixture.Service.AnswerAsync(
-            Request(),
+            Request() with
+            {
+                PreviousResponseId = "resp_previous"
+            },
             Authorization(),
             RequestContext(),
             CancellationToken.None);
@@ -1389,6 +1392,14 @@ public sealed class ImpactAnswerServiceTests
         var plan = Assert.IsType<ApprovedContextPlan>(compiler.LastResult?.ApprovedPlan);
         Assert.True(plan.Stages.Count > 1);
         Assert.Equal(plan.Stages.Count, fixture.Gateway.CallCount);
+        Assert.Null(result.ProviderResponseId);
+        Assert.All(
+            fixture.Gateway.Requests,
+            request =>
+            {
+                if (request.PromptBundleId != "engineering-request-brief")
+                    Assert.Null(request.PreviousResponseId);
+            });
         Assert.Equal(30, result.Impacts.Count);
         Assert.Equal(30, result.Sources.Count);
         Assert.Equal(
@@ -6991,6 +7002,7 @@ public sealed class ImpactAnswerServiceTests
         Assert.DoesNotContain("Historical Impact", result.Summary);
         Assert.DoesNotContain("Impact Interpretation", result.Summary);
         Assert.Contains("wc-sap-narration-unavailable", result.IssueCodes);
+        Assert.Null(result.ProviderResponseId);
         var narrationIssue = Assert.Single(
             result.Issues,
             issue => issue.Code == "wc-sap-narration-unavailable");
@@ -7521,6 +7533,7 @@ public sealed class ImpactAnswerServiceTests
 
         Assert.Equal(AnswerDisposition.Answer, result.Disposition);
         Assert.Contains("Bounded SAP entity inventory for MAT7893", result.Summary);
+        Assert.Null(result.ProviderResponseId);
         Assert.Contains("Material: 1", result.Summary);
         Assert.Contains("Stock Metrics: 9", result.Summary);
         Assert.Contains("History Metrics: 9", result.Summary);
