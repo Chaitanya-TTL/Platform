@@ -1532,11 +1532,60 @@ export function buildInvestigationContext(
     .flatMap((key) => guidanceByPair.has(key) ? [guidanceByPair.get(key)!] : []);
   const allRelationshipPaths = canonical?.knowledgeGraph?.relationshipPaths ?? [];
   const allImpactPaths = canonical?.knowledgeGraph?.impactPaths ?? [];
-  const pathPool = questionIntent === "impact" || questionIntent === "dependency"
-    ? allImpactPaths
+  const crossApplicationPairNames = ["sap", "configit", "codebeamer"] as const;
+  const mentionedCrossApplicationNames = crossApplicationPairNames.filter((application) =>
+    new RegExp(`\\b${application}\\b`, "i").test(message),
+  );
+  const exactIdentifierApplications = exactIdentifierCandidates.flatMap((candidate) =>
+    candidate.entity.source &&
+      crossApplicationPairNames.includes(candidate.entity.source.toLowerCase() as typeof crossApplicationPairNames[number])
+      ? [candidate.entity.source.toLowerCase()]
+      : [],
+  );
+  const requestedCrossApplicationNames = [...new Set([
+    ...mentionedCrossApplicationNames,
+    ...exactIdentifierApplications,
+  ])].sort();
+  const isSupportedCrossApplicationPathRequest =
+    /\b(connect(?:ed|ion)?|relationship|related|trace(?:ability)?|link(?:ed|age)?|path)\b/i.test(message) &&
+    requestedCrossApplicationNames.length === 2 &&
+    (requestedCrossApplicationNames[0] === "configit" && requestedCrossApplicationNames[1] === "sap" ||
+      requestedCrossApplicationNames[0] === "codebeamer" && requestedCrossApplicationNames[1] === "configit" ||
+      requestedCrossApplicationNames[0] === "codebeamer" && requestedCrossApplicationNames[1] === "sap");
+  const exactPathEndpointIds = new Set(exactIdentifierCandidates.map((candidate) => candidate.entity.entityId));
+  const eligibleRelationshipPaths = isSupportedCrossApplicationPathRequest
+    ? allRelationshipPaths.filter((path) => {
+        if (path.relationshipIds.length === 1) return true;
+        if (path.relationshipIds.length !== 2 ||
+            path.steps.length !== 2 ||
+            path.steps[0].fromEntityId !== path.sourceEntityId ||
+            path.steps[0].toEntityId !== path.steps[1].fromEntityId ||
+            path.steps[1].toEntityId !== path.targetEntityId) {
+          return false;
+        }
+        const source = entityById.get(path.sourceEntityId);
+        const intermediate = entityById.get(path.steps[0].toEntityId);
+        const target = entityById.get(path.targetEntityId);
+        if (!source?.source || intermediate?.source?.toLowerCase() !== "windchill" || !target?.source) {
+          return false;
+        }
+        const endpointApplications = [source.source.toLowerCase(), target.source.toLowerCase()].sort();
+        if (endpointApplications[0] !== requestedCrossApplicationNames[0] ||
+            endpointApplications[1] !== requestedCrossApplicationNames[1]) {
+          return false;
+        }
+        return exactPathEndpointIds.size === 0 ||
+          exactPathEndpointIds.has(path.sourceEntityId) ||
+          exactPathEndpointIds.has(path.targetEntityId);
+      })
     : allRelationshipPaths;
+  const pathPool = isSupportedCrossApplicationPathRequest
+    ? eligibleRelationshipPaths
+    : questionIntent === "impact" || questionIntent === "dependency"
+      ? allImpactPaths
+      : eligibleRelationshipPaths;
   const relevantPathCandidates = pathPool;
-  const relevantImpactPathCandidates = allImpactPaths;
+  const relevantImpactPathCandidates = isSupportedCrossApplicationPathRequest ? [] : allImpactPaths;
   const allEvidenceById = new Map(allEvidence.map((item) => [item.evidenceId, item]));
   const allRelationshipContexts = scoredRelationships.flatMap(({ relation }) => {
     const normalized = normalizedRelationship(

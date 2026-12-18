@@ -27,6 +27,40 @@ describe("Sprint 1A.5 impact path generation", () => {
     )).toBe(false);
   });
 
+  it("builds every supported partner path in both directions through Windchill", () => {
+    const graph = buildSprint1A5GoldenInvestigation().knowledgeGraph;
+    const pairs = [
+      ["sap:material", "configit:model"],
+      ["sap:material", "cb:req"],
+      ["configit:model", "cb:req"],
+    ] as const;
+
+    for (const [left, right] of pairs) {
+      for (const [sourceEntityId, targetEntityId] of [[left, right], [right, left]]) {
+        const path = graph?.relationshipPaths.find((candidate) =>
+          candidate.sourceEntityId === sourceEntityId &&
+          candidate.targetEntityId === targetEntityId &&
+          candidate.relationshipIds.length === 2,
+        );
+        expect(path).toBeDefined();
+        expect(path?.steps).toHaveLength(2);
+        const intermediate = graph?.entities.find((entity) =>
+          entity.id === path?.steps[0].toEntityId,
+        );
+        expect(intermediate?.application).toBe("windchill");
+        expect(path?.steps[1].fromEntityId).toBe(intermediate?.id);
+        expect(path?.relationshipIds.every((relationshipId) =>
+          graph?.resolvedRelationships.find((relationship) => relationship.id === relationshipId)
+            ?.evidence.some((evidence) => evidence.mappingId?.startsWith("MAP-WC-"),
+          ),
+        )).toBe(true);
+        expect(path?.citationIds.filter((citationId) =>
+          citationId.startsWith("cite:evidence:"),
+        ).length).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+
   it("does not build the two-edge path when its Codebeamer edge is missing", () => {
     const governed = enrichInvestigationWithValidatedRelationships(investigation, {
       mappings: mappings.filter((mapping) => mapping.mappingId !== "MAP-WC-CB-001"),

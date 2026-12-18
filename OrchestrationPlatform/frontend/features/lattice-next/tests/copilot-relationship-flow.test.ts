@@ -19,6 +19,10 @@ import {
   engineeringPromptPayload,
   ensureEngineeringAnswerCoverage,
 } from "../copilot/context-builder";
+import {
+  buildSprint1A5GoldenInvestigation,
+  buildSprint1A5Snapshot,
+} from "./sprint-1a5-fixture-support";
 
 const entity: CopilotEntityContext & { importance: ReasoningPackage["primaryEntities"][number]["importance"] } = {
   entityId: "windchill:part:100",
@@ -368,6 +372,71 @@ describe("Copilot relationship flow", () => {
       item.targetEntityId === "sap:material",
     )).toBe(true);
     expect(packet.relationships.some((item) => item.sourceEntityId === "wc:part" && item.targetEntityId === "sap:material")).toBe(true);
+  });
+
+  it("keeps complete Windchill-mediated two-edge paths and the existing one-hop paths", () => {
+    const canonical = buildSprint1A5GoldenInvestigation();
+    const snapshot = buildSprint1A5Snapshot(canonical);
+    const graph = canonical.knowledgeGraph;
+    if (!graph) throw new Error("Fixture requires a canonical relationship graph.");
+    const completePath = graph.relationshipPaths.find((path) =>
+      path.sourceEntityId === "configit:model" &&
+      path.targetEntityId === "cb:req" &&
+      path.relationshipIds.length === 2,
+    );
+    const oneHopPath = graph.relationshipPaths.find((path) => path.relationshipIds.length === 1);
+    if (!completePath || !oneHopPath) throw new Error("Fixture requires composed and one-hop paths.");
+    const invalidPaths = [
+      {
+        ...completePath,
+        id: "fixture:path:non-windchill-intermediate",
+        steps: [
+          { ...completePath.steps[0], toEntityId: "sap:material" },
+          { ...completePath.steps[1], fromEntityId: "sap:material" },
+        ],
+      },
+      {
+        ...completePath,
+        id: "fixture:path:mismatched-anchor",
+        steps: [
+          completePath.steps[0],
+          { ...completePath.steps[1], fromEntityId: "windchill:other-part" },
+        ],
+      },
+      {
+        ...completePath,
+        id: "fixture:path:three-edges",
+        relationshipIds: [...completePath.relationshipIds, "fixture:third-edge"],
+        steps: [
+          ...completePath.steps,
+          {
+            ...completePath.steps[1],
+            relationshipId: "fixture:third-edge",
+            fromEntityId: completePath.steps[1].toEntityId,
+            toEntityId: "sap:material",
+          },
+        ],
+      },
+    ];
+    const packet = buildInvestigationContext({
+      ...snapshot,
+      canonical: {
+        ...snapshot.canonical!,
+        value: {
+          ...canonical,
+          knowledgeGraph: {
+            ...graph,
+            relationshipPaths: [...graph.relationshipPaths, ...invalidPaths],
+          },
+        },
+      },
+    }, "How are Configit and Codebeamer connected?");
+
+    expect(packet.relationshipPaths.map((path) => path.id)).toContain(completePath.id);
+    expect(packet.relationshipPaths.map((path) => path.id)).toContain(oneHopPath.id);
+    expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:non-windchill-intermediate");
+    expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:mismatched-anchor");
+    expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:three-edges");
   });
 
   it("retains relationship and impact artifacts in the brief, prompt, and validated answer", () => {
