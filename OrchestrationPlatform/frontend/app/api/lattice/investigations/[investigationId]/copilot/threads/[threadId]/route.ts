@@ -12,6 +12,7 @@ function clientThread(thread: Awaited<ReturnType<typeof store.loadThread>>) {
   if (!thread) return undefined;
   const visibleThread = { ...thread };
   delete visibleThread.conversationState;
+  delete visibleThread.providerResponseId;
   return visibleThread;
 }
 

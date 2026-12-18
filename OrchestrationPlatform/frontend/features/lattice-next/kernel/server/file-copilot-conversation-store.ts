@@ -268,6 +268,7 @@ export class FileCopilotConversationStore implements CopilotConversationStore {
     userMessage: string,
     assistantTurn: Omit<CopilotAssistantMessage, "role">,
     nextConversationState?: ConversationState | null,
+    nextProviderResponseId?: string | null,
   ): Promise<CopilotConversationThread> {
     const filePath = this.threadPath(investigationId, threadId);
     const key = `${investigationId}:${threadId}`;
@@ -302,6 +303,11 @@ export class FileCopilotConversationStore implements CopilotConversationStore {
         threadRevision: thread.threadRevision + 1,
         updatedAt: at,
         messages,
+        ...(nextProviderResponseId === undefined
+          ? {}
+          : nextProviderResponseId === null
+            ? { providerResponseId: undefined }
+            : { providerResponseId: nextProviderResponseId }),
         ...(safeConversationState === null
           ? { conversationState: undefined }
           : safeConversationState

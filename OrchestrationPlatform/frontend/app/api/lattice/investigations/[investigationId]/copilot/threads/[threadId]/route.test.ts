@@ -26,6 +26,18 @@ describe("copilot thread read route", () => {
     expect(conversationStore.loadThread).toHaveBeenCalledWith("investigation-1", "thread-1");
   });
 
+  it("omits private provider response IDs from browser-facing thread data", async () => {
+    conversationStore.loadThread.mockResolvedValue({
+      investigationId: "investigation-1",
+      threadId: "thread-1",
+      providerResponseId: "resp-private",
+      messages: [],
+    });
+    const response = await GET(new Request("http://localhost/api/lattice/investigations/investigation-1/copilot/threads/thread-1"), context);
+    const body = await response.json();
+    expect(body.thread).not.toHaveProperty("providerResponseId");
+  });
+
   it("returns not found when a thread is outside the investigation", async () => {
     conversationStore.loadThread.mockResolvedValue(undefined);
     const response = await GET(new Request("http://localhost/api/lattice/investigations/investigation-1/copilot/threads/thread-foreign"), context);

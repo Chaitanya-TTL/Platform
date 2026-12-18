@@ -456,6 +456,7 @@ async function executeCopilotTurnCore(
         investigationId: String(investigationId),
         conversationId: threadId,
         turnId: idempotencyKey,
+        ...(existingThread.providerResponseId ? { previousResponseId: existingThread.providerResponseId } : {}),
         snapshotRevision: snapshot.identity.revision,
         traceContext,
         ...(parentTurnId ? { parentTurnId } : {}),
@@ -466,6 +467,13 @@ async function executeCopilotTurnCore(
         ...(signal ? { signal } : {}),
       });
     }
+    const redactedRuntimeResponse = runtimeResult.status === "response"
+      ? (() => {
+          const { providerResponseId: _providerResponseId, ...safeResponse } = runtimeResult.response;
+          void _providerResponseId;
+          return safeResponse;
+        })()
+      : undefined;
     writeCopilotTraceStage(traceContext, {
       event: "runtime.completed",
       stage: "runtime",
@@ -483,7 +491,7 @@ async function executeCopilotTurnCore(
         }
       : { status: runtimeResult.status, code: runtimeResult.status === "denied" ? undefined : runtimeResult.code },
       ...(runtimeResult.status === "response" && traceContext.payloadDetail === "full"
-      ? { fullPayload: { runtimeResponse: runtimeResult.response } }
+      ? { fullPayload: { runtimeResponse: redactedRuntimeResponse } }
       : {}),
     });
 
@@ -512,7 +520,10 @@ async function executeCopilotTurnCore(
       at: new Date().toISOString(),
       snapshotRevision: snapshot.identity.revision,
       idempotencyKey,
-    }, nextConversationState);
+    }, nextConversationState,
+      runtimeResult.status === "response"
+        ? runtimeResult.response.providerResponseId ?? null
+        : undefined);
     const assistant = completed.messages.at(-1);
     if (!assistant || assistant.role !== "assistant")
       return failure(503, "Runtime response was not persisted. Do not retry automatically.");
@@ -718,7 +729,7 @@ async function executeCopilotTurnCore(
       at: new Date().toISOString(),
       snapshotRevision: snapshot.identity.revision,
       idempotencyKey,
-    });
+    }, undefined, null);
     const assistant = completed.messages.at(-1);
     if (!assistant || assistant.role !== "assistant")
       return failure(503, "Clarification response was not persisted. Do not retry automatically.");
@@ -855,7 +866,7 @@ async function executeCopilotTurnCore(
     at: new Date().toISOString(),
     snapshotRevision: snapshot.identity.revision,
     idempotencyKey,
-  });
+  }, undefined, null);
   const assistant = completed.messages.at(-1);
   if (!assistant || assistant.role !== "assistant")
     return failure(503, "Assistant turn was not persisted. Do not retry automatically.");

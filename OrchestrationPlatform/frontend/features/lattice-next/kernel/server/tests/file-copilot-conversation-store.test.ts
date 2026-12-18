@@ -81,6 +81,43 @@ describe("file copilot conversation store", () => {
     await expect(conflictingAppend).rejects.toThrow(/revision conflict/i);
   });
 
+  it("replaces, clears, preserves, and preserves provider response IDs across conflicts", async () => {
+    const store = new FileCopilotConversationStore(await temporaryRoot());
+    await store.createThread(firstInvestigation, "thread-provider-id", "Question");
+    const staged = await store.appendUserMessage(firstInvestigation, "thread-provider-id", 0, "Question", 4);
+    const assistantTurn = { answer, at: "2026-10-23T00:00:00.000Z", snapshotRevision: 4 };
+
+    const replaced = await store.appendTurn(firstInvestigation, "thread-provider-id", staged.threadRevision, "Question", assistantTurn, undefined, "resp-123");
+    expect(replaced.providerResponseId).toBe("resp-123");
+
+    await store.appendUserMessage(firstInvestigation, "thread-provider-id", replaced.threadRevision, "Preserve", 4);
+    const preserved = await store.appendTurn(firstInvestigation, "thread-provider-id", replaced.threadRevision + 1, "Preserve", {
+      ...assistantTurn,
+      at: "2026-10-23T00:00:01.000Z",
+    });
+    expect(preserved.providerResponseId).toBe("resp-123");
+
+    await store.appendUserMessage(firstInvestigation, "thread-provider-id", preserved.threadRevision, "Clear", 4);
+    const cleared = await store.appendTurn(firstInvestigation, "thread-provider-id", preserved.threadRevision + 1, "Clear", {
+      ...assistantTurn,
+      at: "2026-10-23T00:00:02.000Z",
+    }, undefined, null);
+    expect(cleared.providerResponseId).toBeUndefined();
+
+    await store.appendUserMessage(firstInvestigation, "thread-provider-id", cleared.threadRevision, "Conflict", 4);
+    await expect(store.appendTurn(
+      firstInvestigation,
+      "thread-provider-id",
+      cleared.threadRevision,
+      "Conflict",
+      { ...assistantTurn, at: "2026-10-23T00:00:03.000Z" },
+      undefined,
+      "resp-should-not-persist",
+    )).rejects.toThrow(/revision conflict/i);
+    const afterConflict = await store.loadThread(firstInvestigation, "thread-provider-id");
+    expect(afterConflict).not.toHaveProperty("providerResponseId");
+  });
+
   it("atomically persists server-produced continuation state with its assistant turn and supports explicit invalidation", async () => {
     const store = new FileCopilotConversationStore(await temporaryRoot());
     await store.createThread(firstInvestigation, "thread-state", "Question");

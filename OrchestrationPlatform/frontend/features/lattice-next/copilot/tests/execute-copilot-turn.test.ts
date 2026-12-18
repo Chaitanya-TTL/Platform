@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   completeCopilotTurn: vi.fn(),
   storedThread: undefined as unknown,
   appendedState: undefined as unknown,
+  appendedProviderResponseId: undefined as string | null | undefined,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -76,9 +77,11 @@ vi.mock("../../kernel/server/file-copilot-conversation-store", () => ({
       userMessage: string,
       assistantTurn: Parameters<CopilotConversationStore["appendTurn"]>[4],
       nextConversationState?: ConversationState | null,
+      nextProviderResponseId?: string | null,
     ) {
       const now = assistantTurn.at;
       mocks.appendedState = nextConversationState;
+      mocks.appendedProviderResponseId = nextProviderResponseId;
       const thread: CopilotConversationThread = {
         investigationId,
         threadId,
@@ -86,6 +89,13 @@ vi.mock("../../kernel/server/file-copilot-conversation-store", () => ({
         threadRevision: _expectedThreadRevision + 1,
         createdAt: now,
         updatedAt: now,
+        ...(nextProviderResponseId !== undefined
+          ? nextProviderResponseId === null
+            ? {}
+            : { providerResponseId: nextProviderResponseId }
+          : (mocks.storedThread as CopilotConversationThread | undefined)?.providerResponseId
+            ? { providerResponseId: (mocks.storedThread as CopilotConversationThread).providerResponseId }
+            : {}),
         messages: [
           { role: "user" as const, content: userMessage, at: now, snapshotRevision: assistantTurn.snapshotRevision, idempotencyKey: assistantTurn.idempotencyKey },
           { role: "assistant" as const, ...assistantTurn },
@@ -178,6 +188,7 @@ beforeEach(() => {
   vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "false");
   mocks.storedThread = undefined;
   mocks.appendedState = undefined;
+  mocks.appendedProviderResponseId = undefined;
   mocks.relationshipGuidanceUnavailable = false;
   mocks.forceLowConfidence = false;
   mocks.loadSnapshot.mockReset().mockResolvedValue(providerTestSnapshot);
@@ -320,10 +331,21 @@ describe("executeCopilotTurn engineering impact routing", () => {
           }],
           issues: [],
           contextPackageId: "context-1",
+          providerResponseId: "resp-new-123",
         },
       }),
     };
 
+    mocks.storedThread = {
+      investigationId: supportedCase.snapshot.identity.investigationId,
+      threadId: "impact-runtime-connected-thread",
+      title: "Existing",
+      threadRevision: 0,
+      createdAt: "2026-10-23T00:00:00.000Z",
+      updatedAt: "2026-10-23T00:00:00.000Z",
+      messages: [],
+      providerResponseId: "resp-old-456",
+    };
     const traceContext = createCopilotTraceContext();
     const outcome = await executeCopilotTurn({
       investigationId: supportedCase.snapshot.identity.investigationId,
@@ -373,6 +395,7 @@ describe("executeCopilotTurn engineering impact routing", () => {
       investigationId: String(supportedCase.snapshot.identity.investigationId),
       conversationId: "impact-runtime-connected-thread",
       turnId: "impact-runtime-connected",
+      previousResponseId: "resp-old-456",
       snapshotRevision: supportedCase.snapshot.identity.revision,
       traceContext: expect.objectContaining({
         requestId: traceContext.requestId,
@@ -380,6 +403,7 @@ describe("executeCopilotTurn engineering impact routing", () => {
         routeSource: "UnifiedRuntime",
       }),
     }));
+    expect(mocks.appendedProviderResponseId).toBe("resp-new-123");
     expect(traceContext.routeSource).toBe("UnifiedRuntime");
     expect(mocks.completeCopilotTurn).not.toHaveBeenCalled();
 
@@ -401,6 +425,47 @@ describe("executeCopilotTurn engineering impact routing", () => {
       citationId: "cite:source:fact-citation-1",
     }));
     expect(runtimeClient.answer).toHaveBeenCalledOnce();
+  });
+
+  it("clears the stored provider response ID after a successful runtime response without a final ID", async () => {
+    vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "true");
+    mocks.storedThread = {
+      investigationId: supportedCase.snapshot.identity.investigationId,
+      threadId: "impact-runtime-no-id-thread",
+      title: "Existing",
+      threadRevision: 0,
+      createdAt: "2026-10-23T00:00:00.000Z",
+      updatedAt: "2026-10-23T00:00:00.000Z",
+      messages: [],
+      providerResponseId: "resp-old-456",
+    };
+    const runtimeClient = {
+      readiness: () => ({ endpointConfigured: true, credentialProviderConfigured: true }),
+      answer: vi.fn().mockResolvedValue({
+        status: "response",
+        response: {
+          investigationId: String(supportedCase.snapshot.identity.investigationId),
+          requestContext: { requestId: "request-1", traceId: "trace-1" },
+          disposition: "Answer",
+          summary: "Answer",
+          impacts: [],
+          sources: [],
+          issues: [],
+        },
+      }),
+    };
+
+    await executeCopilotTurn({
+      investigationId: supportedCase.snapshot.identity.investigationId,
+      expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
+      idempotencyKey: "impact-runtime-no-id",
+      threadId: "impact-runtime-no-id-thread",
+      createIfMissing: true,
+      message: "What is impacted?",
+    }, { engineeringImpactRuntimeClient: runtimeClient });
+
+    expect(runtimeClient.answer).toHaveBeenCalledWith(expect.objectContaining({ previousResponseId: "resp-old-456" }));
+    expect(mocks.appendedProviderResponseId).toBeNull();
   });
 
   it("forwards only complete successful transcript turns and anchors to the last eligible turn", async () => {

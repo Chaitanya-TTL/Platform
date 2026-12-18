@@ -102,6 +102,30 @@ afterEach(() => {
 });
 
 describe("EngineeringImpactRuntimeClient", () => {
+  it("forwards previousResponseId and parses only a valid non-empty provider response ID", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, {
+      ...runtimeResponse,
+      providerResponseId: "resp-valid-123",
+    }));
+    const client = new EngineeringImpactRuntimeClient({
+      endpoint: "https://orchestration.example/api",
+      accessTokenProvider: provider({ status: "available", accessToken: "server-token" }),
+      fetcher,
+    });
+
+    await expect(client.answer({ ...request, previousResponseId: "resp-old-456" })).resolves.toMatchObject({
+      status: "response",
+      response: { providerResponseId: "resp-valid-123" },
+    });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ previousResponseId: "resp-old-456" });
+
+    for (const invalidId of ["", " ".repeat(2), "x".repeat(257), 42, null]) {
+      fetcher.mockResolvedValueOnce(response(200, { ...runtimeResponse, providerResponseId: invalidId }));
+      const result = await client.answer(request);
+      expect(result.status === "response" ? result.response.providerResponseId : "missing").toBeUndefined();
+    }
+  });
+
   it("uses the server-side credential provider and forwards only server-loaded structured state", async () => {
     const fetcher = vi.fn().mockResolvedValue(response(200, runtimeResponse));
     const client = new EngineeringImpactRuntimeClient({

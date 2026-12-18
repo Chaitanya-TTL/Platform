@@ -69,6 +69,7 @@ export interface EngineeringImpactRuntimeRelationshipGap {
 
 export interface EngineeringImpactRuntimeResponse {
   investigationId: string;
+  providerResponseId?: string;
   requestContext: {
     requestId: string;
     traceId: string;
@@ -133,6 +134,7 @@ export interface EngineeringImpactRuntimeRequest {
   investigationId: string;
   conversationId: string;
   turnId: string;
+  previousResponseId?: string;
   parentTurnId?: string;
   previousConversationState?: ConversationState;
   conversationHistory?: readonly ConversationHistoryTurn[];
@@ -573,6 +575,11 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
   if (parsedIssues.length !== issues.length) return undefined;
 
   const hasContinuationState = body.continuationState !== undefined && body.continuationState !== null;
+  const parsedProviderResponseId = typeof body.providerResponseId === "string" &&
+    body.providerResponseId.trim().length >= 1 &&
+    body.providerResponseId.length <= 256
+    ? body.providerResponseId
+    : undefined;
   let continuationState: ConversationState | null | undefined;
   if (body.continuationState === undefined) {
     continuationState = undefined;
@@ -584,6 +591,7 @@ function parseRuntimeResponse(value: unknown): EngineeringImpactRuntimeResponse 
 
   return {
     investigationId: body.investigationId,
+    ...(parsedProviderResponseId !== undefined ? { providerResponseId: parsedProviderResponseId } : {}),
     requestContext: {
       requestId: requestContext.requestId,
       traceId: requestContext.traceId,
@@ -625,12 +633,19 @@ function logInvalidRuntimeResponse(
 ): void {
   if (request.traceContext?.payloadDetail !== "full") return;
 
+  const redactedResponseBody = typeof responseBody === "object" && responseBody !== null && !Array.isArray(responseBody)
+    ? (() => {
+        const copy = { ...(responseBody as Record<string, unknown>) };
+        delete copy.providerResponseId;
+        return copy;
+      })()
+    : responseBody;
   console.warn("[engineering-impact-runtime] Response parsing failed.", {
     requestId: request.traceContext.requestId,
     reason,
     status: response.status,
     contentType: response.headers.get("content-type"),
-    responseBody,
+    responseBody: redactedResponseBody,
   });
 }
 
@@ -774,6 +789,7 @@ export class EngineeringImpactRuntimeClient {
           question: request.question,
           conversationId: request.conversationId,
           turnId: request.turnId,
+          ...(request.previousResponseId ? { previousResponseId: request.previousResponseId } : {}),
           ...(request.parentTurnId ? { parentTurnId: request.parentTurnId } : {}),
           ...(request.previousConversationState
             ? { previousConversationState: request.previousConversationState }
@@ -808,7 +824,7 @@ export class EngineeringImpactRuntimeClient {
     try {
       body = JSON.parse(responseBody);
     } catch {
-      logInvalidRuntimeResponse(request, response, "invalid-json", responseBody);
+      logInvalidRuntimeResponse(request, response, "invalid-json", undefined);
       if (response.status === 503) return { status: "unavailable", code: "runtime-authorization-unavailable" };
       return { status: "failed", code: "runtime-response-invalid" };
     }

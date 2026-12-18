@@ -29,6 +29,7 @@ export interface CopilotConversationThread {
   updatedAt: string;
   messages: readonly CopilotConversationMessage[];
   conversationState?: ConversationState;
+  providerResponseId?: string;
 }
 
 export interface CopilotThreadSummary {
@@ -55,5 +56,6 @@ export interface CopilotConversationStore {
     userMessage: string,
     assistantTurn: Omit<CopilotAssistantMessage, "role">,
     nextConversationState?: ConversationState | null,
+    nextProviderResponseId?: string | null,
   ): Promise<CopilotConversationThread>;
 }
