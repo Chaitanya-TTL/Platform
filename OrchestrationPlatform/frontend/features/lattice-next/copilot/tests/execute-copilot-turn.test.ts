@@ -429,8 +429,10 @@ describe("executeCopilotTurn engineering impact routing", () => {
 
   it("clears the stored provider response ID after a successful runtime response without a final ID", async () => {
     vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "true");
+    const investigationId = "impact-runtime-no-id-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
     mocks.storedThread = {
-      investigationId: supportedCase.snapshot.identity.investigationId,
+      investigationId,
       threadId: "impact-runtime-no-id-thread",
       title: "Existing",
       threadRevision: 0,
@@ -456,7 +458,7 @@ describe("executeCopilotTurn engineering impact routing", () => {
     };
 
     await executeCopilotTurn({
-      investigationId: supportedCase.snapshot.identity.investigationId,
+      investigationId,
       expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
       idempotencyKey: "impact-runtime-no-id",
       threadId: "impact-runtime-no-id-thread",
