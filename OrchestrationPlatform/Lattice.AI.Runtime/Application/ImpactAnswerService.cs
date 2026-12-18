@@ -4039,6 +4039,7 @@ public sealed class ImpactAnswerService(
         var deterministicConfigitFactRequest = exactFactOnly && configitPairScopeSelected;
         var stageCandidates = new List<AnswerCandidate>(
             isBroadMapReduceRequest ? 1 : approvedPlan.Stages.Count);
+        var stageExecutionResults = new List<AnswerStageExecutionResult>();
         var promptRepetitionTracker = new PromptStageRepetitionTracker(modelConfiguration.TokenizerModelName);
         IReadOnlyList<AnswerApplicationSummary> broadApplicationSummaries = Array.Empty<AnswerApplicationSummary>();
         IReadOnlyList<string> broadIssueCodes = Array.Empty<string>();
@@ -4069,6 +4070,7 @@ public sealed class ImpactAnswerService(
             if (mapReduceResult.Candidate is null)
                 throw new InvalidOperationException("Broad answer orchestration completed without a candidate or failure.");
             stageCandidates.Add(mapReduceResult.Candidate);
+            stageExecutionResults.Add(mapReduceResult);
         }
         else
         {
@@ -4098,6 +4100,13 @@ public sealed class ImpactAnswerService(
                             modelRequest,
                             stage.Package,
                             modelConfiguration.TokenizerModelName);
+                        if (approvedPlan.Stages.Count == 1)
+                        {
+                            modelRequest = modelRequest with
+                            {
+                                PreviousResponseId = request.PreviousResponseId
+                            };
+                        }
                         promptStage.SetDisposition("ready");
                         promptStage.SetTag("prompt.id", prompt.Id);
                         promptStage.SetTag("prompt.version", prompt.Version);
@@ -4260,6 +4269,7 @@ public sealed class ImpactAnswerService(
                     }
 
                     stageCandidates.Add(batchResult.Candidate);
+                    stageExecutionResults.Add(batchResult);
                 }
             }
         }
@@ -4690,6 +4700,10 @@ public sealed class ImpactAnswerService(
                     reduceRequest,
                     context,
                     modelConfiguration.TokenizerModelName);
+                reduceRequest = reduceRequest with
+                {
+                    PreviousResponseId = request.PreviousResponseId
+                };
             }
             catch (Exception exception) when (
                 exception is KeyNotFoundException or InvalidDataException or ArgumentException or
@@ -4823,7 +4837,8 @@ public sealed class ImpactAnswerService(
                     CarryForwardApplicationPackEvidence(
                         reducedCandidate,
                         mapCandidates.Select(item => item.Pack),
-                        mapCandidates.Select(item => item.Candidate))))
+                        mapCandidates.Select(item => item.Candidate))),
+                    reduceResult.ProviderResponseId)
                 : reduceResult;
         }
 
@@ -4982,7 +4997,9 @@ public sealed class ImpactAnswerService(
 
             try
             {
-                return AnswerStageExecutionResult.Succeeded(answerCandidateParser.Parse(response.Content));
+                return AnswerStageExecutionResult.Succeeded(
+                    answerCandidateParser.Parse(response.Content),
+                    response.ProviderResponseId);
             }
             catch (JsonException)
             {
@@ -5210,7 +5227,9 @@ public sealed class ImpactAnswerService(
 
             try
             {
-                return AnswerStageExecutionResult.Succeeded(answerCandidateParser.Parse(modelResponse.Content));
+                return AnswerStageExecutionResult.Succeeded(
+                    answerCandidateParser.Parse(modelResponse.Content),
+                    modelResponse.ProviderResponseId);
             }
             catch (JsonException)
             {
@@ -5653,6 +5672,26 @@ public sealed class ImpactAnswerService(
             };
         }
 
+        var selectedProviderResponseId =
+            isBroadMapReduceRequest
+                ? stageExecutionResults.FirstOrDefault()?.ProviderResponseId
+                : !deterministicConfigitFactRequest &&
+                  stageCandidates.Count(candidateToCheck =>
+                      !string.IsNullOrWhiteSpace(candidateToCheck.Summary) ||
+                      candidateToCheck.Impacts.Count > 0 ||
+                      candidateToCheck.Facts.Count > 0 ||
+                      candidateToCheck.ApplicationContexts.Count > 0 ||
+                      candidateToCheck.SourceEvidence.Count > 0 ||
+                      candidateToCheck.Warnings.Count > 0) == 1 &&
+                  stageCandidates.Count == 1 &&
+                  stageExecutionResults.Count == 1
+                    ? stageExecutionResults[0].ProviderResponseId
+                    : null;
+        finalResult = finalResult with
+        {
+            ProviderResponseId = selectedProviderResponseId
+        };
+
         var requestedCitationIds = candidate.Impacts.SelectMany(impact => impact.SourceIds)
             .Concat(candidate.Facts.SelectMany(fact => fact.SourceIds))
             .Concat(candidate.ApplicationContexts.SelectMany(application => application.SourceIds))
@@ -5712,7 +5751,29 @@ public sealed class ImpactAnswerService(
                 impactChainCount = finalResult.ImpactChains.Count,
                 unresolvedRelationshipGapCount = finalResult.UnresolvedRelationshipGaps.Count
             },
-            fullPayload: finalResult);
+            fullPayload: new
+            {
+                finalResult.InvestigationId,
+                finalResult.RequestContext,
+                finalResult.Disposition,
+                finalResult.Summary,
+                finalResult.Impacts,
+                finalResult.Sources,
+                finalResult.Issues,
+                finalResult.ContextPackageId,
+                finalResult.SemanticSupportStatus,
+                finalResult.Completeness,
+                finalResult.IssueCodes,
+                finalResult.ContinuationState,
+                finalResult.Clarification,
+                finalResult.Facts,
+                finalResult.ApplicationContexts,
+                finalResult.SourceEvidence,
+                finalResult.ApplicationSummaries,
+                finalResult.ImpactChains,
+                finalResult.UnresolvedRelationshipGaps,
+                finalResult.RelationshipResolutionDetails
+            });
         return finalResult;
     }
 
@@ -6048,9 +6109,12 @@ public sealed class ImpactAnswerService(
 
     private sealed record AnswerStageExecutionResult(
         AnswerCandidate? Candidate,
-        ImpactAnswerResult? Failure)
+        ImpactAnswerResult? Failure,
+        string? ProviderResponseId = null)
     {
-        public static AnswerStageExecutionResult Succeeded(AnswerCandidate candidate) => new(candidate, null);
+        public static AnswerStageExecutionResult Succeeded(
+            AnswerCandidate candidate,
+            string? providerResponseId = null) => new(candidate, null, providerResponseId);
 
         public static AnswerStageExecutionResult Failed(ImpactAnswerResult failure) => new(null, failure);
     }
@@ -8524,6 +8588,10 @@ public sealed class ImpactAnswerService(
                 narrationContext,
                 prompt,
                 modelConfiguration);
+            modelRequest = modelRequest with
+            {
+                PreviousResponseId = request.PreviousResponseId
+            };
         }
         catch (Exception exception) when (
             exception is KeyNotFoundException or InvalidDataException or ArgumentException or
@@ -8742,7 +8810,8 @@ public sealed class ImpactAnswerService(
             Summary = string.Join(
                 $"{Environment.NewLine}{Environment.NewLine}",
                 deterministicResult.Summary,
-                $"Impact Interpretation{Environment.NewLine}{candidate.Summary}")
+                $"Impact Interpretation{Environment.NewLine}{candidate.Summary}"),
+            ProviderResponseId = response.ProviderResponseId
         };
     }
 

@@ -22,6 +22,10 @@ public sealed record ImpactAnswerRequestDto
     [StringLength(128)]
     public string? TurnId { get; init; }
 
+    /// <summary>Optional provider response identifier for Responses conversation chaining.</summary>
+    [StringLength(256, MinimumLength = 1)]
+    public string? PreviousResponseId { get; init; }
+
     /// <summary>The parent assistant turn for a server-loaded continuation state.</summary>
     [StringLength(128)]
     public string? ParentTurnId { get; init; }

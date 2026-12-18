@@ -279,6 +279,62 @@ public sealed class ImpactAnswerServiceTests
     }
 
     [Fact]
+    public async Task AnswerAsync_BroadMapReduceChainsPreviousIdToReducerAndReturnsReducerId()
+    {
+        var gateway = new MapReduceTrackingModelGateway();
+        var fixture = new Fixture(
+            evidence: FourApplicationEvidence(),
+            modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest(
+                "investigation-1",
+                "Summarize everything captured in this Steering investigation.",
+                "conversation-1")
+            {
+                PreviousResponseId = "resp_previous"
+            },
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal("resp_reduce", result.ProviderResponseId);
+        Assert.All(gateway.MapRequests, request => Assert.Null(request.PreviousResponseId));
+        Assert.All(gateway.ReduceRequests, request => Assert.Equal("resp_previous", request.PreviousResponseId));
+    }
+
+    [Fact]
+    public async Task AnswerAsync_OneStageChainsPreviousIdAndReturnsStageId()
+    {
+        var gateway = new StubModelGateway(
+            ValidModelContent,
+            null,
+            null,
+            null,
+            null);
+        var fixture = new Fixture(modelGateway: gateway);
+
+        var result = await fixture.Service.AnswerAsync(
+            new ImpactAnswerRequest("investigation-1", "What impacts if REQ-123 changes?", "conversation-1")
+            {
+                PreviousResponseId = "resp_previous"
+            },
+            Authorization(),
+            RequestContext(),
+            CancellationToken.None);
+
+        Assert.Equal(AnswerDisposition.Answer, result.Disposition);
+        Assert.Equal("resp_stage", result.ProviderResponseId);
+        Assert.All(gateway.Requests, request =>
+        {
+            if (request.PromptBundleId == "engineering-request-brief")
+                Assert.Null(request.PreviousResponseId);
+            else
+                Assert.Equal("resp_previous", request.PreviousResponseId);
+        });
+    }
+
+    [Fact]
     public async Task AnswerAsync_EmitsMapPhaseCountsTokensAndDurations()
     {
         var trace = new RecordingExecutionTrace();
@@ -6600,12 +6656,17 @@ public sealed class ImpactAnswerServiceTests
         var result = await fixture.Service.AnswerAsync(
             new ImpactAnswerRequest(
                 "investigation-1",
-                "What change activity, inventory activity, and accounting activity are associated with WTPart:1717121?"),
+                "What change activity, inventory activity, and accounting activity are associated with WTPart:1717121?",
+                "conversation-1")
+            {
+                PreviousResponseId = "resp_previous"
+            },
             Authorization(),
             RequestContext(),
             CancellationToken.None);
 
         Assert.Equal("partial", result.Completeness);
+        Assert.Equal("resp_stage", result.ProviderResponseId);
         Assert.Contains("Inventory Position", result.Summary);
         var missingActivities = Assert.Single(
             result.Issues,
@@ -6614,6 +6675,7 @@ public sealed class ImpactAnswerServiceTests
         Assert.Contains("Accounting Activity", missingActivities.Message, StringComparison.Ordinal);
 
         var narrationRequest = Assert.Single(fixture.Gateway.Requests);
+        Assert.Equal("resp_previous", narrationRequest.PreviousResponseId);
         var narrationMessage = Assert.Single(
             narrationRequest.Messages,
             message => string.Equals(message.Role, "user", StringComparison.Ordinal));
@@ -9460,7 +9522,10 @@ public sealed class ImpactAnswerServiceTests
                 null,
                 10,
                 10,
-                TimeSpan.FromMilliseconds(1)));
+                TimeSpan.FromMilliseconds(1))
+            {
+                ProviderResponseId = isRequestBrief ? null : "resp_stage"
+            });
         }
     }
 
@@ -9598,7 +9663,10 @@ public sealed class ImpactAnswerServiceTests
                         null,
                         10,
                         10,
-                        delay);
+                        delay)
+                    {
+                        ProviderResponseId = $"resp_map_{application}"
+                    };
                 }
                 finally
                 {
@@ -9628,7 +9696,10 @@ public sealed class ImpactAnswerServiceTests
                     null,
                     10,
                     10,
-                    TimeSpan.FromMilliseconds(1));
+                    TimeSpan.FromMilliseconds(1))
+                {
+                    ProviderResponseId = "resp_reduce"
+                };
             }
 
             throw new InvalidOperationException($"Unexpected prompt bundle '{request.PromptBundleId}'.");

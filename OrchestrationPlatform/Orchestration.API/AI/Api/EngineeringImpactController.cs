@@ -221,6 +221,7 @@ public sealed class EngineeringImpactController(
                 {
                     ParentTurnId = request.ParentTurnId,
                     PreviousConversationState = request.PreviousConversationState,
+                    PreviousResponseId = request.PreviousResponseId,
                     ConversationHistory = request.ConversationHistory
                 },
                 authorized.Context,
@@ -248,7 +249,29 @@ public sealed class EngineeringImpactController(
                     unresolvedRelationshipGapCount = result.UnresolvedRelationshipGaps.Count,
                     result.ContextPackageId
                 },
-                fullPayload: result);
+                fullPayload: new
+                {
+                    result.InvestigationId,
+                    result.RequestContext,
+                    result.Disposition,
+                    result.Summary,
+                    result.Impacts,
+                    result.Sources,
+                    result.Issues,
+                    result.ContextPackageId,
+                    result.SemanticSupportStatus,
+                    result.Completeness,
+                    result.IssueCodes,
+                    result.ContinuationState,
+                    result.Clarification,
+                    result.Facts,
+                    result.ApplicationContexts,
+                    result.SourceEvidence,
+                    result.ApplicationSummaries,
+                    result.ImpactChains,
+                    result.UnresolvedRelationshipGaps,
+                    result.RelationshipResolutionDetails
+                });
             telemetry.RecordRequestOutcome(result.Disposition.ToString());
             telemetry.RecordConversationTurnDisposition(result.Disposition);
             outcomeRecorded = true;

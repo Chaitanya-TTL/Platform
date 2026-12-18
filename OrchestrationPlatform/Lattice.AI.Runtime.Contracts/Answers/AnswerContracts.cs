@@ -119,6 +119,7 @@ public sealed record ImpactAnswerResult(
 {
     public string SemanticSupportStatus { get; init; } = "not-evaluated";
     public string Completeness { get; init; } = "complete";
+    public string? ProviderResponseId { get; init; }
     public IReadOnlyList<string> IssueCodes { get; init; } = Array.Empty<string>();
     public ConversationState? ContinuationState { get; init; }
     public ConversationClarification? Clarification { get; init; }
