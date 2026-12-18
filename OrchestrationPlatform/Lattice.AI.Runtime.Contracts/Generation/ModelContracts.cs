@@ -1,4 +1,5 @@
 using Lattice.AI.Runtime.Contracts.Requests;
+using System.Text.Json.Serialization;
 
 namespace Lattice.AI.Runtime.Contracts.Generation;
 
@@ -30,6 +31,7 @@ public sealed record ModelRequest(
 {
     public int EstimatedInputTokens { get; init; }
     public PromptSizeBreakdown? PromptSizeBreakdown { get; init; }
+    [JsonIgnore]
     public string? PreviousResponseId { get; init; }
 }
 
@@ -43,5 +45,6 @@ public sealed record ModelResponse(
     int? OutputTokens,
     TimeSpan Duration)
 {
+    [JsonIgnore]
     public string? ProviderResponseId { get; init; }
 }

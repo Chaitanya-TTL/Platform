@@ -78,6 +78,55 @@ public sealed class ModelGatewayTests
     }
 
     [Fact]
+    public async Task GenerateAsync_RejectsWhitespacePreviousResponseId()
+    {
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"id":"resp_2","object":"response","status":"completed","output":[{"type":"message","id":"msg_2","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"schemaVersion\":\"answer-v1\"}","annotations":[]}]}],"usage":{"input_tokens":17,"output_tokens":9,"total_tokens":26}}""")));
+        var gateway = CreateGateway(handler);
+        var request = Request() with { PreviousResponseId = "  " };
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            gateway.GenerateAsync(request, CancellationToken.None));
+
+        Assert.Null(handler.RequestUri);
+    }
+
+    [Fact]
+    public async Task GenerateAsync_RejectsCompletedResponseWithoutProviderResponseId()
+    {
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"object":"response","status":"completed","output":[{"type":"message","id":"msg_2","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"schemaVersion\":\"answer-v1\"}","annotations":[]}]}],"usage":{"input_tokens":17,"output_tokens":9,"total_tokens":26}}""")));
+        var gateway = CreateGateway(handler);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            gateway.GenerateAsync(Request(), CancellationToken.None));
+    }
+
+    [Fact]
+    public void ProviderResponseIds_AreExcludedFromSerialization()
+    {
+        var request = Request() with { PreviousResponseId = "resp_private" };
+        var response = new ModelResponse(
+            request.RequestContext,
+            "response",
+            "azure-openai",
+            "deployment-v1",
+            null,
+            1,
+            1,
+            TimeSpan.Zero)
+        {
+            ProviderResponseId = "resp_private"
+        };
+
+        using var serializedRequest = JsonDocument.Parse(JsonSerializer.Serialize(request));
+        using var serializedResponse = JsonDocument.Parse(JsonSerializer.Serialize(response));
+
+        Assert.False(serializedRequest.RootElement.TryGetProperty(nameof(ModelRequest.PreviousResponseId), out _));
+        Assert.False(serializedResponse.RootElement.TryGetProperty(nameof(ModelResponse.ProviderResponseId), out _));
+    }
+
+    [Fact]
     public async Task GenerateAsync_RejectsIncompleteResponses()
     {
         var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(

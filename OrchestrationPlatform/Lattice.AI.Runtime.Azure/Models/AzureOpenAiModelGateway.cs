@@ -55,6 +55,10 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
         ArgumentException.ThrowIfNullOrWhiteSpace(request.PromptBundleVersion);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.OutputSchemaVersion);
         ArgumentNullException.ThrowIfNull(request.Messages);
+        if (request.PreviousResponseId is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(request.PreviousResponseId);
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         var responseOptions = new CreateResponseOptions
@@ -67,7 +71,7 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
                 TextFormat = ResponseTextFormat.CreateJsonObjectFormat()
             }
         };
-        if (!string.IsNullOrWhiteSpace(request.PreviousResponseId))
+        if (request.PreviousResponseId is not null)
         {
             responseOptions.PreviousResponseId = request.PreviousResponseId;
         }
@@ -120,6 +124,10 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
         if (!string.Equals(response.Status.ToString(), "Completed", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("Azure OpenAI returned an incomplete model response.");
+        }
+        if (string.IsNullOrWhiteSpace(response.Id))
+        {
+            throw new InvalidOperationException("Azure OpenAI returned a response without a provider response ID.");
         }
 
         var responseText = response.GetOutputText();
