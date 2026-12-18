@@ -1500,6 +1500,69 @@ public sealed class QuestionPlanningTests
     }
 
     [Fact]
+    public void Plan_DoesNotBroadenRequestedEndpointPairWithUnsupportedTeamcenter()
+    {
+        const string question = "How are they linked through the common bridge?";
+        var requestedApplications = new[] { "sap", "configit", "teamcenter" };
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(
+            question,
+            requestedApplications);
+        var interpretation = new QuestionInterpretation(
+            ImpactQuestionType.InvestigationQuestion,
+            question,
+            null,
+            null,
+            null,
+            Array.Empty<string>())
+        {
+            RequestedFactFieldIds = fieldIds,
+            RequestedSourceApplications = requestedApplications
+        };
+        var workload = QuestionWorkloadPlanner.Plan(
+            question,
+            interpretation,
+            FactFieldNeedResolver.Registry);
+
+        Assert.DoesNotContain(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.False(workload.RequiresRelationshipTraversal);
+    }
+
+    [Fact]
+    public void Plan_AllowsWindchillAsOnlyAdditionalRequestedApplication()
+    {
+        const string question = "How are they linked through the common bridge?";
+        var requestedApplications = new[] { "sap", "configit", "windchill" };
+        var fieldIds = FactFieldNeedResolver.ResolveFieldIds(
+            question,
+            requestedApplications);
+        var interpretation = new QuestionInterpretation(
+            ImpactQuestionType.InvestigationQuestion,
+            question,
+            null,
+            null,
+            null,
+            Array.Empty<string>())
+        {
+            RequestedFactFieldIds = fieldIds,
+            RequestedSourceApplications = requestedApplications
+        };
+        var workload = QuestionWorkloadPlanner.Plan(
+            question,
+            interpretation,
+            FactFieldNeedResolver.Registry);
+
+        Assert.Contains(
+            QuestionWorkloadCategory.RelationshipExplanation,
+            workload.Categories);
+        Assert.True(workload.RequiresRelationshipTraversal);
+        Assert.Contains("windchill", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("sap", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("configit", workload.SourceApplications, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Interpret_ExtractsExplicitTopicForCrossApplicationRepresentationQuestion()
     {
         var result = _interpreter.Interpret(

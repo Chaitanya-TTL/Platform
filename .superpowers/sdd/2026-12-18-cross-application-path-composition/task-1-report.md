@@ -64,3 +64,28 @@ $env:DOTNET_ROLL_FORWARD='Major'; dotnet test OrchestrationPlatform\Lattice.AI.R
 ```text
 Passed!  - Failed:     0, Passed:   132, Skipped:     0, Total: 132, Duration: 3 s
 ```
+
+## Fix Round 2 — 2026-12-18
+
+### Fix
+
+- Reject cross-application relationship workload classification when `RequestedSourceApplications` includes an application outside the supported endpoint pair and optional Windchill bridge. Explicit Teamcenter mentions in question text remain rejected.
+
+### Covering Tests
+
+- Added a negative relationship-only SAP/Configit request whose `RequestedSourceApplications` also includes Teamcenter.
+- Added positive coverage for SAP/Configit with Windchill as the only additional requested application.
+
+### Exact Command
+
+```powershell
+$env:DOTNET_ROLL_FORWARD='Major'; dotnet test OrchestrationPlatform\Lattice.AI.Runtime.Tests\Lattice.AI.Runtime.Tests.csproj --filter "FullyQualifiedName~QuestionPlanningTests" --logger "console;verbosity=minimal"
+```
+
+### Output
+
+```text
+Passed!  - Failed:     0, Passed:   134, Skipped:     0, Total: 134, Duration: 3 s
+```
+
+The regression test failed before the resolver fix and passed afterward. Existing NU1507 package-source mapping warnings remain.

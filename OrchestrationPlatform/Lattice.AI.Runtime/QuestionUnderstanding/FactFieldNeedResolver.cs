@@ -574,6 +574,12 @@ internal static class FactFieldNeedResolver
             applications.Add("sap");
         if (mentionsCodebeamer)
             applications.Add("codebeamer");
+        if (requestedApplications?.Any(application =>
+                !applications.Contains(application, StringComparer.OrdinalIgnoreCase) &&
+                !string.Equals(application, "windchill", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            return Array.Empty<string>();
+        }
         return applications.ToArray();
     }
 
