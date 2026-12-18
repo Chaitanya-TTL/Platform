@@ -30,6 +30,7 @@ public sealed record ModelRequest(
 {
     public int EstimatedInputTokens { get; init; }
     public PromptSizeBreakdown? PromptSizeBreakdown { get; init; }
+    public string? PreviousResponseId { get; init; }
 }
 
 public sealed record ModelResponse(
@@ -40,4 +41,7 @@ public sealed record ModelResponse(
     string? ModelVersion,
     int? InputTokens,
     int? OutputTokens,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    public string? ProviderResponseId { get; init; }
+}

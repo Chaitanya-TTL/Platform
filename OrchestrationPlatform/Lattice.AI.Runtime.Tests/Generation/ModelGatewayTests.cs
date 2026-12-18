@@ -1,19 +1,30 @@
+#pragma warning disable OPENAI001
+
 using Lattice.AI.Runtime.Azure.Models;
 using Lattice.AI.Runtime.Contracts.Generation;
 using Lattice.AI.Runtime.Contracts.Requests;
-using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
+using OpenAI.Responses;
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Net;
+using System.Text.Json;
 
 namespace Lattice.AI.Runtime.Tests.Generation;
 
 public sealed class ModelGatewayTests
 {
     [Fact]
-    public async Task GenerateAsync_MapsMessagesAndPreservesRequestContext()
+    public async Task GenerateAsync_SendsResponsesV1RequestAndMapsTextAndUsage()
     {
-        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"schemaVersion":"answer-v1"}"""));
-        var chatClient = new FakeChatClient((_, _, _) => Task.FromResult(response));
-        var gateway = new AzureOpenAiModelGateway(chatClient, Options.Create(CreateOptions()));
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"schemaVersion\":\"answer-v1\"}","annotations":[]}]}],"usage":{"input_tokens":17,"output_tokens":9,"total_tokens":26}}""")));
+        var responsesClient = CreateResponsesClient(handler);
+        var constructor = typeof(AzureOpenAiModelGateway).GetConstructor(
+            [typeof(ResponsesClient), typeof(IOptions<AiRuntimeOptions>)]);
+        Assert.NotNull(constructor);
+        var gateway = (AzureOpenAiModelGateway)constructor.Invoke(
+            [responsesClient, Options.Create(CreateOptions())]);
         var request = Request() with
         {
             Messages =
@@ -25,20 +36,61 @@ public sealed class ModelGatewayTests
             ]
         };
 
-        var modelResponse = await gateway.GenerateAsync(request, CancellationToken.None);
+        var response = await gateway.GenerateAsync(request, CancellationToken.None);
 
-        Assert.Same(request.RequestContext, modelResponse.RequestContext);
-        Assert.Same(response, chatClient.Response);
+        Assert.Same(request.RequestContext, response.RequestContext);
+        Assert.Equal("azure-openai", response.Provider);
+        Assert.Equal("deployment-v1", response.Model);
+        Assert.Equal("""{"schemaVersion":"answer-v1"}""", response.Content);
+        Assert.Equal(17, response.InputTokens);
+        Assert.Equal(9, response.OutputTokens);
+        Assert.Equal("resp_1", response.ProviderResponseId);
+        Assert.Equal("https://example.openai.azure.com/openai/v1/responses", handler.RequestUri?.ToString());
+        using var payload = JsonDocument.Parse(handler.RequestBody!);
+        Assert.Equal("deployment-v1", payload.RootElement.GetProperty("model").GetString());
+        Assert.True(payload.RootElement.GetProperty("store").GetBoolean());
+        Assert.False(payload.RootElement.TryGetProperty("previous_response_id", out _));
+        var input = payload.RootElement.GetProperty("input");
         Assert.Equal(
-            new[] { ChatRole.System, ChatRole.User, ChatRole.Assistant, ChatRole.User },
-            chatClient.Messages!.Select(message => message.Role));
+            new[] { "system", "user", "assistant", "user" },
+            input.EnumerateArray().Select(item => item.GetProperty("role").GetString()));
         Assert.Equal(
             new[] { "system policy", "prior user question", "prior assistant answer", "current question" },
-            chatClient.Messages!.Select(message => message.Text));
-        Assert.Equal("deployment-v1", modelResponse.Model);
-        Assert.Equal("""{"schemaVersion":"answer-v1"}""", modelResponse.Content);
-        Assert.Equal(256, chatClient.Options!.MaxOutputTokens);
-        Assert.Equal(ChatResponseFormat.Json, chatClient.Options.ResponseFormat);
+            input.EnumerateArray().Select(item =>
+                item.GetProperty("content").EnumerateArray().Single().GetProperty("text").GetString()));
+        Assert.Equal("json_object", payload.RootElement.GetProperty("text").GetProperty("format").GetProperty("type").GetString());
+        Assert.Equal(256, payload.RootElement.GetProperty("max_output_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task GenerateAsync_SendsPreviousResponseIdWhenProvided()
+    {
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"id":"resp_2","object":"response","status":"completed","output":[{"type":"message","id":"msg_2","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"schemaVersion\":\"answer-v1\"}","annotations":[]}]}],"usage":{"input_tokens":17,"output_tokens":9,"total_tokens":26}}""")));
+        var gateway = CreateGateway(handler);
+        var request = Request() with { PreviousResponseId = "resp_previous" };
+
+        var response = await gateway.GenerateAsync(request, CancellationToken.None);
+
+        Assert.Equal("resp_2", response.ProviderResponseId);
+        using var payload = JsonDocument.Parse(handler.RequestBody!);
+        Assert.Equal("resp_previous", payload.RootElement.GetProperty("previous_response_id").GetString());
+    }
+
+    [Fact]
+    public async Task GenerateAsync_RejectsIncompleteResponses()
+    {
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"id":"resp_2","object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","id":"msg_2","status":"incomplete","role":"assistant","content":[{"type":"output_text","text":"partial"}]}],"usage":{"input_tokens":17,"output_tokens":256,"total_tokens":273}}""")));
+        var responsesClient = CreateResponsesClient(handler);
+        var constructor = typeof(AzureOpenAiModelGateway).GetConstructor(
+            [typeof(ResponsesClient), typeof(IOptions<AiRuntimeOptions>)]);
+        Assert.NotNull(constructor);
+        var gateway = (AzureOpenAiModelGateway)constructor.Invoke(
+            [responsesClient, Options.Create(CreateOptions())]);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            gateway.GenerateAsync(Request(), CancellationToken.None));
     }
 
     [Fact]
@@ -46,13 +98,13 @@ public sealed class ModelGatewayTests
     {
         using var cancellation = new CancellationTokenSource();
         CancellationToken observedToken = default;
-        var chatClient = new FakeChatClient((_, _, token) =>
+        var handler = new StubHttpMessageHandler((_, token) =>
         {
             observedToken = token;
             cancellation.Cancel();
-            return Task.FromCanceled<ChatResponse>(token);
+            return Task.FromCanceled<HttpResponseMessage>(token);
         });
-        var gateway = new AzureOpenAiModelGateway(chatClient, Options.Create(CreateOptions()));
+        var gateway = CreateGateway(handler);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             gateway.GenerateAsync(Request(), cancellation.Token));
@@ -64,8 +116,8 @@ public sealed class ModelGatewayTests
     public async Task GenerateAsync_PassesProviderFailureThroughUnwrapped()
     {
         var providerError = new InvalidOperationException("provider unavailable");
-        var chatClient = new FakeChatClient((_, _, _) => Task.FromException<ChatResponse>(providerError));
-        var gateway = new AzureOpenAiModelGateway(chatClient, Options.Create(CreateOptions()));
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromException<HttpResponseMessage>(providerError));
+        var gateway = CreateGateway(handler);
 
         var actual = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             gateway.GenerateAsync(Request(), CancellationToken.None));
@@ -73,32 +125,29 @@ public sealed class ModelGatewayTests
         Assert.Same(providerError, actual);
     }
 
-    [Theory]
-    [MemberData(nameof(AzureProviderFailures))]
-    public async Task GenerateAsync_WrapsAzureProviderFailuresWithoutExposingProviderMessage(Exception providerFailure)
+    [Fact]
+    public async Task GenerateAsync_WrapsProviderHttpFailureWithoutExposingResponseBody()
     {
-        var chatClient = new FakeChatClient((_, _, _) => Task.FromException<ChatResponse>(providerFailure));
-        var gateway = new AzureOpenAiModelGateway(chatClient, Options.Create(CreateOptions()));
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                Content = new StringContent("AZURE_PRIVATE_MARKER")
+            }));
+        var gateway = CreateGateway(handler);
 
         var actual = await Assert.ThrowsAsync<HttpRequestException>(() =>
             gateway.GenerateAsync(Request(), CancellationToken.None));
 
-        Assert.Same(providerFailure, actual.InnerException);
         Assert.DoesNotContain("AZURE_PRIVATE_MARKER", actual.Message, StringComparison.Ordinal);
-    }
-
-    public static IEnumerable<object[]> AzureProviderFailures()
-    {
-        yield return [new global::Azure.RequestFailedException(500, "AZURE_PRIVATE_MARKER")];
-        yield return [new global::Azure.Identity.AuthenticationFailedException("AZURE_PRIVATE_MARKER")];
-        yield return [new global::System.ClientModel.ClientResultException("AZURE_PRIVATE_MARKER", null!, null)];
+        Assert.Equal(HttpStatusCode.InternalServerError, actual.StatusCode);
     }
 
     [Fact]
     public async Task GenerateAsync_RejectsEmptyProviderResponse()
     {
-        var chatClient = new FakeChatClient((_, _, _) => Task.FromResult(new ChatResponse()));
-        var gateway = new AzureOpenAiModelGateway(chatClient, Options.Create(CreateOptions()));
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(Response(
+            """{"id":"resp_empty","object":"response","status":"completed","output":[],"usage":{"input_tokens":17,"output_tokens":0,"total_tokens":17}}""")));
+        var gateway = CreateGateway(handler);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             gateway.GenerateAsync(Request(), CancellationToken.None));
@@ -116,7 +165,7 @@ public sealed class ModelGatewayTests
         options.MaxOutputTokens = maxOutputTokens;
 
         Assert.Throws<InvalidOperationException>(() =>
-            new AzureOpenAiModelGateway(new FakeChatClient((_, _, _) => Task.FromResult(new ChatResponse())), Options.Create(options)));
+            CreateGateway(new StubHttpMessageHandler(_ => throw new InvalidOperationException()), options));
     }
 
     [Theory]
@@ -130,7 +179,7 @@ public sealed class ModelGatewayTests
         options.MaxOutputTokens = maxOutputTokens;
 
         Assert.Throws<InvalidOperationException>(() =>
-            new AzureOpenAiModelGateway(new FakeChatClient((_, _, _) => Task.FromResult(new ChatResponse())), Options.Create(options)));
+            CreateGateway(new StubHttpMessageHandler(_ => throw new InvalidOperationException()), options));
     }
 
     [Fact]
@@ -141,7 +190,7 @@ public sealed class ModelGatewayTests
 
         Assert.Equal(0, options.MaxInputTokens);
         Assert.Throws<InvalidOperationException>(() =>
-            new AzureOpenAiModelGateway(new FakeChatClient((_, _, _) => Task.FromResult(new ChatResponse())), Options.Create(options)));
+            CreateGateway(new StubHttpMessageHandler(_ => throw new InvalidOperationException()), options));
     }
 
     [Theory]
@@ -154,9 +203,9 @@ public sealed class ModelGatewayTests
         options.MaxInputTokens = maxInputTokens;
         options.MaxOutputTokens = maxOutputTokens;
 
-        var gateway = new AzureOpenAiModelGateway(
-            new FakeChatClient((_, _, _) => Task.FromResult(new ChatResponse())),
-            Options.Create(options));
+        var gateway = CreateGateway(
+            new StubHttpMessageHandler(_ => throw new InvalidOperationException()),
+            options);
 
         Assert.NotNull(gateway);
     }
@@ -182,36 +231,56 @@ public sealed class ModelGatewayTests
         MaxInputTokens = 4096
     };
 
-    private sealed class FakeChatClient(
-        Func<IEnumerable<ChatMessage>, ChatOptions?, CancellationToken, Task<ChatResponse>> getResponse) : IChatClient
+    private static AzureOpenAiModelGateway CreateGateway(
+        HttpMessageHandler handler,
+        AiRuntimeOptions? options = null)
     {
-        public IReadOnlyList<ChatMessage>? Messages { get; private set; }
+        return new AzureOpenAiModelGateway(
+            CreateResponsesClient(handler),
+            Options.Create(options ?? CreateOptions()));
+    }
 
-        public ChatOptions? Options { get; private set; }
-
-        public ChatResponse? Response { get; private set; }
-
-        public async Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> chatMessages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
+    private static ResponsesClient CreateResponsesClient(HttpMessageHandler handler)
+    {
+        var options = new ResponsesClientOptions
         {
-            Messages = chatMessages.ToArray();
-            Options = options;
-            Response = await getResponse(Messages, options, cancellationToken);
-            return Response;
+            Endpoint = new Uri("https://example.openai.azure.com/openai/v1"),
+            Transport = new HttpClientPipelineTransport(new HttpClient(handler))
+        };
+        return new ResponsesClient(new ApiKeyCredential("unit-test-key"), options);
+    }
+
+    private static HttpResponseMessage Response(string body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body)
+    };
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _send;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send)
+            : this((request, _) => send(request))
+        {
         }
 
-        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> chatMessages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
-
-        public void Dispose()
+        public StubHttpMessageHandler(
+            Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
         {
+            _send = send;
+        }
+
+        public Uri? RequestUri { get; private set; }
+
+        public string? RequestBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestUri = request.RequestUri;
+            RequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return await _send(request, cancellationToken);
         }
     }
 }

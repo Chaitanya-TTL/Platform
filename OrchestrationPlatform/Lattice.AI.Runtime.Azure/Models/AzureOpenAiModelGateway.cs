@@ -1,26 +1,28 @@
+#pragma warning disable OPENAI001
+
 using System.ClientModel;
 using System.Diagnostics;
 using System.Net;
 using Azure;
-using Azure.AI.OpenAI;
 using Azure.Identity;
 using Lattice.AI.Runtime.Contracts.Generation;
 using Lattice.AI.Runtime.Generation;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAI.Responses;
+using System.ClientModel.Primitives;
 
 namespace Lattice.AI.Runtime.Azure.Models;
 
 public sealed class AzureOpenAiModelGateway : IModelGateway
 {
-    private readonly IChatClient _chatClient;
+    private readonly ResponsesClient _responsesClient;
     private readonly AiRuntimeOptions _options;
 
     public AzureOpenAiModelGateway(IOptions<AiRuntimeOptions> options)
-        : this(CreateChatClient(options), options)
+        : this(CreateResponsesClient(options), options)
     {
     }
 
@@ -29,17 +31,17 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
         IConfiguration configuration,
         IHostEnvironment environment,
         ILogger<AzureOpenAiModelGateway> logger)
-        : this(CreateChatClient(options, configuration, environment, logger), options)
+        : this(CreateResponsesClient(options, configuration, environment, logger), options)
     {
     }
 
-    public AzureOpenAiModelGateway(IChatClient chatClient, IOptions<AiRuntimeOptions> options)
+    public AzureOpenAiModelGateway(ResponsesClient responsesClient, IOptions<AiRuntimeOptions> options)
     {
-        ArgumentNullException.ThrowIfNull(chatClient);
+        ArgumentNullException.ThrowIfNull(responsesClient);
         ArgumentNullException.ThrowIfNull(options);
         options.Value.Validate();
 
-        _chatClient = chatClient;
+        _responsesClient = responsesClient;
         _options = options.Value;
     }
 
@@ -55,21 +57,39 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
         ArgumentNullException.ThrowIfNull(request.Messages);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var messages = request.Messages
-            .Select(message => new ChatMessage(ToChatRole(message.Role), message.Content))
-            .ToArray();
-        var chatOptions = new ChatOptions
+        var responseOptions = new CreateResponseOptions
         {
-            MaxOutputTokens = _options.MaxOutputTokens,
-            ResponseFormat = ChatResponseFormat.Json
+            Model = _options.DeploymentName,
+            MaxOutputTokenCount = _options.MaxOutputTokens,
+            StoredOutputEnabled = true,
+            TextOptions = new ResponseTextOptions
+            {
+                TextFormat = ResponseTextFormat.CreateJsonObjectFormat()
+            }
         };
+        if (!string.IsNullOrWhiteSpace(request.PreviousResponseId))
+        {
+            responseOptions.PreviousResponseId = request.PreviousResponseId;
+        }
+        foreach (var message in request.Messages)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            responseOptions.InputItems.Add(message.Role switch
+            {
+                "system" => ResponseItem.CreateSystemMessageItem(message.Content),
+                "user" => ResponseItem.CreateUserMessageItem(message.Content),
+                "assistant" => ResponseItem.CreateAssistantMessageItem(message.Content),
+                _ => throw new ArgumentException($"Unsupported model message role '{message.Role}'.", nameof(request))
+            });
+        }
+
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_options.TimeoutSeconds));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var stopwatch = Stopwatch.StartNew();
-        ChatResponse response;
+        ResponseResult response;
         try
         {
-            response = await _chatClient.GetResponseAsync(messages, chatOptions, linked.Token).ConfigureAwait(false);
+            response = await _responsesClient.CreateResponseAsync(responseOptions, linked.Token).ConfigureAwait(false);
         }
         catch (ClientResultException exception)
         {
@@ -97,32 +117,45 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
                 exception);
         }
         stopwatch.Stop();
-        if (string.IsNullOrWhiteSpace(response.Text))
+        if (!string.Equals(response.Status.ToString(), "Completed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Azure OpenAI returned an incomplete model response.");
+        }
+
+        var responseText = response.GetOutputText();
+        if (string.IsNullOrWhiteSpace(responseText))
         {
             throw new InvalidOperationException("Azure OpenAI returned an empty model response.");
         }
 
         return new ModelResponse(
             request.RequestContext,
-            response.Text,
+            responseText,
             "azure-openai",
-            response.ModelId ?? _options.DeploymentName,
+            response.Model ?? _options.DeploymentName,
             null,
             ToTokenCount(response.Usage?.InputTokenCount),
             ToTokenCount(response.Usage?.OutputTokenCount),
-            stopwatch.Elapsed);
+            stopwatch.Elapsed)
+        {
+            ProviderResponseId = response.Id
+        };
     }
 
-    private static IChatClient CreateChatClient(IOptions<AiRuntimeOptions> options)
+    private static ResponsesClient CreateResponsesClient(IOptions<AiRuntimeOptions> options)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Value.Validate();
-        var endpoint = new Uri(options.Value.Endpoint, UriKind.Absolute);
-        var azureClient = new AzureOpenAIClient(endpoint, new DefaultAzureCredential());
-        return azureClient.GetChatClient(options.Value.DeploymentName).AsIChatClient();
+        var endpoint = ResponsesEndpoint(options.Value.Endpoint);
+        var authenticationPolicy = new BearerTokenPolicy(
+            new DefaultAzureCredential(),
+            "https://ai.azure.com/.default");
+        return new ResponsesClient(
+            authenticationPolicy,
+            new ResponsesClientOptions { Endpoint = endpoint });
     }
 
-    private static IChatClient CreateChatClient(
+    private static ResponsesClient CreateResponsesClient(
         IOptions<AiRuntimeOptions> options,
         IConfiguration configuration,
         IHostEnvironment environment,
@@ -134,40 +167,33 @@ public sealed class AzureOpenAiModelGateway : IModelGateway
         ArgumentNullException.ThrowIfNull(logger);
         options.Value.Validate();
 
-        var endpoint = new Uri(options.Value.Endpoint, UriKind.Absolute);
+        var endpoint = ResponsesEndpoint(options.Value.Endpoint);
         var apiKey = environment.IsDevelopment()
             ? configuration["AZURE_OPENAI_API_KEY"]?.Trim()
             : null;
-        AzureOpenAIClient azureClient;
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
             logger.LogInformation(
                 "Azure OpenAI credential provider path: {CredentialProviderPath}",
                 "DevelopmentApiKey");
-            azureClient = new AzureOpenAIClient(endpoint, new AzureKeyCredential(apiKey));
-        }
-        else
-        {
-            logger.LogInformation(
-                "Azure OpenAI credential provider path: {CredentialProviderPath}",
-                "DefaultAzureCredential");
-            azureClient = new AzureOpenAIClient(endpoint, new DefaultAzureCredential());
+            return new ResponsesClient(
+                new ApiKeyCredential(apiKey),
+                new ResponsesClientOptions { Endpoint = endpoint });
         }
 
-        return azureClient.GetChatClient(options.Value.DeploymentName).AsIChatClient();
+        logger.LogInformation(
+            "Azure OpenAI credential provider path: {CredentialProviderPath}",
+            "DefaultAzureCredential");
+        return new ResponsesClient(
+            new BearerTokenPolicy(
+                new DefaultAzureCredential(),
+                "https://ai.azure.com/.default"),
+            new ResponsesClientOptions { Endpoint = endpoint });
     }
 
-    private static ChatRole ToChatRole(string role)
+    private static Uri ResponsesEndpoint(string endpoint)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(role);
-
-        return role switch
-        {
-            "system" => ChatRole.System,
-            "user" => ChatRole.User,
-            "assistant" => ChatRole.Assistant,
-            _ => throw new ArgumentException($"Unsupported model message role '{role}'.", nameof(role))
-        };
+        return new Uri($"{endpoint.TrimEnd('/')}/openai/v1", UriKind.Absolute);
     }
 
     private static int? ToTokenCount(long? count)
