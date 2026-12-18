@@ -72,6 +72,34 @@ public sealed class CrossApplicationRelationshipPathBuilderTests
     }
 
     [Theory]
+    [InlineData("ambiguous", 0)]
+    [InlineData("resolved", 1)]
+    public void Build_ComposesOnlyResolvedSapRules(string resolutionStatus, int expectedPathCount)
+    {
+        var context = CreateContext(
+            "configit",
+            "sap",
+            [("wc-1", "configit-1", "configit-evidence", "configit-citation")],
+            [("wc-1", "sap-1", "sap-evidence", "sap-citation")]);
+        var sapContext = context.RelationshipContext!;
+        context = context with
+        {
+            RelationshipContext = sapContext with
+            {
+                Rules = sapContext.Rules
+                    .Select(rule => rule with { ResolutionStatus = resolutionStatus })
+                    .ToArray()
+            }
+        };
+
+        var paths = new CrossApplicationRelationshipPathBuilder().Build(
+            Workload("configit", "sap"),
+            context);
+
+        Assert.Equal(expectedPathCount, paths.Count);
+    }
+
+    [Theory]
     [InlineData("different-anchor", false)]
     [InlineData("same-anchor", true)]
     [InlineData("same-anchor", false)]

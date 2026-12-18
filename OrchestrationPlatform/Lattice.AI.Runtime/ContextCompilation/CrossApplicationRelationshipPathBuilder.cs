@@ -89,7 +89,7 @@ public sealed class CrossApplicationRelationshipPathBuilder
         IEnumerable<ValidatedMapping> mappings = application.ToLowerInvariant() switch
         {
             "sap" => context.RelationshipContext?.Rules
-                .Where(rule => rule.ResolutionStatus == "resolved" || rule.ResolutionStatus == "ambiguous")
+                .Where(rule => rule.ResolutionStatus == "resolved")
                 .SelectMany(rule => rule.Mappings)
                 .Select(mapping => new ValidatedMapping(
                     "sap",
