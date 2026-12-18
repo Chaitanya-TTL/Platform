@@ -73,12 +73,15 @@ public sealed class EngineeringImpactControllerTests
         var ok = Assert.IsType<OkObjectResult>(action.Result);
         var result = Assert.IsType<ImpactAnswerResult>(ok.Value);
         Assert.Equal("resp_provider", result.ProviderResponseId);
+        Assert.Contains(trace.Events, traceEvent => traceEvent.FullPayload is not null);
         Assert.All(trace.Events, traceEvent =>
         {
             if (traceEvent.FullPayload is { } payload)
             {
                 Assert.False(payload.TryGetProperty("ProviderResponseId", out _));
                 Assert.False(payload.TryGetProperty("providerResponseId", out _));
+                Assert.DoesNotContain("resp_previous", payload.GetRawText());
+                Assert.DoesNotContain("resp_provider", payload.GetRawText());
             }
         });
     }

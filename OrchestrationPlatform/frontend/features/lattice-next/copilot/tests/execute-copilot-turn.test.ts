@@ -470,6 +470,64 @@ describe("executeCopilotTurn engineering impact routing", () => {
     expect(mocks.appendedProviderResponseId).toBeNull();
   });
 
+  it("omits provider response IDs from full-payload runtime diagnostics", async () => {
+    vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "true");
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("LATTICE_COPILOT_DIAGNOSTICS_ENABLED", "true");
+    vi.stubEnv("LATTICE_COPILOT_DIAGNOSTICS_FULL_PAYLOAD_TRACE", "true");
+    const investigationId = "runtime-trace-response-id-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
+    mocks.storedThread = {
+      investigationId,
+      threadId: "runtime-trace-response-id-thread",
+      title: "Existing",
+      threadRevision: 0,
+      createdAt: "2026-10-23T00:00:00.000Z",
+      updatedAt: "2026-10-23T00:00:00.000Z",
+      messages: [],
+      providerResponseId: "resp-previous-secret",
+    };
+    const traceContext = createCopilotTraceContext(new Request("https://local.test/copilot", {
+      headers: { "x-copilot-diagnostic-detail": "full" },
+    }));
+    const log = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const runtimeClient = {
+      readiness: () => ({ endpointConfigured: true, credentialProviderConfigured: true }),
+      answer: vi.fn().mockResolvedValue({
+        status: "response",
+        response: {
+          investigationId,
+          requestContext: { requestId: "request-1", traceId: "trace-1" },
+          disposition: "Answer",
+          summary: "A runtime answer",
+          impacts: [],
+          sources: [],
+          issues: [],
+          providerResponseId: "resp-provider-secret",
+        },
+      }),
+    };
+
+    await executeCopilotTurn({
+      investigationId,
+      expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
+      idempotencyKey: "runtime-trace-response-id",
+      threadId: "runtime-trace-response-id-thread",
+      createIfMissing: true,
+      message: "What is impacted?",
+      traceContext,
+    }, { engineeringImpactRuntimeClient: runtimeClient });
+
+    const events = log.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+    const fullPayloadEvents = events.filter((event) => event.fullPayload !== undefined);
+    expect(fullPayloadEvents.some((event) => event.event === "runtime.completed")).toBe(true);
+    const fullPayloadJson = JSON.stringify(fullPayloadEvents.map((event) => event.fullPayload));
+    expect(fullPayloadJson).not.toContain("resp-previous-secret");
+    expect(fullPayloadJson).not.toContain("resp-provider-secret");
+    expect(fullPayloadJson).not.toContain("previousResponseId");
+    expect(fullPayloadJson).not.toContain("providerResponseId");
+  });
+
   it("forwards only complete successful transcript turns and anchors to the last eligible turn", async () => {
     vi.stubEnv("LATTICE_AI_RUNTIME_ENGINEERING_IMPACT_ANSWERS_ENABLED", "true");
     const investigationId = "conversation-history-investigation" as InvestigationId;
@@ -836,8 +894,10 @@ describe("executeCopilotTurn relationship guidance", () => {
   });
 
   it("includes_relevant_relationship_guidance_in_the_model_context", async () => {
+    const investigationId = "relationship-guidance-context-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
     const outcome = await executeCopilotTurn({
-      investigationId: supportedCase.snapshot.identity.investigationId,
+      investigationId,
       expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
       idempotencyKey: "relationship-guidance-test",
       threadId: "relationship-guidance-thread",
@@ -858,10 +918,12 @@ describe("executeCopilotTurn relationship guidance", () => {
   });
 
   it("fails_clearly_without_contacting_the_model_when_relationship_guidance_is_unavailable", async () => {
+    const investigationId = "relationship-guidance-unavailable-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
     mocks.relationshipGuidanceUnavailable = true;
 
     const outcome = await executeCopilotTurn({
-      investigationId: supportedCase.snapshot.identity.investigationId,
+      investigationId,
       expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
       idempotencyKey: "relationship-guidance-failure",
       threadId: "relationship-guidance-failure-thread",
@@ -878,8 +940,10 @@ describe("executeCopilotTurn relationship guidance", () => {
   });
 
   it("separates_relationship_semantics_from_instance_evidence", async () => {
+    const investigationId = "relationship-semantics-investigation" as InvestigationId;
+    useIsolatedRateLimitInvestigation(investigationId);
     const outcome = await executeCopilotTurn({
-      investigationId: supportedCase.snapshot.identity.investigationId,
+      investigationId,
       expectedSnapshotRevision: supportedCase.snapshot.identity.revision,
       idempotencyKey: "relationship-semantics-test",
       threadId: "relationship-semantics-thread",
