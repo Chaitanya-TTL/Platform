@@ -3971,6 +3971,16 @@ describe("structured snapshot projection", () => {
     const acceptedSnapshot = windchillSapRelationshipSnapshot([
       ...[42, 43].flatMap((suffix) => [
         {
+          id: `windchill-change-${suffix}`,
+          source: "windchill" as const,
+          kind: "change-notice",
+          nativeId: `CN-${suffix}`,
+          fields: [
+            { name: "number", value: `CN-${suffix}` },
+            { name: "affectedParts", value: [`windchill-part-${suffix}`] },
+          ],
+        },
+        {
           id: `windchill-part-${suffix}`,
           source: "windchill" as const,
           kind: "part",
@@ -4005,6 +4015,16 @@ describe("structured snapshot projection", () => {
           fields: [
             { name: "oslcTraceLinkTargetUris", value: [`https://windchill.example/part/${suffix}`] },
             { name: "title", value: `Requirement ${suffix}` },
+          ],
+        },
+        {
+          id: `sap-movement-${suffix}`,
+          source: "sap" as const,
+          kind: "material-movement",
+          nativeId: `DOC-${suffix}`,
+          fields: [
+            { name: "materialNumber", value: `MAT-${suffix}` },
+            { name: "quantityDelta", value: "-1 EA", recordKind: "material-movement" },
           ],
         },
       ]),
@@ -4098,7 +4118,7 @@ describe("structured snapshot projection", () => {
               requested: true,
               linkedEntityIds: exact ? [`${firstPrefix}-42`] : [],
               sourceApplications: [firstApp, secondApp],
-              fieldIds: ["windchill.part.identity", leftField, rightField, secondField],
+              fieldIds: ["windchill.part.identity", leftField, rightField, secondField, "sap.material-movement.quantity-delta"],
               exactIdentifiers: exact ? [`${firstNative}-42`] : [],
               reasonCode: exact ? "exact-cross-application-path" : "broad-cross-application-path",
             },
@@ -4118,6 +4138,13 @@ describe("structured snapshot projection", () => {
             mapping.sourceCitationIds.length > 0 &&
             mapping.targetCitationIds.length > 0,
           )).toBe(true);
+          expect(response.evidence.relationshipMappings.map((mapping) => mapping.ruleId)).not.toContain(
+            "WC_CHANGE_TO_SAP_MOVEMENT",
+          );
+          expect(response.evidence.relationshipMappings.map((mapping) => mapping.sourceEntityId))
+            .not.toContain("windchill-change-42");
+          expect(response.evidence.relationshipMappings.map((mapping) => mapping.targetEntityId))
+            .not.toContain("sap-movement-42");
           expect(new Set(mappings.map((mapping) => mapping.sourceEntityId)).size).toBe(exact ? 1 : 2);
         }
       }

@@ -1928,14 +1928,22 @@ export function createFactualEvidenceService(
           }));
         });
       });
-      const relationshipMappings = [
-        ...(crossApplicationPathPair ? crossApplicationSapMappings : directMappings),
-        ...stockMetricMappings,
-        ...causalMappings,
-        ...directChangeMappings,
-        ...windchillCodebeamerMappings,
-        ...windchillConfigitMappings,
-      ].map((mapping) => {
+      const relationshipMappings = (crossApplicationPathPair
+        ? [
+            ...crossApplicationSapMappings,
+            ...windchillCodebeamerMappings.filter((mapping) =>
+              crossApplicationPathPair.includes(mapping.targetApplication)),
+            ...windchillConfigitMappings.filter((mapping) =>
+              crossApplicationPathPair.includes(mapping.targetApplication)),
+          ]
+        : [
+            ...directMappings,
+            ...stockMetricMappings,
+            ...causalMappings,
+            ...directChangeMappings,
+            ...windchillCodebeamerMappings,
+            ...windchillConfigitMappings,
+          ]).map((mapping) => {
         const sourceEntity = graphEntityById.get(mapping.sourceEntityId);
         return {
           ...mapping,

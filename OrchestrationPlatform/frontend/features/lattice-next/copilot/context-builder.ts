@@ -1555,7 +1555,20 @@ export function buildInvestigationContext(
   const exactPathEndpointIds = new Set(exactIdentifierCandidates.map((candidate) => candidate.entity.entityId));
   const eligibleRelationshipPaths = isSupportedCrossApplicationPathRequest
     ? allRelationshipPaths.filter((path) => {
-        if (path.relationshipIds.length === 1) return true;
+        if (path.relationshipIds.length === 1) {
+          if (path.steps.length !== 1) return false;
+          const source = entityById.get(path.sourceEntityId);
+          const target = entityById.get(path.targetEntityId);
+          if (!source?.source || !target?.source) return false;
+          const endpointApplications = [source.source.toLowerCase(), target.source.toLowerCase()].sort();
+          if (endpointApplications[0] !== requestedCrossApplicationNames[0] ||
+              endpointApplications[1] !== requestedCrossApplicationNames[1]) {
+            return false;
+          }
+          return exactPathEndpointIds.size === 0 ||
+            exactPathEndpointIds.has(path.sourceEntityId) ||
+            exactPathEndpointIds.has(path.targetEntityId);
+        }
         if (path.relationshipIds.length !== 2 ||
             path.steps.length !== 2 ||
             path.steps[0].fromEntityId !== path.sourceEntityId ||

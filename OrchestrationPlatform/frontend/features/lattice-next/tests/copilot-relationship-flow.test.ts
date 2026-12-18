@@ -418,6 +418,20 @@ describe("Copilot relationship flow", () => {
         ],
       },
     ];
+    const unrelatedOneHopPath = {
+      ...oneHopPath,
+      id: "fixture:path:unrelated-sap-configit-one-hop",
+      sourceEntityId: "sap:material",
+      targetEntityId: "configit:model",
+      steps: [{
+        relationshipId: oneHopPath.relationshipIds[0],
+        fromEntityId: "sap:material",
+        toEntityId: "configit:model",
+        traversal: "forward",
+        type: "operationally-represented-as",
+        meaning: "is operationally represented as",
+      }],
+    };
     const packet = buildInvestigationContext({
       ...snapshot,
       canonical: {
@@ -426,17 +440,26 @@ describe("Copilot relationship flow", () => {
           ...canonical,
           knowledgeGraph: {
             ...graph,
-            relationshipPaths: [...graph.relationshipPaths, ...invalidPaths],
+            relationshipPaths: [...graph.relationshipPaths, ...invalidPaths, unrelatedOneHopPath],
           },
         },
       },
     }, "How are Configit and Codebeamer connected?");
 
     expect(packet.relationshipPaths.map((path) => path.id)).toContain(completePath.id);
-    expect(packet.relationshipPaths.map((path) => path.id)).toContain(oneHopPath.id);
     expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:non-windchill-intermediate");
     expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:mismatched-anchor");
     expect(packet.relationshipPaths.map((path) => path.id)).not.toContain("fixture:path:three-edges");
+    expect(packet.relationshipPaths.map((path) => path.id)).not.toContain(unrelatedOneHopPath.id);
+
+    const normalPacket = buildInvestigationContext({
+      ...snapshot,
+      canonical: {
+        ...snapshot.canonical!,
+        value: canonical,
+      },
+    }, "What relationships are in this investigation?");
+    expect(normalPacket.relationshipPaths.map((path) => path.id)).toContain(oneHopPath.id);
   });
 
   it("retains relationship and impact artifacts in the brief, prompt, and validated answer", () => {
